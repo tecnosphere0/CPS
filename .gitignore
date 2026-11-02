@@ -1,0 +1,57 @@
+# ==============================================================================
+# CPS Intranet Monorepo - Root .gitignore
+# ==============================================================================
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Environment Variables & Secrets (CRITICAL)
+.env
+.env.*
+.env.local
+.env.development
+.env.development.local
+.env.test
+.env.test.local
+.env.production
+.env.production.local
+!.env.example
+
+# Build Outputs
+dist/
+build/
+*.tsbuildinfo
+
+# Uploads & Temporary Directories
+uploads/
+tmp/
+temp/
+scratch/
+*-backups/
+*.bundle
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# System & OS Files
+.DS_Store
+Thumbs.db
+ehthumbs.db
+
+# Editor & IDE Directories
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-project
+*.sublime-workspace
+
+# Archived original nested Git repositories
+.git-original-repo/
+

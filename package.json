@@ -1,0 +1,21 @@
+{
+  "name": "cps-intranet-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Core Prescribing Solutions (CPS) CRM & Intranet Platform Monorepo",
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspaces --if-present",
+    "dev:frontend": "npm run dev --workspace=frontend",
+    "dev:backend": "npm run dev --workspace=backend",
+    "build": "npm run build --workspaces --if-present",
+    "build:frontend": "npm run build --workspace=frontend",
+    "build:backend": "npm run build --workspace=backend",
+    "preview:frontend": "npm run preview --workspace=frontend",
+    "start:backend": "npm run start --workspace=backend",
+    "verify:supabase": "npm run verify:supabase --workspace=backend"
+  }
+}
