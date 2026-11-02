@@ -45,7 +45,7 @@ export async function runBackfill() {
           WHERE provider = 'hubspot' AND cps_entity_type = $1 AND cps_entity_id = $2
         `, [entity.entityType, entityIdStr]);
         
-        if (mappingRes.rowCount > 0) {
+        if ((mappingRes.rowCount ?? 0) > 0) {
           const m = mappingRes.rows[0];
           if (m.hubspot_object_id && m.sync_status === 'synced') {
             skippedMappedCount++;
@@ -66,7 +66,7 @@ export async function runBackfill() {
           WHERE idempotency_key = $1 AND status IN ('pending', 'processing')
         `, [idempotencyKey]);
 
-        if (queueRes.rowCount > 0) {
+        if ((queueRes.rowCount ?? 0) > 0) {
           skippedQueuedCount++;
           continue;
         }
