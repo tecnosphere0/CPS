@@ -250,7 +250,9 @@ export const getMyLeave = async (req: Request, res: Response, next: NextFunction
     }
     const payload = await loadLeavePayload(id);
     if (!payload) return res.status(404).json({ message: "Clinician not found" });
-    res.json({ ...payload, clinicianId: id });
+    // CPS Module 01 Requirement: Clinicians must NEVER see leave balances
+    const { balances, other, ...clinicianData } = payload;
+    res.json({ ...clinicianData, clinicianId: id });
   } catch (err) {
     next(err);
   }
@@ -263,6 +265,11 @@ export const getLeave = async (req: Request, res: Response, next: NextFunction) 
     const id = await assertClinicianAccess(req, req.params.id);
     const payload = await loadLeavePayload(id);
     if (!payload) return res.status(404).json({ message: "Clinician not found" });
+    // CPS Module 01 Requirement: Redact leave balances if requester is a clinician
+    if ((req as any).user?.role === "clinician") {
+      const { balances, other, ...clinicianData } = payload;
+      return res.json(clinicianData);
+    }
     res.json(payload);
   } catch (err) {
     next(err);

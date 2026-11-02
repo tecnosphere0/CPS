@@ -76,7 +76,7 @@ const router = Router();
 
 const reader = [
   verifyToken,
-  allowRoles("super_admin", "director", "ops_manager", "finance", "training_manager", "workforce_manager"),
+  allowRoles("super_admin", "director", "ops_manager", "finance", "training_manager", "workforce_manager", "training", "workforce"),
 ];
 
 const writer = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];

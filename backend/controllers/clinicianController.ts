@@ -328,6 +328,11 @@ export const getClinicianById = async (req: Request, res: Response, next: NextFu
     if (!clinician)
       return res.status(404).json({ message: "Clinician not found" });
 
+    // CPS Module 01 Requirement: Clinicians must NEVER see leave balances
+    if ((req as any).user?.role === "clinician") {
+      return res.json({ clinician });
+    }
+
     const leaveEntries  = await ClinicianLeaveEntry.find({ clinician: id }).lean();
     const leaveBalances = calcAllBalances(leaveEntries);
 

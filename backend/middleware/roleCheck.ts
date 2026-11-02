@@ -10,9 +10,18 @@ export interface RoleRequest extends Request {
   };
 }
 
+export const normalizeRole = (role?: string): string[] => {
+  if (!role) return [];
+  if (role === "training" || role === "training_manager") return ["training", "training_manager"];
+  if (role === "workforce" || role === "workforce_manager") return ["workforce", "workforce_manager"];
+  return [role];
+};
+
 export const allowRoles = (...roles: string[]) =>
   (req: RoleRequest, res: Response, next: NextFunction) => {
-    if (!roles.includes(req.user?.role as string))
+    const userRoles = normalizeRole(req.user?.role);
+    const hasRole = userRoles.some((r) => roles.includes(r));
+    if (!hasRole)
       return res.status(403).json({ message: "Access denied: insufficient permissions" });
     next();
   };

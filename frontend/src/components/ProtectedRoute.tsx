@@ -24,8 +24,18 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRoles, children 
 
   if (!user) return <Navigate to="/login" state={{ from: location }} replace />;
 
-  if (allowedRoles && !allowedRoles.includes(user.role))
-    return <Navigate to="/unauthorized" replace />;
+  if (allowedRoles) {
+    const userRole = user.role;
+    const equivalentRoles =
+      userRole === "training" || userRole === "training_manager"
+        ? ["training", "training_manager"]
+        : userRole === "workforce" || userRole === "workforce_manager"
+        ? ["workforce", "workforce_manager"]
+        : [userRole];
+
+    const hasPermission = equivalentRoles.some((r) => allowedRoles.includes(r));
+    if (!hasPermission) return <Navigate to="/unauthorized" replace />;
+  }
 
   return <>{children}</>;
 };

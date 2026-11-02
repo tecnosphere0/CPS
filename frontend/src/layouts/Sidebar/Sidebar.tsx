@@ -23,7 +23,9 @@ const ROLE_META: Record<string, RoleMeta> = {
   director:    { label: "Director",       color: "#8b5cf6" },
   ops_manager: { label: "Ops Manager",    color: "#f97316" },
   finance:     { label: "Finance",        color: "#eab308" },
+  training:    { label: "Training & Dev", color: "#22c55e" },
   training_manager:  { label: "Training & Dev", color: "#22c55e" },
+  workforce:   { label: "Workforce / VA", color: "#06b6d4" },
   workforce_manager: { label: "Workforce / VA", color: "#06b6d4" },
   clinician:   { label: "Clinician",      color: "#64748b" },
 };
@@ -211,8 +213,9 @@ export interface SidebarProps {
 const Sidebar = ({ isOpen, setIsOpen, isCollapsed, setIsCollapsed, isDark }: SidebarProps) => {
   const { user, logout } = useAuth();
   const navigate         = useNavigate();
-  const sections: { section: string, items: NavItemData[] }[] = (sidebarConfig as any)[user?.role || ''] || [];
-  const role             = ROLE_META[user?.role || ''] || ROLE_META.clinician;
+  const roleKey          = user?.role === "training" ? "training_manager" : user?.role === "workforce" ? "workforce_manager" : (user?.role || "");
+  const sections: { section: string, items: NavItemData[] }[] = (sidebarConfig as any)[user?.role || ""] || (sidebarConfig as any)[roleKey] || [];
+  const role             = ROLE_META[user?.role || ""] || ROLE_META[roleKey] || ROLE_META.clinician;
 
   const [hoverExpanded, setHoverExpanded] = useState(false);
 

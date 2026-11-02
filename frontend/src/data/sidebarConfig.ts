@@ -436,7 +436,6 @@ export const sidebarConfig: SidebarConfigType = {
         { icon: "Clock",         label: "My Timesheet",     path: "/portal/clinician/my-timesheet" },
         { icon: "Timer",         label: "Log My Hours",    path: "/portal/clinician/enter-hours" },
         { icon: "CalendarOff",   label: "Apply for Leave",  path: "/portal/clinician/apply-leave"  },
-        { icon: "CalendarCheck", label: "My Leave Balance", path: "/portal/clinician/leave-balance" },
       ],
     },
     {
@@ -472,3 +471,7 @@ export const sidebarConfig: SidebarConfigType = {
     },
   ],
 };
+
+// Map canonical database roles to their respective sidebar navigation sections
+sidebarConfig.training = sidebarConfig.training_manager;
+sidebarConfig.workforce = sidebarConfig.workforce_manager;

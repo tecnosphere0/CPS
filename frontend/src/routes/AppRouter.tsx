@@ -50,7 +50,6 @@ const ClinicianDashboard = lazy(() => import("../pages/clinician/ClinicianDashbo
 const MyTimesheetPage = lazy(() => import("../pages/clinician/MyTimesheetPage"));
 const EnterMyHoursPage = lazy(() => import("../pages/clinician/EnterMyHoursPage"));
 const ApplyForLeavePage = lazy(() => import("../pages/clinician/ApplyForLeavePage"));
-const MyLeaveBalancePage = lazy(() => import("../pages/clinician/MyLeaveBalancePage"));
 const LeaveManagementPage = lazy(() => import("../pages/super-admin/LeaveManagement/LeaveManagementPage"));
 const ClinicianSupervisionPage = lazy(() => import("../pages/clinician/ClinicianSupervisionPage"));
 const RemoteSupervisionPage = lazy(() => import("../pages/clinician/RemoteSupervisionPage"));
@@ -91,7 +90,7 @@ const P = ({ roles, children }: PProps) => (
   </ProtectedRoute>
 );
 
-const CM_ROLES = ["super_admin", "director", "ops_manager", "training_manager", "workforce_manager"];
+const CM_ROLES = ["super_admin", "director", "ops_manager", "training_manager", "workforce_manager", "training", "workforce"];
 const LEAVE_ADMIN_ROLES = ["super_admin", "director", "ops_manager", "finance"];
 const CLINICIAN_ROLES = ["clinician", "super_admin"];
 const TS_ROLES = ["super_admin", "ops_manager", "finance", "director"];
@@ -173,7 +172,7 @@ const AppRouter = () => (
 
     {/* ── Module 5 — Rota Management ───────────────────── */}
     <Route path="/dashboard/rota"
-      element={<P roles={["super_admin", "ops_manager", "workforce_manager", "finance", "training_manager", "director"]}><RotaPage /></P>} />
+      element={<P roles={["super_admin", "ops_manager", "workforce_manager", "workforce", "finance", "training_manager", "training", "director"]}><RotaPage /></P>} />
     <Route path="/dashboard/rota-gaps"
       element={<Navigate to="/dashboard/rota?tab=gaps" replace />} />
 
@@ -191,8 +190,8 @@ const AppRouter = () => (
           <Route path="/dashboard/hubspot" element={<P roles={["finance", "super_admin"]}><HubSpotStatusPage /></P>} />
           <Route path="/dashboard/staff-xero" element={<P roles={["finance", "super_admin"]}><XeroCodesPage /></P>} />
           <Route path="/dashboard/client-xero" element={<P roles={["finance", "super_admin"]}><XeroCodesPage /></P>} />
-    <Route path="/dashboard/training" element={<P roles={["training_manager", "super_admin"]}><TrainingDashboard /></P>} />
-    <Route path="/dashboard/workforce" element={<P roles={["workforce_manager", "super_admin"]}><WorkforceDashboard /></P>} />
+    <Route path="/dashboard/training" element={<P roles={["training", "training_manager", "super_admin"]}><TrainingDashboard /></P>} />
+    <Route path="/dashboard/workforce" element={<P roles={["workforce", "workforce_manager", "super_admin"]}><WorkforceDashboard /></P>} />
 
     {/* ── Clinician Portal ──────────────────────────────── */}
     <Route path="/portal/clinician" element={<P roles={CLINICIAN_ROLES}><ClinicianDashboard /></P>} />
@@ -200,7 +199,7 @@ const AppRouter = () => (
     <Route path="/portal/clinician/enter-hours" element={<P roles={CLINICIAN_ROLES}><EnterMyHoursPage /></P>} />
     <Route path="/portal/clinician/timesheet" element={<Navigate to="/portal/clinician/my-timesheet" replace />} />
     <Route path="/portal/clinician/apply-leave" element={<P roles={CLINICIAN_ROLES}><ApplyForLeavePage /></P>} />
-    <Route path="/portal/clinician/leave-balance" element={<P roles={CLINICIAN_ROLES}><MyLeaveBalancePage /></P>} />
+    <Route path="/portal/clinician/leave-balance" element={<Navigate to="/portal/clinician" replace />} />
     <Route path="/portal/clinician/supervision" element={<P roles={CLINICIAN_ROLES}><ClinicianSupervisionPage /></P>} />
     <Route path="/portal/clinician/remote-supervision" element={<P roles={CLINICIAN_ROLES}><RemoteSupervisionPage /></P>} />
     <Route path="/portal/clinician/cppe" element={<P roles={CLINICIAN_ROLES}><ClinicianCPPEPage /></P>} />

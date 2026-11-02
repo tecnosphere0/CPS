@@ -132,20 +132,17 @@ const LeaveTypeCard = ({ type, selected, onClick }: { type: LeaveTypeOption, sel
   );
 };
 
-const DayPreviewBanner = ({ days, calDays, contract, balance }: { days: number, calDays: number, contract: string, balance?: Balance }) => {
+const DayPreviewBanner = ({ days, calDays, contract }: { days: number, calDays: number, contract: string, balance?: Balance }) => {
   if (!days) return null;
-  const enough = (balance?.remaining ?? 0) >= days;
   return (
-    <div className={`animate-scale-in rounded-xl border px-4 py-3.5 transition-all
-      ${enough ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200"}`}>
+    <div className="animate-scale-in rounded-xl border px-4 py-3.5 transition-all bg-blue-50 border-blue-200">
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div className="flex items-center gap-3">
-          <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0
-            ${enough ? "bg-green-100" : "bg-red-100"}`}>
-            <CalendarDays size={15} className={enough ? "text-green-600" : "text-red-500"} />
+          <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-blue-100">
+            <CalendarDays size={15} className="text-blue-600" />
           </div>
           <div>
-            <p className={`text-[13px] font-bold ${enough ? "text-green-700" : "text-red-700"}`}>
+            <p className="text-[13px] font-bold text-blue-900">
               {days} working day{days !== 1 ? "s" : ""} requested
               {calDays !== days && (
                 <span className="text-[11px] font-normal ml-1 opacity-70">
@@ -153,10 +150,8 @@ const DayPreviewBanner = ({ days, calDays, contract, balance }: { days: number, 
                 </span>
               )}
             </p>
-            <p className={`text-[11px] mt-0.5 ${enough ? "text-green-600" : "text-red-600"}`}>
-              {enough
-                ? `${balance?.remaining ?? 0} days remaining after this request`
-                : `Insufficient balance — ${Math.abs((balance?.remaining ?? 0) - days)} day(s) short`}
+            <p className="text-[11px] mt-0.5 text-blue-600">
+              Request will be submitted for approval
             </p>
           </div>
         </div>
@@ -164,12 +159,6 @@ const DayPreviewBanner = ({ days, calDays, contract, balance }: { days: number, 
           <div className="text-center">
             <p className="text-[10px] text-slate-400 uppercase font-bold tracking-wide">Contract</p>
             <p className="text-[13px] font-black text-slate-700">{contract}</p>
-          </div>
-          <div className="text-center">
-            <p className="text-[10px] text-slate-400 uppercase font-bold tracking-wide">Balance Left</p>
-            <p className={`text-[13px] font-black ${enough ? "text-green-700" : "text-red-600"}`}>
-              {(balance?.remaining ?? 0) - days}d
-            </p>
           </div>
         </div>
       </div>
@@ -372,7 +361,7 @@ export default function ApplyForLeavePage() {
             <h1 className="page-title">Apply for Leave</h1>
           </div>
           <p className="text-[13px] text-slate-500 ml-[2.875rem]">
-            Balances are separate per contract · Working days auto-calculated · Short leave may auto-approve
+            Leave requests are submitted per contract · Working days auto-calculated · Submitted for management approval
           </p>
         </div>
         <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl
@@ -382,17 +371,11 @@ export default function ApplyForLeavePage() {
         </div>
       </div>
 
-      {/* ── Contract Balance Cards ── */}
+      {/* ── Contract Selection Cards ── */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {CONTRACTS.map((contract) => {
           const cfg        = CONTRACT_CONFIG[contract];
-          const b          = (data?.balances || []).find((x: Balance) => x.contract === contract) || {};
-          const total      = Number(b.total     || 0);
-          const used       = Number(b.used      || 0);
-          const remaining  = Number(b.remaining ?? total - used);
-          const pct        = total ? Math.min(100, Math.round((used / total) * 100)) : 0;
           const isSelected = form.contract === contract;
-          const lowBalance = remaining <= 5 && total > 0;
 
           return (
             <button
@@ -419,36 +402,20 @@ export default function ApplyForLeavePage() {
                   group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300`}>
                   <CalendarDays size={18} className="text-white" strokeWidth={2.2} />
                 </div>
-                <div className="flex flex-col items-end gap-1">
-                  <span className={`text-xs font-bold px-2.5 py-1 rounded-lg ${cfg.accent}`}>
-                    {remaining}/{total}d
+                {isSelected && (
+                  <span className="text-[10px] font-bold text-blue-600 bg-blue-50 border border-blue-200
+                    px-2 py-0.5 rounded-full flex items-center gap-1">
+                    <CheckCircle2 size={10} /> Selected
                   </span>
-                  {lowBalance && (
-                    <span className="text-[10px] font-bold text-amber-600 bg-amber-50 border border-amber-200
-                      px-2 py-0.5 rounded-full flex items-center gap-1">
-                      <AlertTriangle size={9} /> Low
-                    </span>
-                  )}
-                </div>
+                )}
               </div>
 
-              <p className="text-[13px] font-semibold text-slate-500 mb-1">{contract} Contract</p>
-              <div className="flex items-baseline gap-1.5 mb-1">
-                <span className="text-3xl font-black text-slate-900 leading-none">{remaining}</span>
-                <span className="text-sm font-medium text-slate-400">days left</span>
-              </div>
-              <div className="flex justify-between text-xs text-slate-400 mb-2">
-                <span>Taken <strong className="text-slate-700">{used}d</strong></span>
-                <span className="font-bold">{pct}% used</span>
-              </div>
-              <div className="progress-track">
-                <div className={`h-full rounded-full ${cfg.bar} transition-all duration-700`}
-                  style={{ width: `${pct}%` }} />
-              </div>
+              <p className="text-[14px] font-bold text-slate-800 mb-0.5">{contract} Contract</p>
+              <p className="text-xs text-slate-400">Submit leave request under {contract}</p>
 
               {isSelected && (
                 <div className="mt-3 flex items-center gap-1 text-[11px] font-bold text-blue-600">
-                  <CheckCircle2 size={11} /> Selected for this request
+                  <CheckCircle2 size={11} /> Active contract for request
                 </div>
               )}
             </button>

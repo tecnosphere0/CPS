@@ -695,15 +695,6 @@ export default function ClinicianDashboard() {
           <CalendarDays size={17} />
           Apply for Leave
         </button>
-        <button
-          onClick={() => navigate("/portal/clinician/leave-balance")}
-          className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-white border-2 border-slate-200
-            hover:bg-slate-50 hover:border-slate-300 px-6 py-3 text-sm font-bold text-slate-700
-            active:scale-[0.98] transition-all"
-        >
-          <FileText size={17} />
-          Leave Balance
-        </button>
       </div>
 
       {/* ── Advanced Filter Bar ───────────────────────────── */}

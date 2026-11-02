@@ -1,5 +1,6 @@
 import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
+import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
 import { fileURLToPath } from "url";
@@ -56,7 +57,15 @@ class AppError extends Error {
 app.set("trust proxy", 1);
 log.info("NODE_ENV:", process.env.NODE_ENV);
 
-/*   CORS   */
+/*   SECURITY HEADERS (HELMET)   */
+app.use(
+  helmet({
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+  })
+);
+
+/*   CORS (STRICT ALLOWLIST)   */
 const exactOrigins = new Set(
   [
     "http://localhost:5173",
@@ -66,23 +75,15 @@ const exactOrigins = new Set(
     "https://cps-tau-five.vercel.app",
     ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",") : []),
   ]
-    .map((v) => String(v || "").trim())
+    .map((v) => String(v || "").trim().replace(/\/$/, ""))
     .filter(Boolean)
 );
 
 function isAllowedOrigin(origin: string | undefined): boolean {
+  // Allow requests without Origin (e.g. server-to-server, curl, health checks)
   if (!origin) return true;
-  if (exactOrigins.has(origin)) return true;
-
-  try {
-    const parsed = new URL(origin);
-    return (
-      parsed.protocol === "https:" &&
-      parsed.hostname.endsWith(".vercel.app")
-    );
-  } catch {
-    return false;
-  }
+  const normalized = origin.trim().replace(/\/$/, "");
+  return exactOrigins.has(normalized);
 }
 
 const corsOptionsDelegate = (req: any, callback: any) => {
@@ -94,8 +95,8 @@ const corsOptionsDelegate = (req: any, callback: any) => {
   }
 
   callback(null, {
-    origin: allowed ? requestOrigin || true : false,
-    credentials: true,
+    origin: allowed ? (requestOrigin ? requestOrigin : true) : false,
+    credentials: allowed && Boolean(requestOrigin),
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
     optionsSuccessStatus: 204,
