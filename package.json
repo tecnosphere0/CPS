@@ -2,7 +2,7 @@
   "name": "cps-intranet-workspace",
   "version": "1.0.0",
   "private": true,
-  "description": "Core Prescribing Solutions (CPS) CRM & Intranet Platform Monorepo",
+  "description": "CPS Operations & Management Platform",
   "workspaces": [
     "frontend",
     "backend"

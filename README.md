@@ -1,6 +1,6 @@
-# Core Prescribing Solutions (CPS) — CRM & Intranet Platform
+# CPS Platform
 
-Enterprise CRM, Intranet, and Clinical Workforce Management platform for Core Prescribing Solutions (CPS).
+Internal management and operations platform.
 
 ---
 
