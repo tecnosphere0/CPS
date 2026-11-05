@@ -1,0 +1,10 @@
+node_modules
+.env*
+dist
+uploads
+tests
+coverage
+backups
+.git
+.gitignore
+*.log
