@@ -27,8 +27,8 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ allowedRoles, children 
   if (allowedRoles) {
     const userRole = user.role;
     const equivalentRoles =
-      userRole === "training" || userRole === "training_manager"
-        ? ["training", "training_manager"]
+      userRole === "training" || userRole === "training_manager" || userRole === "compliance_training"
+        ? ["training", "training_manager", "compliance_training"]
         : userRole === "workforce" || userRole === "workforce_manager"
         ? ["workforce", "workforce_manager"]
         : [userRole];

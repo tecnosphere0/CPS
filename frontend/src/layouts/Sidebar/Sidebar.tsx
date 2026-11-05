@@ -10,7 +10,7 @@ import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import * as Icons from "lucide-react";
 import { useState, useEffect, ReactNode, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { useAuth } from "../../context/AuthContext";
-import { sidebarConfig } from "../../data/sidebarConfig";
+import { sidebarConfig, FINANCE_DASHBOARD_ROLES } from "../../data/sidebarConfig";
 
 // ── Role metadata ──────────────────────────────────────────────────────────────
 interface RoleMeta {
@@ -24,6 +24,7 @@ const ROLE_META: Record<string, RoleMeta> = {
   ops_manager: { label: "Ops Manager",    color: "#f97316" },
   finance:     { label: "Finance",        color: "#eab308" },
   training:    { label: "Training & Dev", color: "#22c55e" },
+  compliance_training: { label: "Compliance & Training", color: "#22c55e" },
   training_manager:  { label: "Training & Dev", color: "#22c55e" },
   workforce:   { label: "Workforce / VA", color: "#06b6d4" },
   workforce_manager: { label: "Workforce / VA", color: "#06b6d4" },
@@ -213,8 +214,17 @@ export interface SidebarProps {
 const Sidebar = ({ isOpen, setIsOpen, isCollapsed, setIsCollapsed, isDark }: SidebarProps) => {
   const { user, logout } = useAuth();
   const navigate         = useNavigate();
-  const roleKey          = user?.role === "training" ? "training_manager" : user?.role === "workforce" ? "workforce_manager" : (user?.role || "");
-  const sections: { section: string, items: NavItemData[] }[] = (sidebarConfig as any)[user?.role || ""] || (sidebarConfig as any)[roleKey] || [];
+  const roleKey          = (user?.role === "training" || user?.role === "compliance_training") ? "training_manager" : user?.role === "workforce" ? "workforce_manager" : (user?.role || "");
+  const rawSections: { section: string, items: NavItemData[] }[] = (sidebarConfig as any)[user?.role || ""] || (sidebarConfig as any)[roleKey] || [];
+  const sections = rawSections.map((sec) => ({
+    ...sec,
+    items: sec.items.filter((item) => {
+      if (item.path === "/dashboard/finance" && !FINANCE_DASHBOARD_ROLES.includes(user?.role || "")) {
+        return false;
+      }
+      return true;
+    }),
+  }));
   const role             = ROLE_META[user?.role || ""] || ROLE_META[roleKey] || ROLE_META.clinician;
 
   const [hoverExpanded, setHoverExpanded] = useState(false);

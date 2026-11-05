@@ -22,6 +22,16 @@ export interface SidebarItem {
   children?: Omit<SidebarItem, "children">[];
 }
 
+// ─── FINANCE DASHBOARD ACCESS ROLES (AUTH 08) ───────────────────────────────
+// TODO: [CPS to confirm] Specification states only Director and Finance have access.
+// Currently super_admin is also allowed until CPS explicitly confirms whether super_admin
+// should have access or if it must be strictly restricted to director and finance only.
+export const FINANCE_DASHBOARD_ROLES: string[] = [
+  "director",
+  "finance",
+  "super_admin",
+];
+
 export interface SidebarSection {
   section: string;
   items: SidebarItem[];
