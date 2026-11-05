@@ -35,7 +35,10 @@ const activeDbUrl =
 const isLocal =
   activeDbUrl.includes("localhost") ||
   activeDbUrl.includes("127.0.0.1") ||
-  activeDbUrl.includes("sslmode=disable");
+  activeDbUrl.includes("@db:") ||
+  activeDbUrl.includes("@db/") ||
+  activeDbUrl.includes("sslmode=disable") ||
+  process.env.PGSSLMODE === "disable";
 
 if (!globalThis.__cpsPgPool) {
   globalThis.__cpsPgPool = new Pool({
