@@ -1,6 +1,8 @@
 import { Router } from "express";
 import * as xeroController from "../controllers/xeroController.js";
 import { verifyToken } from "../middleware/auth.js";
+import { validateBody, validateQuery, genericListQuerySchema, xeroSyncContactSchema } from "../lib/validation.js";
+import { z } from "zod";
 
 const router = Router();
 
@@ -53,7 +55,7 @@ router.get("/connect", verifyToken, xeroController.connectXero);
  */
 // callback doesn't use verifyToken since it's a redirect from Xero,
 // but in a production app we'd verify a signed state token or cookie.
-router.get("/callback", xeroController.callbackXero);
+router.get("/callback", validateQuery(z.object({ code: z.string().optional() }).passthrough()), xeroController.callbackXero);
 
 /**
  * @swagger
@@ -85,7 +87,7 @@ router.get("/status", verifyToken, xeroController.getXeroStatus);
  *       500:
  *         description: Server error
  */
-router.get("/contacts", verifyToken, xeroController.getContacts);
+router.get("/contacts", verifyToken, validateQuery(genericListQuerySchema), xeroController.getContacts);
 
 /**
  * @swagger
@@ -101,7 +103,7 @@ router.get("/contacts", verifyToken, xeroController.getContacts);
  *       500:
  *         description: Server error
  */
-router.get("/sync-status", verifyToken, xeroController.getSyncStatus);
+router.get("/sync-status", verifyToken, validateQuery(genericListQuerySchema), xeroController.getSyncStatus);
 
 /**
  * @swagger
@@ -117,7 +119,7 @@ router.get("/sync-status", verifyToken, xeroController.getSyncStatus);
  *       500:
  *         description: Server error
  */
-router.get("/audit-log", verifyToken, xeroController.getAuditLog);
+router.get("/audit-log", verifyToken, validateQuery(genericListQuerySchema), xeroController.getAuditLog);
 
 
 // ===========================================================
@@ -166,6 +168,6 @@ router.post("/disconnect", verifyToken, xeroController.disconnectXero);
  *       500:
  *         description: Server error
  */
-router.post("/sync", verifyToken, xeroController.syncContact);
+router.post("/sync", verifyToken, validateBody(xeroSyncContactSchema), xeroController.syncContact);
 
 export default router;

@@ -10,6 +10,8 @@
  */
 
 import { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
+import { reviewLeaveSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import {
@@ -130,7 +132,7 @@ const adminWriter = [
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/", ...adminReader, listAdminLeaves);
+router.get("/", ...adminReader, validateQuery(genericListQuerySchema), listAdminLeaves);
 
 /**
  * @swagger
@@ -219,7 +221,7 @@ router.get("/", ...adminReader, listAdminLeaves);
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/report", ...adminReader, getLeaveReport);
+router.get("/report", ...adminReader, validateQuery(genericListQuerySchema), getLeaveReport);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: LEAVE ADMINISTRATION — PATCH                          */
@@ -288,7 +290,7 @@ router.get("/report", ...adminReader, getLeaveReport);
  *       403:
  *         description: Insufficient permissions (admin/director only)
  */
-router.patch("/:id/review", ...adminWriter, reviewLeave);
+router.patch("/:id/review", ...adminWriter, validateParams(idParamSchema), validateBody(reviewLeaveSchema), reviewLeave);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

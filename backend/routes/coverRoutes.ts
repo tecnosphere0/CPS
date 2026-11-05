@@ -10,6 +10,8 @@
  */
 
 import express, { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
+import { createCoverRequestSchema, assignCoverRequestSchema, updateCoverStatusSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import checkRestricted from "../middleware/checkRestricted.js";
@@ -129,7 +131,7 @@ const managerAuth = [
  *       403:
  *         description: Insufficient permissions (managers only)
  */
-router.get("/open", ...managerAuth, getOpenCoverRequests);
+router.get("/open", ...managerAuth, validateQuery(genericListQuerySchema), getOpenCoverRequests);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COVER REQUESTS — POST                                 */
@@ -215,7 +217,7 @@ router.get("/open", ...managerAuth, getOpenCoverRequests);
  *       403:
  *         description: Insufficient permissions (managers only)
  */
-router.post("/create", ...managerAuth, createCoverRequest);
+router.post("/create", ...managerAuth, validateBody(createCoverRequestSchema), createCoverRequest);
 
 /**
  * @swagger
@@ -278,7 +280,7 @@ router.post("/create", ...managerAuth, createCoverRequest);
  *       409:
  *         description: Clinician already assigned to this shift or has conflict
  */
-router.post("/:id/assign", ...managerAuth, checkRestricted, assignCoverRequest);
+router.post("/:id/assign", ...managerAuth, validateParams(idParamSchema), validateBody(assignCoverRequestSchema), checkRestricted, assignCoverRequest);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COVER REQUESTS — PUT                                  */
@@ -348,7 +350,7 @@ router.post("/:id/assign", ...managerAuth, checkRestricted, assignCoverRequest);
  *       409:
  *         description: Cannot update - shift date has passed or request already completed
  */
-router.put("/:id/status", ...managerAuth, updateCoverStatus);
+router.put("/:id/status", ...managerAuth, validateParams(idParamSchema), validateBody(updateCoverStatusSchema), updateCoverStatus);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

@@ -8,6 +8,8 @@
  */
 
 import express, { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
+import { upsertEnterMyHoursSchema, submitEnterMyHoursSchema, reviewEnterMyHoursSchema, bulkReviewEnterMyHoursSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import {
@@ -75,7 +77,7 @@ const managerRoles = allowRoles(
  *       403:
  *         description: Insufficient permissions (clinician role required)
  */
-router.get("/my", clinicianOnly, getMyEnterHours);
+router.get("/my", clinicianOnly, validateQuery(genericListQuerySchema), getMyEnterHours);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: MY HOURS ENTRY — POST                                 */
@@ -140,7 +142,7 @@ router.get("/my", clinicianOnly, getMyEnterHours);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/my/upsert", clinicianOnly, upsertMyEnterHours);
+router.post("/my/upsert", clinicianOnly, validateBody(upsertEnterMyHoursSchema), upsertMyEnterHours);
 
 /**
  * @swagger
@@ -179,7 +181,7 @@ router.post("/my/upsert", clinicianOnly, upsertMyEnterHours);
  *       401:
  *         description: Unauthorized
  */
-router.post("/my/submit", clinicianOnly, submitMyEnterHours);
+router.post("/my/submit", clinicianOnly, validateBody(submitEnterMyHoursSchema), submitMyEnterHours);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: MANAGER HOURS REVIEW — GET                            */
@@ -247,7 +249,7 @@ router.post("/my/submit", clinicianOnly, submitMyEnterHours);
  *       403:
  *         description: Insufficient permissions (manager role required)
  */
-router.get("/manager", managerRoles, listManagerEnterHours);
+router.get("/manager", managerRoles, validateQuery(genericListQuerySchema), listManagerEnterHours);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: MANAGER HOURS REVIEW — PATCH                          */
@@ -315,7 +317,7 @@ router.get("/manager", managerRoles, listManagerEnterHours);
  *       403:
  *         description: Insufficient permissions (manager only)
  */
-router.patch("/manager/:id/review", managerRoles, reviewManagerEnterHours);
+router.patch("/manager/:id/review", managerRoles, validateParams(idParamSchema), validateBody(reviewEnterMyHoursSchema), reviewManagerEnterHours);
 
 /**
  * @swagger
@@ -363,7 +365,7 @@ router.patch("/manager/:id/review", managerRoles, reviewManagerEnterHours);
  *       403:
  *         description: Insufficient permissions (manager only)
  */
-router.post("/manager/bulk-review", managerRoles, bulkReviewManagerEnterHours);
+router.post("/manager/bulk-review", managerRoles, validateBody(bulkReviewEnterMyHoursSchema), bulkReviewManagerEnterHours);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

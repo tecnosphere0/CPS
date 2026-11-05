@@ -1,3 +1,4 @@
+import { validateParams, idParamSchema } from "../../lib/validation.js";
 import { Router } from 'express';
 import { getHubSpotStatus, retryDeadLetterJob } from './hubspot.controller.js';
 import { processHubSpotJobs } from './hubspot.processor.js';
@@ -6,7 +7,7 @@ const router = Router();
 
 router.get('/status', getHubSpotStatus);
 
-router.post('/jobs/:id/retry', async (req, res) => {
+router.post('/jobs/:id/retry', validateParams(idParamSchema), async (req, res) => {
   // We expect this to be protected by standard CPS auth later or specifically authorized.
   // For now, it delegates to controller.
   await retryDeadLetterJob(req, res);

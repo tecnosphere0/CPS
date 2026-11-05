@@ -26,18 +26,23 @@ export async function setupTestDb() {
     TRUNCATE TABLE users, clinicians, audit_logs, app_records CASCADE;
   `);
 
+  const testPassword = process.env.TEST_PASSWORD;
+  if (!testPassword) {
+    throw new Error("TEST_PASSWORD environment variable is required to set up test database");
+  }
+
   const TEST_USERS = [
-    { role: "super_admin", email: "superadmin@coreprescribing.co.uk", pass: "SuperAdmin@123" },
-    { role: "director", email: "director@coreprescribing.co.uk", pass: "Director@123" },
-    { role: "ops_manager", email: "ops@coreprescribing.co.uk", pass: "OpsManager@123" },
-    { role: "finance", email: "finance@coreprescribing.co.uk", pass: "Finance@123" },
-    { role: "compliance_training", email: "training@coreprescribing.co.uk", pass: "Training@123" },
-    { role: "workforce", email: "workforce@coreprescribing.co.uk", pass: "Workforce@123" },
-    { role: "clinician", email: "clinician@coreprescribing.co.uk", pass: "Clinician@123" },
+    { role: "super_admin", email: "superadmin@coreprescribing.co.uk" },
+    { role: "director", email: "director@coreprescribing.co.uk" },
+    { role: "ops_manager", email: "ops@coreprescribing.co.uk" },
+    { role: "finance", email: "finance@coreprescribing.co.uk" },
+    { role: "compliance_training", email: "training@coreprescribing.co.uk" },
+    { role: "workforce", email: "workforce@coreprescribing.co.uk" },
+    { role: "clinician", email: "clinician@coreprescribing.co.uk" },
   ];
 
   for (const u of TEST_USERS) {
-    const hash = await bcrypt.hash(u.pass, 10);
+    const hash = await bcrypt.hash(testPassword, 10);
     const userId = uuidv4();
     await client.query(`
       INSERT INTO users (id, full_name, email, password_hash, role, is_active, created_at)
@@ -57,7 +62,7 @@ export async function setupTestDb() {
 
   // Create an extra clinician user and clinician record for access scoping tests
   const otherClinicianId = uuidv4();
-  const otherHash = await bcrypt.hash("OtherClinician@123", 10);
+  const otherHash = await bcrypt.hash(testPassword, 10);
   await client.query(`
     INSERT INTO users (id, full_name, email, password_hash, role, is_active, created_at)
     VALUES ($1, 'Other Clinician', 'other.clinician@test.local', $2, 'clinician'::"Role", true, NOW())

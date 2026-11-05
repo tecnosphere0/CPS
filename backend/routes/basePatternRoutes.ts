@@ -5,6 +5,9 @@
  */
 
 import { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, idParamSchema } from "../lib/validation.js";
+import { z } from "zod";
+import { createBasePatternSchema, updateBasePatternSchema } from "../lib/validation.js";
 import { authenticate } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import {
@@ -61,7 +64,7 @@ router.use(authenticate);
  *       404:
  *         description: Clinician not found
  */
-router.get("/:clinician_id", allowRoles(...MANAGERS, "clinician"), getClinicianBasePatterns);
+router.get("/:clinician_id", allowRoles(...MANAGERS, "clinician"), validateParams(z.object({ clinician_id: z.string().trim().min(1).max(100) })), getClinicianBasePatterns);
 
 
 /* ===========================================================
@@ -93,7 +96,7 @@ router.get("/:clinician_id", allowRoles(...MANAGERS, "clinician"), getClinicianB
  *       403:
  *         description: Forbidden
  */
-router.post("/", allowRoles(...MANAGERS), createBasePattern);
+router.post("/", allowRoles(...MANAGERS), validateBody(createBasePatternSchema), createBasePattern);
 
 
 /* ===========================================================
@@ -134,7 +137,7 @@ router.post("/", allowRoles(...MANAGERS), createBasePattern);
  *       404:
  *         description: Base pattern not found
  */
-router.put("/:id", allowRoles(...MANAGERS), updateBasePattern);
+router.put("/:id", allowRoles(...MANAGERS), validateParams(idParamSchema), validateBody(updateBasePatternSchema), updateBasePattern);
 
 
 /* ===========================================================
@@ -166,6 +169,6 @@ router.put("/:id", allowRoles(...MANAGERS), updateBasePattern);
  *       404:
  *         description: Base pattern not found
  */
-router.delete("/:id", allowRoles(...MANAGERS), deactivateBasePattern);
+router.delete("/:id", allowRoles(...MANAGERS), validateParams(idParamSchema), deactivateBasePattern);
 
 export default router;

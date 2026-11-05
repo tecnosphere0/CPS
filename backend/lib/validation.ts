@@ -91,8 +91,40 @@ export const adminResetPasswordSchema = z.object({
 });
 
 export const idParamSchema = z.object({
-  id: z.string().min(1, "ID is required"),
+  id: z.string().trim().min(1, "ID is required").max(100),
 });
+
+export const logIdParamSchema = z.object({
+  logId: z.string().trim().min(1, "logId is required").max(100),
+});
+
+export const entityParamsSchema = z.object({
+  entityType: z.string().trim().min(1).max(50),
+  entityId: z.string().trim().min(1).max(100),
+}).passthrough();
+
+export const genericListQuerySchema = z.object({
+  page: z.string().trim().max(20).optional(),
+  limit: z.string().trim().max(20).optional(),
+  search: z.string().trim().max(255).optional(),
+  status: z.string().trim().max(50).optional(),
+  clinicianId: z.string().trim().max(100).optional(),
+  practiceId: z.string().trim().max(100).optional(),
+  pcnId: z.string().trim().max(100).optional(),
+  entityType: z.string().trim().max(50).optional(),
+  month: z.string().trim().max(20).optional(),
+  year: z.string().trim().max(20).optional(),
+  startDate: z.string().trim().max(50).optional(),
+  endDate: z.string().trim().max(50).optional(),
+  type: z.string().trim().max(100).optional(),
+  role: z.string().trim().max(100).optional(),
+  active: z.string().trim().max(20).optional(),
+  export: z.string().trim().max(20).optional(),
+  sort: z.string().trim().max(50).optional(),
+  order: z.string().trim().max(20).optional(),
+  format: z.string().trim().max(20).optional(),
+  code: z.string().trim().max(255).optional(),
+}).passthrough();
 
 export const userFilterQuerySchema = z.object({
   role: z.string().optional(),
@@ -116,7 +148,7 @@ export const auditQuerySchema = z.object({
 
 // ─── VALIDATION MIDDLEWARE ───────────────────────────────────────────────────
 export const validateBody = (schema: z.ZodSchema) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
+  const middleware = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = await schema.parseAsync(req.body);
       req.body = parsed;
@@ -137,10 +169,12 @@ export const validateBody = (schema: z.ZodSchema) => {
       return res.status(400).json({ status: "error", message: "Invalid request payload" });
     }
   };
+  (middleware as any)._validationType = "body";
+  return middleware;
 };
 
 export const validateParams = (schema: z.ZodSchema) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
+  const middleware = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = await schema.parseAsync(req.params);
       req.params = parsed as any;
@@ -161,10 +195,12 @@ export const validateParams = (schema: z.ZodSchema) => {
       return res.status(400).json({ status: "error", message: "Invalid URL parameters" });
     }
   };
+  (middleware as any)._validationType = "params";
+  return middleware;
 };
 
 export const validateQuery = (schema: z.ZodSchema) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
+  const middleware = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = await schema.parseAsync(req.query);
       req.query = parsed as any;
@@ -185,4 +221,608 @@ export const validateQuery = (schema: z.ZodSchema) => {
       return res.status(400).json({ status: "error", message: "Invalid query parameters" });
     }
   };
+  (middleware as any)._validationType = "query";
+  return middleware;
 };
+
+
+// ─── BATCH A: CLINICIANS, ROTA, LEAVES, TIMESHEETS, ETC. ─────────────────────
+
+export const createBasePatternSchema = z.object({
+  clinician_id: z.string().trim().min(1, "clinician_id is required").max(100),
+  surgery_id: z.string().trim().min(1, "surgery_id is required").max(100),
+  day_of_week: z.union([z.number().int().min(0).max(6), z.array(z.number().int().min(0).max(6))]),
+  start_time: z.string().trim().min(1, "start_time is required").max(50),
+  end_time: z.string().trim().min(1, "end_time is required").max(50),
+  expected_hours: z.union([z.number(), z.string()]).optional(),
+  contract_type: z.string().trim().max(50).optional(),
+  effective_from: z.string().trim().min(1).max(50).optional(),
+  effective_to: z.string().trim().max(50).nullable().optional(),
+  is_active: z.boolean().optional(),
+});
+
+export const updateBasePatternSchema = z.object({
+  clinician_id: z.string().trim().min(1).max(100).optional(),
+  surgery_id: z.string().trim().min(1).max(100).optional(),
+  day_of_week: z.union([z.number().int().min(0).max(6), z.array(z.number().int().min(0).max(6))]).optional(),
+  start_time: z.string().trim().min(1).max(50).optional(),
+  end_time: z.string().trim().min(1).max(50).optional(),
+  expected_hours: z.union([z.number(), z.string()]).optional(),
+  contract_type: z.string().trim().max(50).optional(),
+  effective_from: z.string().trim().max(50).optional(),
+  effective_to: z.string().trim().max(50).nullable().optional(),
+  is_active: z.boolean().optional(),
+});
+
+export const addRestrictedClientSchema = z.object({
+  entityType: z.enum(["practice", "pcn", "surgery"]).optional(),
+  entityId: z.string().trim().min(1, "entityId is required").max(100),
+  reason: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const createCoverRequestSchema = z.object({
+  shift_id: z.string().trim().max(100).optional(),
+  date: z.string().trim().max(50).optional(),
+  start_time: z.string().trim().max(50).optional(),
+  end_time: z.string().trim().max(50).optional(),
+  surgery_id: z.string().trim().max(100).optional(),
+  practice_id: z.string().trim().max(100).optional(),
+  reason: z.string().trim().max(500).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  status: z.string().trim().max(50).optional(),
+  hourly_rate: z.union([z.number(), z.string()]).optional(),
+});
+
+export const assignCoverRequestSchema = z.object({
+  clinician_id: z.string().trim().min(1).max(100).optional(),
+  assigned_to: z.string().trim().min(1).max(100).optional(),
+}).refine(d => d.clinician_id || d.assigned_to, {
+  message: "clinician_id or assigned_to is required",
+});
+
+export const updateCoverStatusSchema = z.object({
+  status: z.string().trim().min(1, "status is required").max(50),
+});
+
+export const clockInSchema = z.object({
+  planned_hours: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const clockOutSchema = z.object({
+  notes: z.string().trim().max(2000).optional(),
+}).optional();
+
+export const upsertEnterMyHoursSchema = z.object({
+  entryId: z.string().trim().max(100).optional(),
+  practiceId: z.string().trim().max(100).optional(),
+  practiceName: z.string().trim().max(255).optional(),
+  pcn: z.string().trim().max(255).optional(),
+  assignedShiftRef: z.string().trim().max(100).optional(),
+  shiftId: z.string().trim().min(1, "shiftId is required").max(100),
+  dateWorked: z.string().trim().min(1, "dateWorked is required").max(50),
+  startTime: z.string().trim().min(1, "startTime is required").max(50),
+  endTime: z.string().trim().min(1, "endTime is required").max(50),
+  breakDurationMinutes: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  month: z.union([z.number(), z.string()]).optional(),
+  year: z.union([z.number(), z.string()]).optional(),
+});
+
+export const submitEnterMyHoursSchema = z.object({
+  month: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
+  year: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
+});
+
+export const reviewEnterMyHoursSchema = z.object({
+  action: z.enum(["approve", "reject"]),
+  reason: z.string().trim().max(1000).optional(),
+}).refine(d => d.action !== "reject" || (d.reason && d.reason.trim().length > 0), {
+  message: "reason is required for rejection",
+  path: ["reason"],
+});
+
+export const bulkReviewEnterMyHoursSchema = z.object({
+  clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
+  month: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
+  year: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
+  action: z.enum(["approve", "reject"]),
+  reason: z.string().trim().max(1000).optional(),
+}).refine(d => d.action !== "reject" || (d.reason && d.reason.trim().length > 0), {
+  message: "reason is required for rejection",
+  path: ["reason"],
+});
+
+export const submitTimesheetSchema = z.object({
+  timesheetId: z.string().trim().max(100).optional(),
+  timesheet_id: z.string().trim().max(100).optional(),
+  month: z.union([z.number(), z.string().regex(/^\d+$/)]).optional(),
+  year: z.union([z.number(), z.string().regex(/^\d+$/)]).optional(),
+});
+
+export const rejectTimesheetSchema = z.object({
+  rejection_reason: z.string().trim().max(1000).optional(),
+  reason: z.string().trim().max(1000).optional(),
+}).refine(d => (d.rejection_reason && d.rejection_reason.trim().length > 0) || (d.reason && d.reason.trim().length > 0), {
+  message: "Rejection reason required",
+  path: ["rejection_reason"],
+});
+
+export const updateTimesheetEntrySchema = z.object({
+  start_time: z.string().trim().max(50).optional(),
+  end_time: z.string().trim().max(50).optional(),
+  actual_hours: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  is_cover: z.boolean().optional(),
+  project_code: z.string().trim().max(50).optional(),
+  service_code: z.string().trim().max(50).optional(),
+  surgery_id: z.string().trim().max(100).optional(),
+});
+
+export const adminReviewTimesheetSchema = z.object({
+  action: z.string().trim().min(1, "action is required").max(50),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const reviewLeaveSchema = z.object({
+  action: z.enum(["approve", "reject"]),
+  rejectionReason: z.string().trim().max(1000).optional(),
+  reason: z.string().trim().max(1000).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const generateRotaSchema = z.object({
+  month: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
+  year: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
+});
+
+export const createShiftSchema = z.object({
+  practice_id: z.string().trim().min(1, "practice_id is required").max(100),
+  date: z.string().trim().min(1, "date is required").max(50),
+  clinician_id: z.string().trim().max(100).nullable().optional(),
+  client_id: z.string().trim().max(100).nullable().optional(),
+  day_of_week: z.union([z.number(), z.string()]).nullable().optional(),
+  start_time: z.string().trim().max(50).nullable().optional(),
+  end_time: z.string().trim().max(50).nullable().optional(),
+  hours: z.union([z.number(), z.string()]).nullable().optional(),
+  hourly_rate: z.union([z.number(), z.string()]).nullable().optional(),
+  clinical_system: z.string().trim().max(100).nullable().optional(),
+  status: z.string().trim().max(50).optional(),
+  is_cover: z.union([z.boolean(), z.string()]).optional(),
+  project_code: z.string().trim().max(50).nullable().optional(),
+  service_code: z.string().trim().max(50).nullable().optional(),
+  cover_reason: z.string().trim().max(500).nullable().optional(),
+  notes: z.string().trim().max(2000).nullable().optional(),
+  workstreams_notes: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const updateShiftSchema = z.object({
+  clinician_id: z.string().trim().max(100).nullable().optional(),
+  practice_id: z.string().trim().max(100).optional(),
+  surgery_id: z.string().trim().max(100).optional(),
+  date: z.string().trim().max(50).optional(),
+  shift_date: z.string().trim().max(50).optional(),
+  status: z.string().trim().max(50).optional(),
+  shift_type: z.string().trim().max(50).optional(),
+  start_time: z.string().trim().max(50).optional(),
+  end_time: z.string().trim().max(50).optional(),
+  hours: z.union([z.number(), z.string()]).optional(),
+  hourly_rate: z.union([z.number(), z.string()]).nullable().optional(),
+  clinical_system: z.string().trim().max(100).nullable().optional(),
+  notes: z.string().trim().max(2000).nullable().optional(),
+});
+
+export const bulkRotaSchema = z.object({
+  shifts: z.array(z.record(z.string(), z.any())).optional(),
+  entries: z.array(z.record(z.string(), z.any())).optional(),
+  month: z.union([z.number(), z.string()]).optional(),
+  year: z.union([z.number(), z.string()]).optional(),
+  practice_id: z.string().trim().max(100).optional(),
+  clinician_id: z.string().trim().max(100).optional(),
+  start_date: z.string().trim().max(50).optional(),
+  end_date: z.string().trim().max(50).optional(),
+  days: z.array(z.any()).optional(),
+  shift_start: z.string().trim().max(50).optional(),
+  shift_end: z.string().trim().max(50).optional(),
+  total_hours: z.union([z.number(), z.string()]).optional(),
+  hourly_rate: z.union([z.number(), z.string()]).optional(),
+  status: z.string().trim().max(50).optional(),
+});
+
+export const sendRotaSchema = z.object({
+  month: z.union([z.number(), z.string()]).optional(),
+  year: z.union([z.number(), z.string()]).optional(),
+});
+
+export const createClinicianSchema = z.object({
+  fullName: z.string().trim().min(1).max(255).optional(),
+  name: z.string().trim().min(1).max(255).optional(),
+  email: z.string().trim().email("Invalid email address").max(255).toLowerCase(),
+  clinicianType: z.string().trim().max(100).optional(),
+  contractType: z.string().trim().max(100).optional(),
+  phone: z.string().trim().max(50).optional(),
+  banding: z.string().trim().max(50).optional(),
+  dailyRate: z.union([z.number(), z.string()]).optional(),
+  hourlyRate: z.union([z.number(), z.string()]).optional(),
+  isActive: z.boolean().optional(),
+  gphcNumber: z.string().trim().max(100).optional(),
+  dbsNumber: z.string().trim().max(100).optional(),
+  indemnityNumber: z.string().trim().max(100).optional(),
+}).refine(d => d.fullName || d.name, {
+  message: "Full name is required",
+  path: ["fullName"],
+});
+
+export const updateClinicianSchema = z.object({
+  fullName: z.string().trim().max(255).optional(),
+  name: z.string().trim().max(255).optional(),
+  email: z.string().trim().email("Invalid email address").max(255).toLowerCase().optional(),
+  clinicianType: z.string().trim().max(100).optional(),
+  contractType: z.string().trim().max(100).optional(),
+  phone: z.string().trim().max(50).optional(),
+  banding: z.string().trim().max(50).optional(),
+  dailyRate: z.union([z.number(), z.string()]).optional(),
+  hourlyRate: z.union([z.number(), z.string()]).optional(),
+  isActive: z.boolean().optional(),
+  gphcNumber: z.string().trim().max(100).optional(),
+  dbsNumber: z.string().trim().max(100).optional(),
+  indemnityNumber: z.string().trim().max(100).optional(),
+  smartcardRequired: z.boolean().optional(),
+  smartcardIssued: z.boolean().optional(),
+  profileNotes: z.string().trim().max(2000).optional(),
+});
+
+export const addClinicianLeaveSchema = z.object({
+  startDate: z.string().trim().min(1, "startDate is required").max(50),
+  endDate: z.string().trim().max(50).optional(),
+  days: z.union([z.number(), z.string()]).optional(),
+  leaveType: z.string().trim().max(50).optional(),
+  contract: z.string().trim().max(50).optional(),
+  contractType: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  approved: z.boolean().optional(),
+});
+
+export const updateClinicianLeaveSchema = z.object({
+  startDate: z.string().trim().max(50).optional(),
+  endDate: z.string().trim().max(50).optional(),
+  days: z.union([z.number(), z.string()]).optional(),
+  leaveType: z.string().trim().max(50).optional(),
+  contract: z.string().trim().max(50).optional(),
+  contractType: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  approved: z.boolean().optional(),
+});
+
+export const addClientHistorySchema = z.object({
+  clientId: z.string().trim().max(100).optional(),
+  clientName: z.string().trim().max(255).optional(),
+  practiceId: z.string().trim().max(100).optional(),
+  practiceName: z.string().trim().max(255).optional(),
+  role: z.string().trim().max(100).optional(),
+  startDate: z.string().trim().max(50).optional(),
+  endDate: z.string().trim().max(50).nullable().optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const addProjectMappingSchema = z.object({
+  practiceId: z.string().trim().min(1).max(100).optional(),
+  surgeryId: z.string().trim().min(1).max(100).optional(),
+  role: z.string().trim().max(100).optional(),
+  hours: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const addSupervisionLogSchema = z.object({
+  supervisorId: z.string().trim().max(100).optional(),
+  supervisor: z.string().trim().max(255).optional(),
+  sessionDate: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  competencies: z.any().optional(),
+  status: z.string().trim().max(50).optional(),
+});
+
+export const updateClinicianComplianceDocSchema = z.object({
+  docType: z.string().trim().max(100).optional(),
+  documentName: z.string().trim().max(255).optional(),
+  expiryDate: z.string().trim().max(50).nullable().optional(),
+  status: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const rejectComplianceDocSchema = z.object({
+  reason: z.string().trim().min(1, "reason is required").max(1000),
+});
+
+export const assignComplianceGroupsSchema = z.object({
+  groupIds: z.array(z.union([z.string(), z.number()])),
+});
+
+export const updateCPPEDocSchema = z.object({
+  cppePathway: z.string().trim().max(100).optional(),
+  status: z.string().trim().max(50).optional(),
+  mentorAssigned: z.string().trim().max(255).optional(),
+  mentorEmail: z.string().trim().email().max(255).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const updateOnboardingDocSchema = z.object({
+  status: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  welcomeEmailSent: z.boolean().optional(),
+  welcomePackSent: z.boolean().optional(),
+  itAccountCreated: z.boolean().optional(),
+  smartcardOrdered: z.boolean().optional(),
+});
+
+export const linkClinicianUserSchema = z.object({
+  userId: z.union([z.string().trim().max(100), z.number()]).nullable().optional(),
+});
+
+export const updateClinicianUserLoginSchema = z.object({
+  email: z.string().trim().email("Invalid email address").max(255).toLowerCase(),
+});
+
+export const updateSystemAccessSchema = z.object({
+  systemName: z.string().trim().max(100).optional(),
+  hasAccess: z.boolean().optional(),
+  accessLevel: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const restrictClinicianSchema = z.object({
+  reason: z.string().trim().min(1, "Reason is required").max(1000),
+});
+
+
+// ─── BATCH B: CLIENTS, COMPLIANCE, INTEGRATIONS ─────────────────────────────
+
+export const createICBSchema = z.object({
+  name: z.string().trim().min(1, "ICB name is required").max(255),
+  region: z.string().trim().max(100).optional(),
+  code: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const updateICBSchema = z.object({
+  name: z.string().trim().max(255).optional(),
+  region: z.string().trim().max(100).optional(),
+  code: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const createFederationSchema = z.object({
+  name: z.string().trim().min(1, "Federation name is required").max(255),
+  icb: z.string().trim().max(100).optional(),
+  type: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const updateFederationSchema = z.object({
+  name: z.string().trim().max(255).optional(),
+  icb: z.string().trim().max(100).optional(),
+  type: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const createPCNSchema = z.object({
+  name: z.string().trim().min(1, "PCN name is required").max(255),
+  icb: z.string().trim().max(100).optional(),
+  federation: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  tags: z.array(z.string()).optional(),
+  priority: z.string().trim().max(50).optional(),
+  decisionMakers: z.array(z.any()).optional(),
+  financeContacts: z.array(z.any()).optional(),
+  clientFacingData: z.record(z.string(), z.any()).optional(),
+});
+
+export const updatePCNSchema = z.object({
+  name: z.string().trim().max(255).optional(),
+  icb: z.string().trim().max(100).optional(),
+  federation: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  tags: z.array(z.string()).optional(),
+  priority: z.string().trim().max(50).optional(),
+  decisionMakers: z.array(z.any()).optional(),
+  financeContacts: z.array(z.any()).optional(),
+  clientFacingData: z.record(z.string(), z.any()).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const createPracticeSchema = z.object({
+  name: z.string().trim().min(1, "Practice name is required").max(255),
+  pcn: z.string().trim().min(1, "PCN is required").max(100),
+  odsCode: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  decisionMakers: z.array(z.any()).optional(),
+  financeContacts: z.array(z.any()).optional(),
+  clinicalSystem: z.string().trim().max(100).optional(),
+});
+
+export const updatePracticeSchema = z.object({
+  name: z.string().trim().max(255).optional(),
+  pcn: z.string().trim().max(100).optional(),
+  odsCode: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  decisionMakers: z.array(z.any()).optional(),
+  financeContacts: z.array(z.any()).optional(),
+  clinicalSystem: z.string().trim().max(100).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const addPCNMeetingSchema = z.object({
+  date: z.string().trim().min(1, "Meeting date is required").max(50),
+  title: z.string().trim().max(255).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  attendees: z.any().optional(),
+});
+
+export const addContactHistorySchema = z.object({
+  type: z.string().trim().max(100).optional(),
+  subject: z.string().trim().min(1, "Subject is required").max(255),
+  body: z.string().trim().max(4000).optional(),
+  notes: z.string().trim().max(4000).optional(),
+  date: z.string().trim().max(50).optional(),
+});
+
+export const updateContactHistorySchema = z.object({
+  type: z.string().trim().max(100).optional(),
+  subject: z.string().trim().max(255).optional(),
+  body: z.string().trim().max(4000).optional(),
+  notes: z.string().trim().max(4000).optional(),
+  date: z.string().trim().max(50).optional(),
+});
+
+export const decisionMakersSchema = z.object({
+  decisionMakers: z.array(z.record(z.string(), z.any())),
+});
+
+export const financeContactsSchema = z.object({
+  financeContacts: z.array(z.record(z.string(), z.any())),
+});
+
+export const toggleRestrictedSchema = z.object({
+  isRestricted: z.boolean().optional(),
+  restricted: z.boolean().optional(),
+  reason: z.string().trim().max(1000).optional(),
+});
+
+export const massEmailSchema = z.object({
+  subject: z.string().trim().min(1, "Subject is required").max(255),
+  body: z.string().trim().max(10000).optional(),
+  message: z.string().trim().max(10000).optional(),
+  recipients: z.array(z.string()).optional(),
+}).refine(d => (d.body && d.body.trim().length > 0) || (d.message && d.message.trim().length > 0), {
+  message: "Body or message is required",
+  path: ["body"],
+});
+
+export const systemAccessRequestSchema = z.object({
+  clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
+  systemName: z.string().trim().max(100).optional(),
+  accessLevel: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const createComplianceDocSchema = z.object({
+  name: z.string().trim().min(1, "Document name is required").max(255),
+  description: z.string().trim().max(2000).optional(),
+  category: z.string().trim().max(100).optional(),
+  applicableTo: z.any().optional(),
+  displayOrder: z.union([z.number(), z.string()]).optional(),
+  mandatory: z.boolean().optional(),
+  expirable: z.boolean().optional(),
+  active: z.boolean().optional(),
+  defaultExpiryDays: z.union([z.number(), z.string()]).optional(),
+  reminderDays: z.any().optional(),
+  autoSendOnBooking: z.boolean().optional(),
+  preStartRequired: z.boolean().optional(),
+  templateFileUrl: z.string().trim().max(500).optional(),
+  templateFileName: z.string().trim().max(255).optional(),
+  clinicianCanUpload: z.boolean().optional(),
+  visibleToClinician: z.boolean().optional(),
+  defaultReminderDays: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const updateComplianceDocSchema = z.object({
+  name: z.string().trim().max(255).optional(),
+  description: z.string().trim().max(2000).optional(),
+  category: z.string().trim().max(100).optional(),
+  applicableTo: z.any().optional(),
+  displayOrder: z.union([z.number(), z.string()]).optional(),
+  mandatory: z.boolean().optional(),
+  expirable: z.boolean().optional(),
+  active: z.boolean().optional(),
+  defaultExpiryDays: z.union([z.number(), z.string()]).optional(),
+  reminderDays: z.any().optional(),
+  autoSendOnBooking: z.boolean().optional(),
+  preStartRequired: z.boolean().optional(),
+  templateFileUrl: z.string().trim().max(500).optional(),
+  templateFileName: z.string().trim().max(255).optional(),
+  clinicianCanUpload: z.boolean().optional(),
+  visibleToClinician: z.boolean().optional(),
+  defaultReminderDays: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const createDocumentGroupSchema = z.object({
+  name: z.string().trim().min(1, "Group name is required").max(255),
+  description: z.string().trim().max(2000).optional(),
+  displayOrder: z.union([z.number(), z.string()]).optional(),
+  active: z.boolean().optional(),
+  applicableEntityTypes: z.any().optional(),
+  documents: z.array(z.any()).optional(),
+  isPreStartChecklist: z.boolean().optional(),
+  autoAssignOnBooking: z.boolean().optional(),
+  applicableContractTypes: z.array(z.string()).optional(),
+  colour: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const updateDocumentGroupSchema = z.object({
+  name: z.string().trim().max(255).optional(),
+  description: z.string().trim().max(2000).optional(),
+  displayOrder: z.union([z.number(), z.string()]).optional(),
+  active: z.boolean().optional(),
+  applicableEntityTypes: z.any().optional(),
+  documents: z.array(z.any()).optional(),
+  isPreStartChecklist: z.boolean().optional(),
+  autoAssignOnBooking: z.boolean().optional(),
+  applicableContractTypes: z.array(z.string()).optional(),
+  colour: z.string().trim().max(50).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const xeroSyncContactSchema = z.object({
+  entityId: z.string().trim().min(1, "entityId is required").max(100),
+  entityType: z.enum(["client", "clinician"]),
+});
+
+export const updateClientFacingDataSchema = z.object({
+  showMonthlyMeetings: z.boolean().optional(),
+  showClinicianMeetings: z.boolean().optional(),
+  publicNotes: z.string().trim().max(2000).optional(),
+}).passthrough();
+
+export const updateEntityRestrictedCliniciansSchema = z.object({
+  clinicianIds: z.array(z.string().trim().max(100)),
+});
+
+export const reportingArchiveSchema = z.object({
+  fileUrl: z.string().trim().max(500).optional(),
+  fileName: z.string().trim().max(255).optional(),
+  mimeType: z.string().trim().max(100).optional(),
+  fileSize: z.union([z.number(), z.string()]).optional(),
+  month: z.union([z.number(), z.string()]).optional(),
+  year: z.union([z.number(), z.string()]).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const addEntityDocumentUploadsSchema = z.object({
+  uploads: z.array(z.record(z.string(), z.any())).optional(),
+  expiryDate: z.string().trim().max(50).nullable().optional(),
+  notes: z.string().trim().max(2000).optional(),
+  reference: z.string().trim().max(255).optional(),
+});
+
+export const upsertEntityDocumentSchema = z.object({
+  status: z.string().trim().max(50).optional(),
+  expiryDate: z.string().trim().max(50).nullable().optional(),
+  notes: z.string().trim().max(2000).optional(),
+  reference: z.string().trim().max(255).optional(),
+}).passthrough();
+
+export const updateEntityDocumentUploadSchema = z.object({
+  notes: z.string().trim().max(2000).optional(),
+  expiryDate: z.string().trim().max(50).nullable().optional(),
+  status: z.string().trim().max(50).optional(),
+}).passthrough();
+
+export const duplicateDocumentGroupSchema = z.object({
+  newName: z.string().trim().max(255).optional(),
+});
+

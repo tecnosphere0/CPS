@@ -1,3 +1,4 @@
+import { z } from "zod";
 /**
  * routes/complianceDocRoutes.js — Compliance Document & Group Management
  *
@@ -10,6 +11,18 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
+import {
+  validateBody,
+  validateParams,
+  validateQuery,
+  idParamSchema,
+  genericListQuerySchema,
+  createComplianceDocSchema,
+  updateComplianceDocSchema,
+  createDocumentGroupSchema,
+  updateDocumentGroupSchema,
+  duplicateDocumentGroupSchema,
+} from "../lib/validation.js";
 import {
   getComplianceDocs,
   getComplianceDocStats,
@@ -100,7 +113,7 @@ const anyAuth = [
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/documents", ...anyAuth, getComplianceDocs);
+router.get("/documents", ...anyAuth, validateQuery(genericListQuerySchema), getComplianceDocs);
 
 /**
  * @swagger
@@ -137,7 +150,7 @@ router.get("/documents", ...anyAuth, getComplianceDocs);
  *       401:
  *         description: Unauthorized
  */
-router.get("/documents/stats", ...anyAuth, getComplianceDocStats);
+router.get("/documents/stats", ...anyAuth, validateQuery(genericListQuerySchema), getComplianceDocStats);
 
 /**
  * @swagger
@@ -168,7 +181,7 @@ router.get("/documents/stats", ...anyAuth, getComplianceDocStats);
  *       401:
  *         description: Unauthorized
  */
-router.get("/documents/:id", ...anyAuth, getComplianceDocById);
+router.get("/documents/:id", ...anyAuth, validateParams(idParamSchema), getComplianceDocById);
 
 /**
  * @swagger
@@ -219,7 +232,7 @@ router.get("/documents/:id", ...anyAuth, getComplianceDocById);
  *       401:
  *         description: Unauthorized
  */
-router.get("/groups", ...anyAuth, getDocumentGroups);
+router.get("/groups", ...anyAuth, validateQuery(genericListQuerySchema), getDocumentGroups);
 
 /**
  * @swagger
@@ -252,7 +265,7 @@ router.get("/groups", ...anyAuth, getDocumentGroups);
  *       401:
  *         description: Unauthorized
  */
-router.get("/groups/for-entity/:entityType", ...anyAuth, getGroupsForEntity);
+router.get("/groups/for-entity/:entityType", ...anyAuth, validateParams(z.object({ entityType: z.string().trim().min(1).max(50) })), getGroupsForEntity);
 
 /**
  * @swagger
@@ -283,7 +296,7 @@ router.get("/groups/for-entity/:entityType", ...anyAuth, getGroupsForEntity);
  *       401:
  *         description: Unauthorized
  */
-router.get("/groups/:id", ...anyAuth, getDocumentGroupById);
+router.get("/groups/:id", ...anyAuth, validateParams(idParamSchema), getDocumentGroupById);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COMPLIANCE DOCUMENTS — POST                           */
@@ -335,7 +348,7 @@ router.get("/groups/:id", ...anyAuth, getDocumentGroupById);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/documents", ...admin, createComplianceDoc);
+router.post("/documents", ...admin, validateBody(createComplianceDocSchema), createComplianceDoc);
 
 /**
  * @swagger
@@ -385,7 +398,7 @@ router.post("/documents", ...admin, createComplianceDoc);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/groups", ...admin, createDocumentGroup);
+router.post("/groups", ...admin, validateBody(createDocumentGroupSchema), createDocumentGroup);
 
 /**
  * @swagger
@@ -426,7 +439,7 @@ router.post("/groups", ...admin, createDocumentGroup);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/groups/:id/duplicate", ...admin, duplicateDocumentGroup);
+router.post("/groups/:id/duplicate", ...admin, validateParams(idParamSchema), validateBody(duplicateDocumentGroupSchema), duplicateDocumentGroup);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COMPLIANCE DOCUMENTS — PUT                            */
@@ -484,7 +497,7 @@ router.post("/groups/:id/duplicate", ...admin, duplicateDocumentGroup);
  *       403:
  *         description: Insufficient permissions
  */
-router.put("/documents/:id", ...admin, updateComplianceDoc);
+router.put("/documents/:id", ...admin, validateParams(idParamSchema), validateBody(updateComplianceDocSchema), updateComplianceDoc);
 
 /**
  * @swagger
@@ -536,7 +549,7 @@ router.put("/documents/:id", ...admin, updateComplianceDoc);
  *       403:
  *         description: Insufficient permissions
  */
-router.put("/groups/:id", ...admin, updateDocumentGroup);
+router.put("/groups/:id", ...admin, validateParams(idParamSchema), validateBody(updateDocumentGroupSchema), updateDocumentGroup);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COMPLIANCE DOCUMENTS — DELETE                         */
@@ -569,7 +582,7 @@ router.put("/groups/:id", ...admin, updateDocumentGroup);
  *       409:
  *         description: Cannot delete - document is assigned to active groups
  */
-router.delete("/documents/:id", ...superOnly, deleteComplianceDoc);
+router.delete("/documents/:id", ...superOnly, validateParams(idParamSchema), deleteComplianceDoc);
 
 /**
  * @swagger
@@ -598,7 +611,7 @@ router.delete("/documents/:id", ...superOnly, deleteComplianceDoc);
  *       409:
  *         description: Cannot delete - group has active members
  */
-router.delete("/groups/:id", ...superOnly, deleteDocumentGroup);
+router.delete("/groups/:id", ...superOnly, validateParams(idParamSchema), deleteDocumentGroup);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */
