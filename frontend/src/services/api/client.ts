@@ -1,10 +1,7 @@
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig, AxiosResponse } from "axios";
 
 export const API_BASE_URL: string =
-  (import.meta.env.VITE_API_URL as string) ||
-  (import.meta.env.DEV
-    ? "http://localhost:5000/api"
-    : "https://cps-backend-ten.vercel.app/api");
+  (import.meta.env.VITE_API_URL as string) || "http://localhost:5000/api";
 
 export interface SessionData {
   token?: string | null;

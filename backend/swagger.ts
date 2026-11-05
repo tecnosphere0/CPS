@@ -10,12 +10,12 @@ const options = {
     },
     servers: [
       {
-        url: 'https://cps-backend-ten.vercel.app',
-        description: 'Production server',
+        url: 'http://localhost:5000',
+        description: 'Local development server',
       },
       {
-        url: 'http://localhost:5000',
-        description: 'Local server',
+        url: 'http://localhost:5001',
+        description: 'Docker container server',
       },
     ],
     components: {
