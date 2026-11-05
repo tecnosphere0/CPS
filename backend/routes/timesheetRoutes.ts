@@ -8,6 +8,9 @@
  */
 
 import { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
+import { z } from "zod";
+import { submitTimesheetSchema, rejectTimesheetSchema, updateTimesheetEntrySchema, adminReviewTimesheetSchema } from "../lib/validation.js";
 import { authenticate } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import {
@@ -54,7 +57,7 @@ const reviewersOnly = [authenticate, allowRoles("super_admin", "ops_manager", "f
  *       401:
  *         description: Unauthorized
  */
-router.get("/my", ...clinicianOnly, getMyTimesheet);
+router.get("/my", ...clinicianOnly, validateQuery(genericListQuerySchema), getMyTimesheet);
 
 /**
  * @swagger
@@ -79,7 +82,7 @@ router.get("/my", ...clinicianOnly, getMyTimesheet);
  *       200:
  *         description: Monthly timesheet retrieved
  */
-router.get("/my/:month/:year", ...clinicianOnly, getMyTimesheet);
+router.get("/my/:month/:year", ...clinicianOnly, validateParams(z.object({ month: z.string().trim().min(1).max(20), year: z.string().trim().min(1).max(20) })), getMyTimesheet);
 
 /**
  * @swagger
@@ -95,7 +98,7 @@ router.get("/my/:month/:year", ...clinicianOnly, getMyTimesheet);
  *       200:
  *         description: List of pending timesheets
  */
-router.get("/pending", ...approversOnly, getPendingTimesheets);
+router.get("/pending", ...approversOnly, validateQuery(genericListQuerySchema), getPendingTimesheets);
 
 /**
  * @swagger
@@ -111,7 +114,7 @@ router.get("/pending", ...approversOnly, getPendingTimesheets);
  *       200:
  *         description: History retrieved
  */
-router.get("/history", ...reviewersOnly, getTimesheetHistory);
+router.get("/history", ...reviewersOnly, validateQuery(genericListQuerySchema), getTimesheetHistory);
 
 /**
  * @swagger
@@ -127,7 +130,7 @@ router.get("/history", ...reviewersOnly, getTimesheetHistory);
  *       200:
  *         description: Admin timesheet list retrieved
  */
-router.get("/admin", ...reviewersOnly, adminGetTimesheets);
+router.get("/admin", ...reviewersOnly, validateQuery(genericListQuerySchema), adminGetTimesheets);
 
 /**
  * @swagger
@@ -148,7 +151,7 @@ router.get("/admin", ...reviewersOnly, adminGetTimesheets);
  *       200:
  *         description: Clinician records retrieved
  */
-router.get("/admin/clinician/:clinicianId", ...reviewersOnly, adminGetClinicianTimesheet);
+router.get("/admin/clinician/:clinicianId", ...reviewersOnly, validateParams(z.object({ clinicianId: z.string().trim().min(1).max(100) })), adminGetClinicianTimesheet);
 
 /**
  * @swagger
@@ -169,7 +172,7 @@ router.get("/admin/clinician/:clinicianId", ...reviewersOnly, adminGetClinicianT
  *       200:
  *         description: Records retrieved
  */
-router.get("/clinician/:clinicianId", ...reviewersOnly, adminGetClinicianTimesheet);
+router.get("/clinician/:clinicianId", ...reviewersOnly, validateParams(z.object({ clinicianId: z.string().trim().min(1).max(100) })), adminGetClinicianTimesheet);
 
 /**
  * @swagger
@@ -192,7 +195,7 @@ router.get("/clinician/:clinicianId", ...reviewersOnly, adminGetClinicianTimeshe
  *       404:
  *         description: Timesheet not found
  */
-router.get("/:id/detail", ...reviewersOnly, getTimesheetDetail);
+router.get("/:id/detail", ...reviewersOnly, validateParams(idParamSchema), getTimesheetDetail);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: TIMESHEET MANAGEMENT — POST                           */
@@ -212,7 +215,7 @@ router.get("/:id/detail", ...reviewersOnly, getTimesheetDetail);
  *       200:
  *         description: Successfully submitted
  */
-router.post("/submit", ...clinicianOnly, submitTimesheet);
+router.post("/submit", ...clinicianOnly, validateBody(submitTimesheetSchema), submitTimesheet);
 
 /**
  * @swagger
@@ -233,7 +236,7 @@ router.post("/submit", ...clinicianOnly, submitTimesheet);
  *       200:
  *         description: Timesheet approved
  */
-router.post("/:id/approve", ...approversOnly, approveTimesheet);
+router.post("/:id/approve", ...approversOnly, validateParams(idParamSchema), approveTimesheet);
 
 /**
  * @swagger
@@ -263,7 +266,7 @@ router.post("/:id/approve", ...approversOnly, approveTimesheet);
  *       200:
  *         description: Timesheet rejected
  */
-router.post("/:id/reject", ...approversOnly, rejectTimesheet);
+router.post("/:id/reject", ...approversOnly, validateParams(idParamSchema), validateBody(rejectTimesheetSchema), rejectTimesheet);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: TIMESHEET MANAGEMENT — PUT / PATCH                    */
@@ -293,7 +296,7 @@ router.post("/:id/reject", ...approversOnly, rejectTimesheet);
  *       200:
  *         description: Entry updated
  */
-router.put("/entries/:id", ...clinicianOnly, updateTimesheetEntry);
+router.put("/entries/:id", ...clinicianOnly, validateParams(idParamSchema), validateBody(updateTimesheetEntrySchema), updateTimesheetEntry);
 
 /**
  * @swagger
@@ -314,6 +317,6 @@ router.put("/entries/:id", ...clinicianOnly, updateTimesheetEntry);
  *       200:
  *         description: Admin review completed
  */
-router.patch("/admin/:id/review", ...approversOnly, adminApproveTimesheet);
+router.patch("/admin/:id/review", ...approversOnly, validateParams(idParamSchema), validateBody(adminReviewTimesheetSchema), adminApproveTimesheet);
 
 export default router;

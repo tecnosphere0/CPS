@@ -10,6 +10,9 @@
  */
 
 import { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
+import { z } from "zod";
+import { generateRotaSchema, bulkRotaSchema, createShiftSchema, createCoverRequestSchema, assignCoverRequestSchema, sendRotaSchema, updateShiftSchema, updateTimesheetEntrySchema, rejectTimesheetSchema } from "../lib/validation.js";
 import { readFile } from "fs/promises";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -159,7 +162,7 @@ const adminTimesheets = [
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/", ...rotaReaders, getMonthlyRota);
+router.get("/", ...rotaReaders, validateQuery(genericListQuerySchema), getMonthlyRota);
 
 /**
  * @swagger
@@ -202,7 +205,7 @@ router.get("/", ...rotaReaders, getMonthlyRota);
  *       401:
  *         description: Unauthorized
  */
-router.get("/gaps", ...gapReaders, getRotaGaps);
+router.get("/gaps", ...gapReaders, validateQuery(genericListQuerySchema), getRotaGaps);
 
 /**
  * @swagger
@@ -237,7 +240,7 @@ router.get("/gaps", ...gapReaders, getRotaGaps);
  *       403:
  *         description: Insufficient permissions (clinician only)
  */
-router.get("/my", ...clinicianOnly, getMyRota);
+router.get("/my", ...clinicianOnly, validateQuery(genericListQuerySchema), getMyRota);
 
 /**
  * @swagger
@@ -290,6 +293,7 @@ router.get(
     "training",
     "workforce"
   ),
+  validateParams(idParamSchema),
   getClinicianRota
 );
 
@@ -322,7 +326,7 @@ router.get(
  *       401:
  *         description: Unauthorized
  */
-router.get("/shift/:id", ...rotaReaders, getRotaById);
+router.get("/shift/:id", ...rotaReaders, validateParams(idParamSchema), getRotaById);
 
 /**
  * @swagger
@@ -352,7 +356,7 @@ router.get("/shift/:id", ...rotaReaders, getRotaById);
  *       401:
  *         description: Unauthorized
  */
-router.get("/cover-requests", ...rotaReaders, getCoverRequests);
+router.get("/cover-requests", ...rotaReaders, validateQuery(genericListQuerySchema), getCoverRequests);
 
 /**
  * @swagger
@@ -524,7 +528,7 @@ router.get("/seed-data", ...generator, async (req: Request, res: Response) => {
  *       401:
  *         description: Unauthorized
  */
-router.get("/timesheet/my", ...clinicianOnly, getTimesheetForMonth);
+router.get("/timesheet/my", ...clinicianOnly, validateQuery(genericListQuerySchema), getTimesheetForMonth);
 
 /**
  * @swagger
@@ -559,7 +563,7 @@ router.get("/timesheet/my", ...clinicianOnly, getTimesheetForMonth);
  *       401:
  *         description: Unauthorized
  */
-router.get("/timesheets/pending", ...adminTimesheets, getPendingTimesheets);
+router.get("/timesheets/pending", ...adminTimesheets, validateQuery(genericListQuerySchema), getPendingTimesheets);
 
 /**
  * @swagger
@@ -601,6 +605,7 @@ router.get("/timesheets/pending", ...adminTimesheets, getPendingTimesheets);
 router.get(
   "/timesheets/clinician/:clinicianId",
   ...adminTimesheets,
+  validateParams(z.object({ clinicianId: z.string().trim().min(1).max(100) })),
   getClinicianTimesheetForAdmin
 );
 
@@ -636,6 +641,7 @@ router.get(
 router.get(
   "/timesheets/:id/detail",
   ...adminTimesheets,
+  validateParams(idParamSchema),
   getTimesheetDetail
 );
 
@@ -694,7 +700,7 @@ router.get(
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/generate", ...generator, generateMonthlyRotaFromPatterns);
+router.post("/generate", ...generator, validateBody(generateRotaSchema), generateMonthlyRotaFromPatterns);
 
 /**
  * @swagger
@@ -736,7 +742,7 @@ router.post("/generate", ...generator, generateMonthlyRotaFromPatterns);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/bulk", ...rotaEntryWriter, createBulkShifts);
+router.post("/bulk", ...rotaEntryWriter, validateBody(bulkRotaSchema), createBulkShifts);
 
 /**
  * @swagger
@@ -766,7 +772,7 @@ router.post("/bulk", ...rotaEntryWriter, createBulkShifts);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/shift", ...writer, createShift);
+router.post("/shift", ...writer, validateBody(createShiftSchema), createShift);
 
 /**
  * @swagger
@@ -810,7 +816,7 @@ router.post("/shift", ...writer, createShift);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/cover", ...coverWriter, assignCover);
+router.post("/cover", ...coverWriter, validateBody(assignCoverRequestSchema), assignCover);
 
 /**
  * @swagger
@@ -853,7 +859,7 @@ router.post("/cover", ...coverWriter, assignCover);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/send-to-clients", ...generator, sendRotaToClients);
+router.post("/send-to-clients", ...generator, validateBody(sendRotaSchema), sendRotaToClients);
 
 /**
  * @swagger
@@ -894,7 +900,7 @@ router.post("/send-to-clients", ...generator, sendRotaToClients);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/send/:clientId", ...generator, sendRotaToClient);
+router.post("/send/:clientId", ...generator, validateParams(z.object({ clientId: z.string().trim().min(1).max(100) })), validateBody(sendRotaSchema), sendRotaToClient);
 
 /**
  * @swagger
@@ -966,7 +972,7 @@ router.post("/seed-shifts", verifyToken, allowRoles("super_admin"), seedShiftsFr
  *       401:
  *         description: Unauthorized
  */
-router.put("/timesheet/shift/:shiftId", ...clinicianOnly, upsertTimesheetEntryForShift);
+router.put("/timesheet/shift/:shiftId", ...clinicianOnly, validateParams(z.object({ shiftId: z.string().trim().min(1).max(100) })), validateBody(updateTimesheetEntrySchema), upsertTimesheetEntryForShift);
 
 /**
  * @swagger
@@ -1004,7 +1010,7 @@ router.put("/timesheet/shift/:shiftId", ...clinicianOnly, upsertTimesheetEntryFo
  *       401:
  *         description: Unauthorized
  */
-router.put("/timesheet/entry/:id", ...clinicianOnly, updateTimesheetEntry);
+router.put("/timesheet/entry/:id", ...clinicianOnly, validateParams(idParamSchema), validateBody(updateTimesheetEntrySchema), updateTimesheetEntry);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: SHIFT MANAGEMENT — PATCH                              */
@@ -1059,7 +1065,7 @@ router.put("/timesheet/entry/:id", ...clinicianOnly, updateTimesheetEntry);
  *       403:
  *         description: Insufficient permissions
  */
-router.patch("/shift/:id", ...writer, updateShift);
+router.patch("/shift/:id", ...writer, validateParams(idParamSchema), validateBody(updateShiftSchema), updateShift);
 
 /**
  * @swagger
@@ -1099,7 +1105,7 @@ router.patch("/shift/:id", ...writer, updateShift);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/timesheets/:id/approve", ...generator, approveTimesheet);
+router.post("/timesheets/:id/approve", ...generator, validateParams(idParamSchema), approveTimesheet);
 
 /**
  * @swagger
@@ -1143,7 +1149,7 @@ router.post("/timesheets/:id/approve", ...generator, approveTimesheet);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/timesheets/:id/reject", ...generator, rejectTimesheet);
+router.post("/timesheets/:id/reject", ...generator, validateParams(idParamSchema), validateBody(rejectTimesheetSchema), rejectTimesheet);
 
 /**
  * @swagger
@@ -1185,7 +1191,7 @@ router.post("/timesheets/:id/reject", ...generator, rejectTimesheet);
  *       401:
  *         description: Unauthorized
  */
-router.post("/timesheet/:id/submit", ...clinicianOnly, submitTimesheet);
+router.post("/timesheet/:id/submit", ...clinicianOnly, validateParams(idParamSchema), submitTimesheet);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: SHIFT MANAGEMENT — DELETE                             */
@@ -1218,7 +1224,7 @@ router.post("/timesheet/:id/submit", ...clinicianOnly, submitTimesheet);
  *       409:
  *         description: Cannot delete - shift is locked or past
  */
-router.delete("/shift/:id", ...generator, deleteShift);
+router.delete("/shift/:id", ...generator, validateParams(idParamSchema), deleteShift);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

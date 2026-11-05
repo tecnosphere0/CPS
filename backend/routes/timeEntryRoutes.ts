@@ -8,6 +8,9 @@
  */
 
 import { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, genericListQuerySchema } from "../lib/validation.js";
+import { z } from "zod";
+import { clockInSchema, clockOutSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import {
@@ -52,7 +55,7 @@ const adminOnly = [
  *       401:
  *         description: Unauthorized
  */
-router.get("/", ...clinicianOnly, getTimeEntries);
+router.get("/", ...clinicianOnly, validateQuery(genericListQuerySchema), getTimeEntries);
 
 /**
  * @swagger
@@ -90,7 +93,7 @@ router.get("/active", ...clinicianOnly, getActiveEntry);
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/admin/summary", ...adminOnly, getAdminSummary);
+router.get("/admin/summary", ...adminOnly, validateQuery(genericListQuerySchema), getAdminSummary);
 
 /**
  * @swagger
@@ -117,7 +120,7 @@ router.get("/admin/summary", ...adminOnly, getAdminSummary);
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/admin/clinician/:clinicianId", ...adminOnly, getClinicianTimeEntriesAdmin);
+router.get("/admin/clinician/:clinicianId", ...adminOnly, validateParams(z.object({ clinicianId: z.string().trim().min(1).max(100) })), getClinicianTimeEntriesAdmin);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: TIME ENTRY MANAGEMENT — POST                          */
@@ -151,7 +154,7 @@ router.get("/admin/clinician/:clinicianId", ...adminOnly, getClinicianTimeEntrie
  *       400:
  *         description: Clinician already clocked in
  */
-router.post("/clock-in", ...clinicianOnly, clockIn);
+router.post("/clock-in", ...clinicianOnly, validateBody(clockInSchema), clockIn);
 
 /**
  * @swagger
@@ -178,6 +181,6 @@ router.post("/clock-in", ...clinicianOnly, clockIn);
  *       400:
  *         description: No active clock-in session found
  */
-router.post("/clock-out", ...clinicianOnly, clockOut);
+router.post("/clock-out", ...clinicianOnly, validateBody(clockOutSchema), clockOut);
 
 export default router;

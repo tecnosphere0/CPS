@@ -1,7 +1,39 @@
 import { Router, Request, Response, NextFunction } from "express";
+import { z } from "zod";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles  } from "../middleware/roleCheck.js";
 import { upload }     from "../middleware/upload.js"; // KEEP for legacy compliance only
+import {
+  validateBody,
+  validateParams,
+  validateQuery,
+  idParamSchema,
+  logIdParamSchema,
+  entityParamsSchema,
+  genericListQuerySchema,
+  createICBSchema,
+  updateICBSchema,
+  createFederationSchema,
+  updateFederationSchema,
+  createPCNSchema,
+  updatePCNSchema,
+  createPracticeSchema,
+  updatePracticeSchema,
+  addPCNMeetingSchema,
+  addContactHistorySchema,
+  updateContactHistorySchema,
+  decisionMakersSchema,
+  financeContactsSchema,
+  updateEntityRestrictedCliniciansSchema,
+  massEmailSchema,
+  systemAccessRequestSchema,
+  rejectComplianceDocSchema,
+  reportingArchiveSchema,
+  addEntityDocumentUploadsSchema,
+  upsertEntityDocumentSchema,
+  updateEntityDocumentUploadSchema,
+  updateClientFacingDataSchema,
+} from "../lib/validation.js";
 
 import {
   getReportingArchive as getReportingArchiveV2,
@@ -93,7 +125,7 @@ const superOnly = [verifyToken, allowRoles("super_admin")];
  *       404:
  *         description: Tracking ID not found
  */
-router.get("/track/:trackingId", trackEmailOpen);
+router.get("/track/:trackingId", validateParams(z.object({ trackingId: z.string().trim().min(1).max(100) })), trackEmailOpen);
 
 /**
  * @swagger
@@ -180,7 +212,7 @@ router.get("/icb", ...adminFin, getICBs);
  *       404:
  *         description: ICB not found
  */
-router.get("/icb/:id", ...adminFin, getICBById);
+router.get("/icb/:id", ...adminFin, validateParams(idParamSchema), getICBById);
 
 /**
  * @swagger
@@ -269,7 +301,7 @@ router.get("/pcn/rate-history/summary", ...adminFin, getAllPCNRateSummary);
  *       404:
  *         description: PCN not found
  */
-router.get("/pcn/:id", ...adminFin, getPCNById);
+router.get("/pcn/:id", ...adminFin, validateParams(idParamSchema), getPCNById);
 
 /**
  * @swagger
@@ -296,7 +328,7 @@ router.get("/pcn/:id", ...adminFin, getPCNById);
  *       404:
  *         description: PCN not found
  */
-router.get("/pcn/:id/rollup", ...adminFin, getPCNRollup);
+router.get("/pcn/:id/rollup", ...adminFin, validateParams(idParamSchema), getPCNRollup);
 
 /**
  * @swagger
@@ -323,7 +355,7 @@ router.get("/pcn/:id/rollup", ...adminFin, getPCNRollup);
  *       404:
  *         description: PCN not found
  */
-router.get("/pcn/:id/meetings", ...admin, getMonthlyMeetings);
+router.get("/pcn/:id/meetings", ...admin, validateParams(idParamSchema), getMonthlyMeetings);
 
 /**
  * @swagger
@@ -350,7 +382,7 @@ router.get("/pcn/:id/meetings", ...admin, getMonthlyMeetings);
  *       404:
  *         description: PCN not found
  */
-router.get("/pcn/:id/client-facing", ...adminFin, getClientFacingData);
+router.get("/pcn/:id/client-facing", ...adminFin, validateParams(idParamSchema), getClientFacingData);
 
 /**
  * @swagger
@@ -380,7 +412,7 @@ router.get("/pcn/:id/client-facing", ...adminFin, getClientFacingData);
  *       404:
  *         description: PCN not found
  */
-router.get("/pcn/:id/rate-history", ...adminFin, getPCNRateHistory);
+router.get("/pcn/:id/rate-history", ...adminFin, validateParams(idParamSchema), getPCNRateHistory);
 
 /**
  * @swagger
@@ -425,7 +457,7 @@ router.get("/practice", ...adminFin, getPractices);
  *       404:
  *         description: Practice not found
  */
-router.get("/practice/:id", ...adminFin, getPracticeById);
+router.get("/practice/:id", ...adminFin, validateParams(idParamSchema), getPracticeById);
 
 /**
  * @swagger
@@ -479,6 +511,7 @@ router.get("/compliance/expiring", ...adminFin, getExpiringDocs);
 router.get(
   "/:entityType/:entityId/reporting-archive",
   ...adminFin,
+  validateParams(entityParamsSchema),
   getReportingArchiveV2
 );
 
@@ -513,7 +546,7 @@ router.get(
  *       404:
  *         description: Entity not found
  */
-router.get("/:entityType/:entityId/decision-makers", ...adminFin, getDecisionMakers);
+router.get("/:entityType/:entityId/decision-makers", ...adminFin, validateParams(entityParamsSchema), getDecisionMakers);
 
 /**
  * @swagger
@@ -546,7 +579,7 @@ router.get("/:entityType/:entityId/decision-makers", ...adminFin, getDecisionMak
  *       404:
  *         description: Entity not found
  */
-router.get("/:entityType/:entityId/finance-contacts", ...adminFin, getFinanceContacts);
+router.get("/:entityType/:entityId/finance-contacts", ...adminFin, validateParams(entityParamsSchema), getFinanceContacts);
 
 /**
  * @swagger
@@ -582,6 +615,7 @@ router.get("/:entityType/:entityId/finance-contacts", ...adminFin, getFinanceCon
 router.get(
   "/:entityType/:entityId/documents",
   ...adminFin,
+  validateParams(entityParamsSchema),
   getEntityDocuments
 );
 
@@ -619,6 +653,7 @@ router.get(
 router.get(
   "/:entityType/:entityId/compliance/status",
   ...adminFin,
+  validateParams(entityParamsSchema),
   getComplianceStatus
 );
 
@@ -653,7 +688,7 @@ router.get(
  *       404:
  *         description: Entity not found
  */
-router.get("/:entityType/:entityId/history", ...adminFin, getContactHistory);
+router.get("/:entityType/:entityId/history", ...adminFin, validateParams(entityParamsSchema), getContactHistory);
 
 
 /* ===========================================================
@@ -685,7 +720,7 @@ router.get("/:entityType/:entityId/history", ...adminFin, getContactHistory);
  *       403:
  *         description: Forbidden
  */
-router.post("/icb", ...admin, createICB);
+router.post("/icb", ...admin, validateBody(createICBSchema), createICB);
 
 /**
  * @swagger
@@ -712,7 +747,7 @@ router.post("/icb", ...admin, createICB);
  *       403:
  *         description: Forbidden
  */
-router.post("/federation", ...admin, createFederation);
+router.post("/federation", ...admin, validateBody(createFederationSchema), createFederation);
 
 /**
  * @swagger
@@ -739,7 +774,7 @@ router.post("/federation", ...admin, createFederation);
  *       403:
  *         description: Forbidden
  */
-router.post("/pcn", ...admin, createPCN);
+router.post("/pcn", ...admin, validateBody(createPCNSchema), createPCN);
 
 /**
  * @swagger
@@ -775,7 +810,7 @@ router.post("/pcn", ...admin, createPCN);
  *       404:
  *         description: PCN not found
  */
-router.post("/pcn/:id/meetings", ...admin, upsertMonthlyMeeting);
+router.post("/pcn/:id/meetings", ...admin, validateParams(idParamSchema), validateBody(addPCNMeetingSchema), upsertMonthlyMeeting);
 
 /**
  * @swagger
@@ -802,7 +837,7 @@ router.post("/pcn/:id/meetings", ...admin, upsertMonthlyMeeting);
  *       403:
  *         description: Forbidden
  */
-router.post("/practice", ...admin, createPractice);
+router.post("/practice", ...admin, validateBody(createPracticeSchema), createPractice);
 
 /**
  * @swagger
@@ -882,6 +917,8 @@ router.post("/compliance/run-expiry", ...admin, runExpiryCheck);
 router.post(
   "/:entityType/:entityId/reporting-archive",
   ...admin,
+  validateParams(entityParamsSchema),
+  validateBody(reportingArchiveSchema),
   addToReportingArchiveV2
 );
 
@@ -944,6 +981,8 @@ router.post(
 router.post(
   "/:entityType/:entityId/documents/:groupId/:documentId/uploads",
   ...admin,
+  validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), groupId: z.string().trim().min(1).max(100), documentId: z.string().trim().min(1).max(100) })),
+  validateBody(addEntityDocumentUploadsSchema),
   addEntityDocumentUploads
 );
 
@@ -984,7 +1023,7 @@ router.post(
  *       404:
  *         description: Document not found
  */
-router.post("/:entityType/:entityId/compliance/:docKey/approve", ...admin, approveComplianceDoc);
+router.post("/:entityType/:entityId/compliance/:docKey/approve", ...admin, validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), docKey: z.string().trim().min(1).max(100) })), approveComplianceDoc);
 
 /**
  * @swagger
@@ -1023,7 +1062,7 @@ router.post("/:entityType/:entityId/compliance/:docKey/approve", ...admin, appro
  *       404:
  *         description: Document not found
  */
-router.post("/:entityType/:entityId/compliance/:docKey/reject", ...admin, rejectComplianceDoc);
+router.post("/:entityType/:entityId/compliance/:docKey/reject", ...admin, validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), docKey: z.string().trim().min(1).max(100) })), validateBody(rejectComplianceDocSchema), rejectComplianceDoc);
 
 /**
  * @swagger
@@ -1065,7 +1104,7 @@ router.post("/:entityType/:entityId/compliance/:docKey/reject", ...admin, reject
  *       404:
  *         description: Entity not found
  */
-router.post("/:entityType/:entityId/system-access-request", ...admin, requestSystemAccess);
+router.post("/:entityType/:entityId/system-access-request", ...admin, validateParams(entityParamsSchema), validateBody(systemAccessRequestSchema), requestSystemAccess);
 
 /**
  * @swagger
@@ -1107,7 +1146,7 @@ router.post("/:entityType/:entityId/system-access-request", ...admin, requestSys
  *       404:
  *         description: Entity not found
  */
-router.post("/:entityType/:entityId/history", ...admin, addContactHistory);
+router.post("/:entityType/:entityId/history", ...admin, validateParams(entityParamsSchema), validateBody(addContactHistorySchema), addContactHistory);
 
 /**
  * @swagger
@@ -1149,7 +1188,7 @@ router.post("/:entityType/:entityId/history", ...admin, addContactHistory);
  *       404:
  *         description: Entity not found
  */
-router.post("/:entityType/:entityId/mass-email", ...admin, sendMassEmail);
+router.post("/:entityType/:entityId/mass-email", ...admin, validateParams(entityParamsSchema), validateBody(massEmailSchema), sendMassEmail);
 
 
 /* ===========================================================
@@ -1190,7 +1229,7 @@ router.post("/:entityType/:entityId/mass-email", ...admin, sendMassEmail);
  *       404:
  *         description: ICB not found
  */
-router.put("/icb/:id", ...admin, updateICB);
+router.put("/icb/:id", ...admin, validateParams(idParamSchema), validateBody(updateICBSchema), updateICB);
 
 /**
  * @swagger
@@ -1226,7 +1265,7 @@ router.put("/icb/:id", ...admin, updateICB);
  *       404:
  *         description: Federation not found
  */
-router.put("/federation/:id", ...admin, updateFederation);
+router.put("/federation/:id", ...admin, validateParams(idParamSchema), validateBody(updateFederationSchema), updateFederation);
 
 /**
  * @swagger
@@ -1262,7 +1301,7 @@ router.put("/federation/:id", ...admin, updateFederation);
  *       404:
  *         description: PCN not found
  */
-router.put("/pcn/:id", ...admin, updatePCN);
+router.put("/pcn/:id", ...admin, validateParams(idParamSchema), validateBody(updatePCNSchema), updatePCN);
 
 /**
  * @swagger
@@ -1298,7 +1337,7 @@ router.put("/pcn/:id", ...admin, updatePCN);
  *       404:
  *         description: PCN not found
  */
-router.put("/pcn/:id/client-facing", ...admin, updateClientFacingData);
+router.put("/pcn/:id/client-facing", ...admin, validateParams(idParamSchema), validateBody(updateClientFacingDataSchema), updateClientFacingData);
 
 /**
  * @swagger
@@ -1334,7 +1373,7 @@ router.put("/pcn/:id/client-facing", ...admin, updateClientFacingData);
  *       404:
  *         description: Practice not found
  */
-router.put("/practice/:id", ...admin, updatePractice);
+router.put("/practice/:id", ...admin, validateParams(idParamSchema), validateBody(updatePracticeSchema), updatePractice);
 
 /**
  * @swagger
@@ -1376,7 +1415,7 @@ router.put("/practice/:id", ...admin, updatePractice);
  *       404:
  *         description: Entity not found
  */
-router.put("/:entityType/:entityId/decision-makers", ...admin, updateDecisionMakers);
+router.put("/:entityType/:entityId/decision-makers", ...admin, validateParams(entityParamsSchema), validateBody(decisionMakersSchema), updateDecisionMakers);
 
 /**
  * @swagger
@@ -1418,7 +1457,7 @@ router.put("/:entityType/:entityId/decision-makers", ...admin, updateDecisionMak
  *       404:
  *         description: Entity not found
  */
-router.put("/:entityType/:entityId/finance-contacts", ...admin, updateFinanceContacts);
+router.put("/:entityType/:entityId/finance-contacts", ...admin, validateParams(entityParamsSchema), validateBody(financeContactsSchema), updateFinanceContacts);
 
 /**
  * @swagger
@@ -1454,7 +1493,7 @@ router.put("/:entityType/:entityId/finance-contacts", ...admin, updateFinanceCon
  *       404:
  *         description: Log entry not found
  */
-router.put("/history/:logId", ...admin, updateContactHistory);
+router.put("/history/:logId", ...admin, validateParams(logIdParamSchema), validateBody(updateContactHistorySchema), updateContactHistory);
 
 
 /* ===========================================================
@@ -1495,7 +1534,7 @@ router.put("/history/:logId", ...admin, updateContactHistory);
  *       404:
  *         description: PCN not found
  */
-router.patch("/pcn/:id/restricted", ...admin, updateRestrictedClinicians);
+router.patch("/pcn/:id/restricted", ...admin, validateParams(idParamSchema), validateBody(updateEntityRestrictedCliniciansSchema), updateRestrictedClinicians);
 
 /**
  * @swagger
@@ -1531,7 +1570,7 @@ router.patch("/pcn/:id/restricted", ...admin, updateRestrictedClinicians);
  *       404:
  *         description: Practice not found
  */
-router.patch("/practice/:id/restricted", ...admin, updatePracticeRestricted);
+router.patch("/practice/:id/restricted", ...admin, validateParams(idParamSchema), validateBody(updateEntityRestrictedCliniciansSchema), updatePracticeRestricted);
 
 /**
  * @swagger
@@ -1582,6 +1621,8 @@ router.patch("/practice/:id/restricted", ...admin, updatePracticeRestricted);
 router.patch(
   "/:entityType/:entityId/documents/:documentId",
   ...admin,
+  validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), documentId: z.string().trim().min(1).max(100) })),
+  validateBody(upsertEntityDocumentSchema),
   upsertEntityDocument
 );
 
@@ -1646,6 +1687,8 @@ router.patch(
 router.patch(
   "/:entityType/:entityId/documents/:groupId/:documentId/uploads/:uploadId",
   ...admin,
+  validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), groupId: z.string().trim().min(1).max(100), documentId: z.string().trim().min(1).max(100), uploadId: z.string().trim().min(1).max(100) })),
+  validateBody(updateEntityDocumentUploadSchema),
   updateEntityDocumentUpload
 );
 
@@ -1701,6 +1744,7 @@ router.patch(
 router.patch(
   "/:entityType/:entityId/compliance/:docKey",
   ...admin,
+  validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), docKey: z.string().trim().min(1).max(100) })),
   upload.single("file"),
   upsertComplianceDoc
 );
@@ -1730,7 +1774,7 @@ router.patch(
  *       404:
  *         description: Log entry not found
  */
-router.patch("/history/:logId/star", ...admin, toggleStarred);
+router.patch("/history/:logId/star", ...admin, validateParams(logIdParamSchema), toggleStarred);
 
 
 /* ===========================================================
@@ -1762,7 +1806,7 @@ router.patch("/history/:logId/star", ...admin, toggleStarred);
  *       404:
  *         description: ICB not found
  */
-router.delete("/icb/:id", ...superOnly, deleteICB);
+router.delete("/icb/:id", ...superOnly, validateParams(idParamSchema), deleteICB);
 
 /**
  * @swagger
@@ -1789,7 +1833,7 @@ router.delete("/icb/:id", ...superOnly, deleteICB);
  *       404:
  *         description: Federation not found
  */
-router.delete("/federation/:id", ...superOnly, deleteFederation);
+router.delete("/federation/:id", ...superOnly, validateParams(idParamSchema), deleteFederation);
 
 /**
  * @swagger
@@ -1816,7 +1860,7 @@ router.delete("/federation/:id", ...superOnly, deleteFederation);
  *       404:
  *         description: PCN not found
  */
-router.delete("/pcn/:id", ...superOnly, deletePCN);
+router.delete("/pcn/:id", ...superOnly, validateParams(idParamSchema), deletePCN);
 
 /**
  * @swagger
@@ -1843,7 +1887,7 @@ router.delete("/pcn/:id", ...superOnly, deletePCN);
  *       404:
  *         description: Practice not found
  */
-router.delete("/practice/:id", ...superOnly, deletePractice);
+router.delete("/practice/:id", ...superOnly, validateParams(idParamSchema), deletePractice);
 
 /**
  * @swagger
@@ -1885,6 +1929,7 @@ router.delete("/practice/:id", ...superOnly, deletePractice);
 router.delete(
   "/:entityType/:entityId/reporting-archive/:reportId",
   ...admin,
+  validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), reportId: z.string().trim().min(1).max(100) })),
   deleteFromReportingArchiveV2
 );
 
@@ -1940,6 +1985,7 @@ router.delete(
 router.delete(
   "/:entityType/:entityId/documents/:groupId/:documentId/uploads/:uploadId",
   ...admin,
+  validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), groupId: z.string().trim().min(1).max(100), documentId: z.string().trim().min(1).max(100), uploadId: z.string().trim().min(1).max(100) })),
   deleteEntityDocumentUpload
 );
 
@@ -1968,6 +2014,6 @@ router.delete(
  *       404:
  *         description: Log entry not found
  */
-router.delete("/history/:logId", ...superOnly, deleteContactHistory);
+router.delete("/history/:logId", ...superOnly, validateParams(logIdParamSchema), deleteContactHistory);
 
 export default router;

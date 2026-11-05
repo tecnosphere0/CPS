@@ -13,6 +13,9 @@
  */
 
 import { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
+import { z } from "zod";
+import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { upload } from "../middleware/upload.js";
@@ -155,7 +158,7 @@ const clinicianLeaveWriter = [
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/", ...reader, getClinicians);
+router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians);
 
 /**
  * @swagger
@@ -186,7 +189,7 @@ router.get("/", ...reader, getClinicians);
  *       401:
  *         description: Unauthorized
  */
-router.get("/:id", ...reader, getClinicianById);
+router.get("/:id", ...reader, validateParams(idParamSchema), getClinicianById);
 
 /**
  * @swagger
@@ -246,7 +249,7 @@ router.get("/me/leave", ...clinicianSelf, getMyLeave);
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/compliance", ...leaveReader, getCompliance);
+router.get("/:id/compliance", ...leaveReader, validateParams(idParamSchema), getCompliance);
 
 /**
  * @swagger
@@ -277,7 +280,7 @@ router.get("/:id/compliance", ...leaveReader, getCompliance);
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/compliance-groups", ...leaveReader, getClinicianComplianceGroups);
+router.get("/:id/compliance-groups", ...leaveReader, validateParams(idParamSchema), getClinicianComplianceGroups);
 
 /**
  * @swagger
@@ -313,7 +316,7 @@ router.get("/:id/compliance-groups", ...leaveReader, getClinicianComplianceGroup
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/client-history", ...reader, getClientHistory);
+router.get("/:id/client-history", ...reader, validateParams(idParamSchema), getClientHistory);
 
 /**
  * @swagger
@@ -349,7 +352,7 @@ router.get("/:id/client-history", ...reader, getClientHistory);
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/leave", ...leaveReader, getLeave);
+router.get("/:id/leave", ...leaveReader, validateParams(idParamSchema), getLeave);
 
 /**
  * @swagger
@@ -380,7 +383,7 @@ router.get("/:id/leave", ...leaveReader, getLeave);
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/project-mappings", ...reader, getProjectMappings);
+router.get("/:id/project-mappings", ...reader, validateParams(idParamSchema), getProjectMappings);
 
 /**
  * @swagger
@@ -421,7 +424,7 @@ router.get("/:id/project-mappings", ...reader, getProjectMappings);
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/supervision", ...leaveReader, getSupervisionLogs);
+router.get("/:id/supervision", ...leaveReader, validateParams(idParamSchema), getSupervisionLogs);
 
 /**
  * @swagger
@@ -450,7 +453,7 @@ router.get("/:id/supervision", ...leaveReader, getSupervisionLogs);
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/cppe", ...leaveReader, getCPPE);
+router.get("/:id/cppe", ...leaveReader, validateParams(idParamSchema), getCPPE);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN CREATE                                     */
@@ -508,7 +511,7 @@ router.get("/:id/cppe", ...leaveReader, getCPPE);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/", ...writer, createClinician);
+router.post("/", ...writer, validateBody(createClinicianSchema), createClinician);
 
 /**
  * @swagger
@@ -562,7 +565,7 @@ router.post("/", ...writer, createClinician);
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/client-history", ...writer, addClientHistory);
+router.post("/:id/client-history", ...writer, validateParams(idParamSchema), validateBody(addClientHistorySchema), addClientHistory);
 
 /**
  * @swagger
@@ -615,7 +618,7 @@ router.post("/:id/client-history", ...writer, addClientHistory);
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/leave", ...clinicianLeaveWriter, addLeave);
+router.post("/:id/leave", ...clinicianLeaveWriter, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
 
 /**
  * @swagger
@@ -671,7 +674,7 @@ router.post("/:id/leave", ...clinicianLeaveWriter, addLeave);
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/project-mappings", ...writer, createProjectMapping);
+router.post("/:id/project-mappings", ...writer, validateParams(idParamSchema), validateBody(addProjectMappingSchema), createProjectMapping);
 
 /**
  * @swagger
@@ -726,7 +729,7 @@ router.post("/:id/project-mappings", ...writer, createProjectMapping);
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/supervision", ...writer, addSupervisionLog);
+router.post("/:id/supervision", ...writer, validateParams(idParamSchema), validateBody(addSupervisionLogSchema), addSupervisionLog);
 
 /**
  * @swagger
@@ -772,7 +775,7 @@ router.post("/:id/supervision", ...writer, addSupervisionLog);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/:id/compliance/:docId/approve", ...admin, approveDoc);
+router.post("/:id/compliance/:docId/approve", ...admin, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), approveDoc);
 
 /**
  * @swagger
@@ -822,7 +825,7 @@ router.post("/:id/compliance/:docId/approve", ...admin, approveDoc);
  *       404:
  *         description: Document or clinician not found
  */
-router.post("/:id/compliance/:docId/reject", ...admin, rejectDoc);
+router.post("/:id/compliance/:docId/reject", ...admin, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), validateBody(rejectComplianceDocSchema), rejectDoc);
 
 /**
  * @swagger
@@ -851,7 +854,7 @@ router.post("/:id/compliance/:docId/reject", ...admin, rejectDoc);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/:id/onboarding/welcome", ...admin, sendWelcomePack);
+router.post("/:id/onboarding/welcome", ...admin, validateParams(idParamSchema), sendWelcomePack);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN UPDATE (PUT)                               */
@@ -916,7 +919,7 @@ router.post("/:id/onboarding/welcome", ...admin, sendWelcomePack);
  *       403:
  *         description: Insufficient permissions
  */
-router.put("/:id", ...writer, updateClinician);
+router.put("/:id", ...writer, validateParams(idParamSchema), validateBody(updateClinicianSchema), updateClinician);
 
 /**
  * @swagger
@@ -967,7 +970,7 @@ router.put("/:id", ...writer, updateClinician);
  *       404:
  *         description: Record or clinician not found
  */
-router.put("/:id/client-history/:recordId", ...writer, updateClientHistory);
+router.put("/:id/client-history/:recordId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), recordId: z.string().trim().min(1).max(100) })), validateBody(addClientHistorySchema), updateClientHistory);
 
 /**
  * @swagger
@@ -1025,7 +1028,7 @@ router.put("/:id/client-history/:recordId", ...writer, updateClientHistory);
  *       404:
  *         description: Leave entry or clinician not found
  */
-router.put("/:id/leave/:entryId", ...writer, updateLeave);
+router.put("/:id/leave/:entryId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), validateBody(updateClinicianLeaveSchema), updateLeave);
 
 /**
  * @swagger
@@ -1084,7 +1087,7 @@ router.put("/:id/leave/:entryId", ...writer, updateLeave);
  *       404:
  *         description: Mapping or clinician not found
  */
-router.put("/:id/project-mappings/:mappingId", ...writer, updateProjectMapping);
+router.put("/:id/project-mappings/:mappingId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), mappingId: z.string().trim().min(1).max(100) })), validateBody(addProjectMappingSchema), updateProjectMapping);
 
 /**
  * @swagger
@@ -1137,7 +1140,7 @@ router.put("/:id/project-mappings/:mappingId", ...writer, updateProjectMapping);
  *       404:
  *         description: Log or clinician not found
  */
-router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, updateSupervisionLog);
+router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), validateBody(addSupervisionLogSchema), updateSupervisionLog);
 
 /**
  * @swagger
@@ -1186,7 +1189,7 @@ router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, updateSupervision
  *       404:
  *         description: Document or clinician not found
  */
-router.patch("/:id/compliance/:docId", ...complianceUploadAuth, upload.single("file"), upsertDoc);
+router.patch("/:id/compliance/:docId", ...complianceUploadAuth, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), upsertDoc);
 
 /**
  * @swagger
@@ -1235,7 +1238,7 @@ router.patch("/:id/compliance/:docId", ...complianceUploadAuth, upload.single("f
  *       403:
  *         description: Insufficient permissions
  */
-router.put("/:id/compliance-groups", ...admin, assignComplianceGroups);
+router.put("/:id/compliance-groups", ...admin, validateParams(idParamSchema), validateBody(assignComplianceGroupsSchema), assignComplianceGroups);
 
 /**
  * @swagger
@@ -1291,7 +1294,7 @@ router.put("/:id/compliance-groups", ...admin, assignComplianceGroups);
  *       404:
  *         description: Clinician not found
  */
-router.put("/:id/cppe", ...writer, updateCPPE);
+router.put("/:id/cppe", ...writer, validateParams(idParamSchema), validateBody(updateCPPEDocSchema), updateCPPE);
 
 /**
  * @swagger
@@ -1336,7 +1339,7 @@ router.put("/:id/cppe", ...writer, updateCPPE);
  *       404:
  *         description: Clinician not found
  */
-router.put("/:id/onboarding", ...writer, updateOnboarding);
+router.put("/:id/onboarding", ...writer, validateParams(idParamSchema), validateBody(updateOnboardingDocSchema), updateOnboarding);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN PATCH (SPECIAL OPERATIONS)                 */
@@ -1385,7 +1388,7 @@ router.put("/:id/onboarding", ...writer, updateOnboarding);
  *       403:
  *         description: Insufficient permissions
  */
-router.patch("/:id/link-user", ...admin, linkClinicianUser);
+router.patch("/:id/link-user", ...admin, validateParams(idParamSchema), validateBody(linkClinicianUserSchema), linkClinicianUser);
 
 /**
  * @swagger
@@ -1427,7 +1430,7 @@ router.patch("/:id/link-user", ...admin, linkClinicianUser);
  *       404:
  *         description: Clinician not found
  */
-router.patch("/:id/user-login", ...admin, updateClinicianUserLogin);
+router.patch("/:id/user-login", ...admin, validateParams(idParamSchema), validateBody(updateClinicianUserLoginSchema), updateClinicianUserLogin);
 
 /**
  * @swagger
@@ -1474,7 +1477,7 @@ router.patch("/:id/user-login", ...admin, updateClinicianUserLogin);
  *       404:
  *         description: Record or clinician not found
  */
-router.patch("/:id/client-history/:recordId/system-access", ...writer, updateSystemAccess);
+router.patch("/:id/client-history/:recordId/system-access", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), recordId: z.string().trim().min(1).max(100) })), validateBody(updateSystemAccessSchema), updateSystemAccess);
 
 /**
  * @swagger
@@ -1515,7 +1518,7 @@ router.patch("/:id/client-history/:recordId/system-access", ...writer, updateSys
  *       403:
  *         description: Insufficient permissions
  */
-router.patch("/:id/restrict", ...admin, restrictClinician);
+router.patch("/:id/restrict", ...admin, validateParams(idParamSchema), validateBody(restrictClinicianSchema), restrictClinician);
 
 /**
  * @swagger
@@ -1542,7 +1545,7 @@ router.patch("/:id/restrict", ...admin, restrictClinician);
  *       403:
  *         description: Insufficient permissions
  */
-router.patch("/:id/unrestrict", ...admin, unrestrictClinician);
+router.patch("/:id/unrestrict", ...admin, validateParams(idParamSchema), unrestrictClinician);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN DELETE                                     */
@@ -1575,7 +1578,7 @@ router.patch("/:id/unrestrict", ...admin, unrestrictClinician);
  *       409:
  *         description: Cannot delete - clinician has active assignments
  */
-router.delete("/:id", ...admin, deleteClinician);
+router.delete("/:id", ...admin, validateParams(idParamSchema), deleteClinician);
 
 /**
  * @swagger
@@ -1608,7 +1611,7 @@ router.delete("/:id", ...admin, deleteClinician);
  *       403:
  *         description: Insufficient permissions
  */
-router.delete("/:id/leave/:entryId", ...writer, deleteLeave);
+router.delete("/:id/leave/:entryId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), deleteLeave);
 
 /**
  * @swagger
@@ -1641,7 +1644,7 @@ router.delete("/:id/leave/:entryId", ...writer, deleteLeave);
  *       403:
  *         description: Insufficient permissions
  */
-router.delete("/:id/project-mappings/:mappingId", ...writer, deleteProjectMapping);
+router.delete("/:id/project-mappings/:mappingId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), mappingId: z.string().trim().min(1).max(100) })), deleteProjectMapping);
 
 /**
  * @swagger
@@ -1674,7 +1677,7 @@ router.delete("/:id/project-mappings/:mappingId", ...writer, deleteProjectMappin
  *       403:
  *         description: Insufficient permissions
  */
-router.delete("/:id/supervision/:logId", ...admin, deleteSupervisionLog);
+router.delete("/:id/supervision/:logId", ...admin, validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), deleteSupervisionLog);
 
 /**
  * @swagger
@@ -1713,7 +1716,7 @@ router.delete("/:id/supervision/:logId", ...admin, deleteSupervisionLog);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/:id/reset-login-password", ...admin, resetClinicianUserPassword);
+router.post("/:id/reset-login-password", ...admin, validateParams(idParamSchema), resetClinicianUserPassword);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

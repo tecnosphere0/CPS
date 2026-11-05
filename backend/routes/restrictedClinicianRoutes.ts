@@ -10,6 +10,9 @@
  */
 
 import { Router, Request, Response, NextFunction } from "express";
+import { validateBody, validateParams, validateQuery, idParamSchema, entityParamsSchema, genericListQuerySchema } from "../lib/validation.js";
+import { z } from "zod";
+import { addRestrictedClientSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 
@@ -113,7 +116,7 @@ const admin = [verifyToken, allowRoles("super_admin", "ops_manager")];
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/", ...reader, listAllRestricted);
+router.get("/", ...reader, validateQuery(genericListQuerySchema), listAllRestricted);
 
 /**
  * @swagger
@@ -181,6 +184,7 @@ router.get("/", ...reader, listAllRestricted);
 router.get(
   "/clinician/:id/restricted-clients",
   ...reader,
+  validateParams(idParamSchema),
   getRestrictedClientsForClinician
 );
 
@@ -255,7 +259,7 @@ router.get(
  *       401:
  *         description: Unauthorized
  */
-router.get("/:entityType/:entityId/restricted-clinicians", ...reader, getRestrictedAtClient);
+router.get("/:entityType/:entityId/restricted-clinicians", ...reader, validateParams(entityParamsSchema), getRestrictedAtClient);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: RESTRICTED CLINICIANS — POST                          */
@@ -341,7 +345,7 @@ router.get("/:entityType/:entityId/restricted-clinicians", ...reader, getRestric
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/clinician/:id/restricted-clients", ...writer, addRestrictedClient);
+router.post("/clinician/:id/restricted-clients", ...writer, validateParams(idParamSchema), validateBody(addRestrictedClientSchema), addRestrictedClient);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: RESTRICTED CLINICIANS — DELETE                        */
@@ -395,6 +399,7 @@ router.post("/clinician/:id/restricted-clients", ...writer, addRestrictedClient)
 router.delete(
   "/clinician/:id/restricted-clients/:recordId",
   ...admin,
+  validateParams(z.object({ id: z.string().trim().min(1).max(100), recordId: z.string().trim().min(1).max(100) })),
   removeRestrictedClient
 );
 
