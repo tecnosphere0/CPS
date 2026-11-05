@@ -5,6 +5,8 @@ node_modules
 # Environment variables
 .env
 .env.*
+.env.bak
+*.bak
 .env.local
 .env.development
 .env.development.local
@@ -20,6 +22,7 @@ tmp/
 # Build outputs
 dist/
 build/
+coverage/
 
 # Logs
 logs/

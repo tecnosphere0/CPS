@@ -1,0 +1,74 @@
+import { Router, Request, Response } from "express";
+import { upload, handleMulterError } from "../middleware/upload.js";
+import { storageService } from "../services/storageService.js";
+import { asyncHandler } from "../lib/asyncHandler.js";
+
+const router = Router();
+
+/**
+ * POST /api/upload
+ * Upload a single file to local storage via storageService
+ */
+router.post(
+  "/",
+  upload.single("file"),
+  handleMulterError,
+  asyncHandler(async (req: Request, res: Response) => {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: "No file provided" });
+    }
+    const result = await storageService.uploadBuffer(
+      req.file.buffer,
+      req.file.originalname,
+      req.file.mimetype
+    );
+    return res.status(200).json({
+      success: true,
+      data: {
+        publicUrl: result.fileUrl,
+        path: result.storedPath,
+        fileName: result.fileName,
+        mimeType: result.mimeType,
+        fileSize: result.fileSize,
+      },
+    });
+  })
+);
+
+/**
+ * POST /api/upload/multiple
+ * Upload multiple files to local storage via storageService
+ */
+router.post(
+  "/multiple",
+  upload.array("files", 10),
+  handleMulterError,
+  asyncHandler(async (req: Request, res: Response) => {
+    const files = (req.files as Express.Multer.File[]) || [];
+    if (files.length === 0) {
+      return res.status(400).json({ success: false, message: "No files provided" });
+    }
+    const uploads = await Promise.all(
+      files.map(async (file) => {
+        const result = await storageService.uploadBuffer(
+          file.buffer,
+          file.originalname,
+          file.mimetype
+        );
+        return {
+          publicUrl: result.fileUrl,
+          path: result.storedPath,
+          fileName: result.fileName,
+          mimeType: result.mimeType,
+          fileSize: result.fileSize,
+        };
+      })
+    );
+    return res.status(200).json({
+      success: true,
+      data: uploads,
+    });
+  })
+);
+
+export default router;

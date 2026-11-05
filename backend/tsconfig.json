@@ -12,6 +12,17 @@
     "resolveJsonModule": true,  
     "allowJs": true
   },
-  "include": ["**/*.ts", "**/*.js"],
+  "include": [
+    "server.ts",
+    "swagger.ts",
+    "config/**/*",
+    "controllers/**/*",
+    "integrations/**/*",
+    "lib/**/*",
+    "middleware/**/*",
+    "models/**/*",
+    "routes/**/*",
+    "services/**/*"
+  ],
   "exclude": ["node_modules", "dist"]
 }

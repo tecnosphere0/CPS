@@ -15,7 +15,6 @@
     "build:frontend": "npm run build --workspace=frontend",
     "build:backend": "npm run build --workspace=backend",
     "preview:frontend": "npm run preview --workspace=frontend",
-    "start:backend": "npm run start --workspace=backend",
-    "verify:supabase": "npm run verify:supabase --workspace=backend"
+    "start:backend": "npm run start --workspace=backend"
   }
 }
