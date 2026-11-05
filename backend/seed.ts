@@ -30,7 +30,7 @@ import { v4 as uuidv4 } from "uuid";
 import { createRequire } from "module";
 import { initDB, query, disconnectDB } from "./config/db.js";
 import { createId } from "./lib/ids.js";
-import { getSupabaseClient } from "./lib/supabase.js";
+import { prisma } from "./lib/prisma.js";
 
 const require = createRequire(import.meta.url);
 
@@ -282,29 +282,32 @@ export async function runSeed() {
       await deleteAllByModel("ClinicianComplianceDoc");
       await deleteAllByModel("Clinician");
 
-      // ── Also wipe native Supabase tables (--fresh mode) ───────────────
-      log.info("Clearing Supabase native tables (--fresh)...");
-      const supabaseFresh = getSupabaseClient();
+      // ── Also wipe native SQL tables (--fresh mode) ────────────────────
+      log.info("Clearing native SQL tables (--fresh)...");
 
       // Order matters: entries before timesheets (FK constraint), shifts last
-      const { error: te_err } = await supabaseFresh
-        .from("timesheet_entries")
-        .delete()
-        .neq("id", "00000000-0000-0000-0000-000000000000");
-      if (te_err) log.warn(`timesheet_entries clear: ${te_err.message}`);
-      else log.ok("timesheet_entries cleared");
+      try {
+        await prisma.timesheet_entries.deleteMany({});
+        log.ok("timesheet_entries cleared");
+      } catch (te_err: any) {
+        log.warn(`timesheet_entries clear: ${te_err.message}`);
+      }
 
-      const { error: ts_err } = await supabaseFresh
-        .from("timesheets")
-        .delete()
-        .neq("id", "00000000-0000-0000-0000-000000000000");
-      if (ts_err) log.warn(`timesheets clear: ${ts_err.message}`);
-      else log.ok("timesheets cleared");
+      try {
+        await prisma.timesheets.deleteMany({});
+        log.ok("timesheets cleared");
+      } catch (ts_err: any) {
+        log.warn(`timesheets clear: ${ts_err.message}`);
+      }
 
-      await supabaseFresh.from("rota_distributions").delete().neq("id", "00000000-0000-0000-0000-000000000000");
-      await supabaseFresh.from("cover_requests").delete().neq("id", "00000000-0000-0000-0000-000000000000");
-      await supabaseFresh.from("shifts").delete().neq("id", "00000000-0000-0000-0000-000000000000");
-      log.ok("Supabase native tables cleared");
+      try {
+        await prisma.rota_distributions.deleteMany({});
+        await prisma.cover_requests.deleteMany({});
+        await prisma.shifts.deleteMany({});
+        log.ok("Native SQL tables cleared");
+      } catch (e: any) {
+        log.warn(`Native SQL clear: ${e.message}`);
+      }
 
       log.ok("Fresh wipe complete");
     } else {
@@ -646,8 +649,6 @@ export async function runSeed() {
 
     log.info("\nSeeding Shifts (Module 5)...");
 
-    const supabase = getSupabaseClient();
-
     // ── Build email → clinician UUID map ──────────────────────────────────
     const clinicianEmailMap = new Map();
 
@@ -714,16 +715,22 @@ export async function runSeed() {
       }
 
       // Duplicate check
-      const { data: existing, error: checkErr } = await supabase
-        .from("shifts")
-        .select("id")
-        .eq("date", raw.date)
-        .eq("practice_id", practice_id)
-        .eq("status", raw.status)
-        .eq("start_time", raw.start_time)
-        .maybeSingle();
+      const shiftDate = new Date(`${raw.date}T00:00:00Z`);
+      const shiftStartTime = raw.start_time ? new Date(`1970-01-01T${raw.start_time}:00Z`) : null;
+      const shiftEndTime = raw.end_time ? new Date(`1970-01-01T${raw.end_time}:00Z`) : null;
 
-      if (checkErr) {
+      let existing = null;
+      try {
+        existing = await prisma.shifts.findFirst({
+          where: {
+            date: shiftDate,
+            practice_id,
+            status: raw.status,
+            start_time: shiftStartTime,
+          },
+          select: { id: true },
+        });
+      } catch (checkErr: any) {
         log.warn(`Shifts: duplicate check failed for ${raw.date} — ${checkErr.message}`);
       }
 
@@ -734,10 +741,18 @@ export async function runSeed() {
       }
 
       // Strip all non-DB fields before insert
-      const shiftRecord: any = { id: uuidv4(), clinician_id, practice_id, created_by: admin.id };
+      const shiftRecord: any = {
+        id: uuidv4(),
+        clinician_id,
+        practice_id,
+        created_by: admin.id,
+        date: shiftDate,
+        start_time: shiftStartTime,
+        end_time: shiftEndTime,
+      };
 
       for (const [key, value] of Object.entries(raw)) {
-        if (key.startsWith("_")) continue;
+        if (key.startsWith("_") || key === "date" || key === "start_time" || key === "end_time") continue;
         if (!SHIFTS_ALLOWED_COLUMNS.has(key)) {
           log.info(`  Dropping non-schema field: ${key}`);
           continue;
@@ -745,17 +760,16 @@ export async function runSeed() {
         shiftRecord[key] = value;
       }
 
-      const { error: insertErr } = await supabase.from("shifts").insert(shiftRecord);
-
-      if (insertErr) {
-        log.error(`Shift insert failed: ${raw.date} | ${raw.status} | ${raw._practiceOdsCode} — ${insertErr.message}`);
-        shiftsFailed++;
-      } else {
+      try {
+        await prisma.shifts.create({ data: shiftRecord });
         const who = raw._clinicianEmail
           ? raw._clinicianEmail.split("@")[0]
           : "GAP (unassigned)";
         log.ok(`Shift: ${raw.date} | ${(raw.day_of_week || "").padEnd(3)} | ${raw.status.padEnd(14)} | ${raw._practiceOdsCode} | ${who}`);
         shiftsInserted++;
+      } catch (insertErr: any) {
+        log.error(`Shift insert failed: ${raw.date} | ${raw.status} | ${raw._practiceOdsCode} — ${insertErr.message}`);
+        shiftsFailed++;
       }
     }
 
@@ -777,23 +791,37 @@ export async function runSeed() {
 
     // Fetch every shift that has a clinician assigned
     // (gap shifts with null clinician_id are skipped — they have no owner)
-    const { data: allShifts, error: shiftsErr } = await supabase
-      .from("shifts")
-      .select("id, date, start_time, end_time, hours, status, practice_id, clinician_id, is_cover")
-      .not("clinician_id", "is", null);
-
-    if (shiftsErr) {
-      log.error(`Module 6: failed to fetch shifts — ${shiftsErr.message}`);
-    } else {
+    let allShifts: any[] = [];
+    try {
+      allShifts = await prisma.shifts.findMany({
+        where: {
+          clinician_id: { not: null },
+        },
+        select: {
+          id: true,
+          date: true,
+          start_time: true,
+          end_time: true,
+          hours: true,
+          status: true,
+          practice_id: true,
+          clinician_id: true,
+          is_cover: true,
+        },
+      });
       log.info(`Module 6: ${allShifts.length} assigned shifts fetched`);
+    } catch (shiftsErr: any) {
+      log.error(`Module 6: failed to fetch shifts — ${shiftsErr.message}`);
+    }
 
+    if (allShifts.length > 0) {
       // ── Group shifts by clinician + year + month ───────────────────────
       const grouped: any = {};
       for (const shift of allShifts) {
         // Parse date safely — treat as local date to avoid UTC midnight drift
-        const d     = new Date(`${shift.date}T00:00:00`);
-        const month = d.getMonth() + 1;
-        const year  = d.getFullYear();
+        const d = shift.date instanceof Date ? shift.date : new Date(`${shift.date}T00:00:00`);
+        const month = d.getUTCMonth ? d.getUTCMonth() + 1 : d.getMonth() + 1;
+        const year  = d.getUTCFullYear ? d.getUTCFullYear() : d.getFullYear();
         const key   = `${shift.clinician_id}__${year}__${month}`;
 
         if (!grouped[key]) {
@@ -811,17 +839,18 @@ export async function runSeed() {
       let teFailed   = 0;
 
       for (const { clinician_id, month, year, shifts } of Object.values(grouped)) {
-
         // ── 1. Upsert timesheet record (one per clinician per month) ──────
-        const { data: existingTs, error: tsCheckErr } = await supabase
-          .from("timesheets")
-          .select("id, status")
-          .eq("clinician_id", clinician_id)
-          .eq("month", month)
-          .eq("year", year)
-          .maybeSingle();
-
-        if (tsCheckErr) {
+        let existingTs = null;
+        try {
+          existingTs = await prisma.timesheets.findFirst({
+            where: {
+              clinician_id,
+              month,
+              year,
+            },
+            select: { id: true, status: true },
+          });
+        } catch (tsCheckErr: any) {
           log.warn(`Module 6: timesheet check failed for ${clinician_id} ${month}/${year} — ${tsCheckErr.message}`);
           continue;
         }
@@ -833,44 +862,47 @@ export async function runSeed() {
           log.info(`Timesheet exists: clinician=${clinician_id} ${month}/${year} [${existingTs.status}] — skipped`);
           tsSkipped++;
         } else {
-          const { data: newTs, error: tsInsertErr } = await supabase
-            .from("timesheets")
-            .insert({
-              id:               uuidv4(),
-              clinician_id,
-              month,
-              year,
-              status:           "draft",
-              submitted_at:     null,
-              approved_at:      null,
-              rejection_reason: null,
-              created_by:       admin.id,
-            })
-            .select("id")
-            .single();
-
-          if (tsInsertErr) {
+          try {
+            const newTs = await prisma.timesheets.create({
+              data: {
+                id:               uuidv4(),
+                clinician_id,
+                month,
+                year,
+                status:           "draft",
+                submitted_at:     null,
+                approved_at:      null,
+                rejection_reason: null,
+                created_by:       admin.id,
+              },
+              select: { id: true },
+            });
+            timesheetId = newTs.id;
+            log.ok(`Timesheet created: ${month}/${year} clinician=${clinician_id}`);
+            tsInserted++;
+          } catch (tsInsertErr: any) {
             log.error(`Module 6: timesheet insert failed for ${clinician_id} ${month}/${year} — ${tsInsertErr.message}`);
             continue;
           }
-
-          timesheetId = newTs.id;
-          log.ok(`Timesheet created: ${month}/${year} clinician=${clinician_id}`);
-          tsInserted++;
         }
 
         // ── 2. Seed one timesheet_entry per shift ─────────────────────────
         for (const shift of shifts) {
+          const shiftDate = shift.date instanceof Date ? shift.date : new Date(`${shift.date}T00:00:00Z`);
+          const surgeryId = shift.practice_id && /^[0-9a-f-]{36}$/i.test(shift.practice_id) ? shift.practice_id : null;
 
-          // Duplicate check — one entry per shift per timesheet
-          const { data: existingEntry, error: teCheckErr } = await supabase
-            .from("timesheet_entries")
-            .select("id")
-            .eq("timesheet_id", timesheetId)
-            .eq("shift_id", shift.id)
-            .maybeSingle();
-
-          if (teCheckErr) {
+          let existingEntry = null;
+          try {
+            existingEntry = await prisma.timesheet_entries.findFirst({
+              where: {
+                timesheet_id: timesheetId,
+                clinician_id,
+                surgery_id: surgeryId,
+                shift_date: shiftDate,
+              },
+              select: { id: true },
+            });
+          } catch (teCheckErr: any) {
             log.warn(`Module 6: entry check failed for shift ${shift.id} — ${teCheckErr.message}`);
             teFailed++;
             continue;
@@ -884,38 +916,37 @@ export async function runSeed() {
           // Calculate expected_hours from shift start/end times (or fall back to shift.hours)
           let expected_hours = parseFloat(shift.hours ?? 0);
           if (!expected_hours && shift.start_time && shift.end_time) {
-            const [sh, sm] = shift.start_time.split(":").map(Number);
-            const [eh, em] = shift.end_time.split(":").map(Number);
+            const stStr = shift.start_time instanceof Date ? shift.start_time.toISOString().slice(11, 16) : String(shift.start_time);
+            const etStr = shift.end_time instanceof Date ? shift.end_time.toISOString().slice(11, 16) : String(shift.end_time);
+            const [sh, sm] = stStr.split(":").map(Number);
+            const [eh, em] = etStr.split(":").map(Number);
             const diffMins = (eh * 60 + em) - (sh * 60 + sm);
             expected_hours = diffMins > 0 ? Math.round((diffMins / 60) * 100) / 100 : 0;
           }
 
           const surgery_name = practiceIdToName.get(shift.practice_id) ?? null;
 
-          const { error: teInsertErr } = await supabase
-            .from("timesheet_entries")
-            .insert({
-              id:             uuidv4(),
-              timesheet_id:   timesheetId,
-              shift_id:       shift.id,
-              shift_date:     shift.date,
-              expected_hours,
-              actual_hours:   null,              // clinician fills in via MyTimesheet page
-              start_time:     shift.start_time ?? null,
-              end_time:       shift.end_time   ?? null,
-              surgery_name,
-              practice_id:    shift.practice_id,
-              is_cover:       shift.is_cover ?? shift.status === "cover",
-              notes:          null,
-              created_by:     admin.id,
+          try {
+            await prisma.timesheet_entries.create({
+              data: {
+                id:             uuidv4(),
+                timesheet_id:   timesheetId,
+                clinician_id,
+                surgery_id:     surgeryId,
+                shift_date:     shiftDate,
+                expected_hours,
+                actual_hours:   null,
+                start_time:     shift.start_time instanceof Date ? shift.start_time : (shift.start_time ? new Date(`1970-01-01T${shift.start_time}:00Z`) : null),
+                end_time:       shift.end_time instanceof Date ? shift.end_time : (shift.end_time ? new Date(`1970-01-01T${shift.end_time}:00Z`) : null),
+                is_cover:       shift.is_cover ?? shift.status === "cover",
+                notes:          null,
+              },
             });
-
-          if (teInsertErr) {
+            log.ok(`  Entry: ${shiftDate.toISOString().slice(0, 10)} | ${shift.status} | ${expected_hours}h expected | ${surgery_name ?? "unknown practice"}`);
+            teInserted++;
+          } catch (teInsertErr: any) {
             log.error(`Module 6: entry insert failed shift=${shift.id} — ${teInsertErr.message}`);
             teFailed++;
-          } else {
-            log.ok(`  Entry: ${shift.date} | ${shift.status} | ${expected_hours}h expected | ${surgery_name ?? "unknown practice"}`);
-            teInserted++;
           }
         }
       }

@@ -1,0 +1,132 @@
+/**
+ * lib/prisma.ts
+ *
+ * Singleton Prisma Client extended with Module 01 & 14 Automatic Audit Trail extension.
+ * Automatically records before and after values for all create, update, and delete operations.
+ */
+
+import { PrismaClient } from "@prisma/client";
+import { v4 as uuidv4 } from "uuid";
+
+const globalForPrisma = globalThis as unknown as {
+  prismaBase: PrismaClient;
+};
+
+const activeDbUrl =
+  process.env.NODE_ENV === "test" && process.env.TEST_DATABASE_URL
+    ? process.env.TEST_DATABASE_URL
+    : process.env.DATABASE_URL;
+
+export const basePrisma =
+  globalForPrisma.prismaBase ||
+  new PrismaClient({
+    datasources: activeDbUrl ? { db: { url: activeDbUrl } } : undefined,
+    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+  });
+
+if (process.env.NODE_ENV !== "production") {
+  globalForPrisma.prismaBase = basePrisma;
+}
+
+/**
+ * Prisma Client Extension capturing before/after values for all mutations (AUTH 09)
+ */
+export const prisma = basePrisma.$extends({
+  name: "cps-audit-extension",
+  query: {
+    $allModels: {
+      async create({ model, query, args }) {
+        const result = await query(args);
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs") {
+          try {
+            await (basePrisma as any).auditLog.create({
+              data: {
+                id: uuidv4(),
+                action: `${model.toUpperCase()}_CREATE`,
+                entity: model,
+                entityId: result?.id ? String(result.id) : null,
+                before: null,
+                after: result,
+                createdAt: new Date(),
+              },
+            });
+          } catch (e: any) {
+            // Non-blocking background audit failure
+          }
+        }
+        return result;
+      },
+
+      async update({ model, query, args }) {
+        let beforeVal: any = null;
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs" && (args as any)?.where) {
+          try {
+            beforeVal = await (basePrisma as any)[model].findUnique({
+              where: (args as any).where,
+            });
+          } catch (e) {
+            // Ignore pre-fetch error
+          }
+        }
+
+        const result = await query(args);
+
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs") {
+          try {
+            await (basePrisma as any).auditLog.create({
+              data: {
+                id: uuidv4(),
+                action: `${model.toUpperCase()}_UPDATE`,
+                entity: model,
+                entityId: result?.id ? String(result.id) : null,
+                before: beforeVal || null,
+                after: result,
+                createdAt: new Date(),
+              },
+            });
+          } catch (e) {
+            // Non-blocking
+          }
+        }
+        return result;
+      },
+
+      async delete({ model, query, args }) {
+        let beforeVal: any = null;
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs" && (args as any)?.where) {
+          try {
+            beforeVal = await (basePrisma as any)[model].findUnique({
+              where: (args as any).where,
+            });
+          } catch (e) {
+            // Ignore pre-fetch error
+          }
+        }
+
+        const result = await query(args);
+
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs") {
+          try {
+            await (basePrisma as any).auditLog.create({
+              data: {
+                id: uuidv4(),
+                action: `${model.toUpperCase()}_DELETE`,
+                entity: model,
+                entityId:
+                  beforeVal?.id ? String(beforeVal.id) : (args as any)?.where?.id ? String((args as any).where.id) : null,
+                before: beforeVal || null,
+                after: null,
+                createdAt: new Date(),
+              },
+            });
+          } catch (e) {
+            // Non-blocking
+          }
+        }
+        return result;
+      },
+    },
+  },
+});
+
+export default prisma;

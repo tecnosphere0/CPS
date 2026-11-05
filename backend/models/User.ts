@@ -1,91 +1,116 @@
 // @ts-nocheck
-import { createModel, hashPasswordIfNeeded } from "../lib/model.js";
+import { prisma } from "../lib/prisma.js";
+
+function formatUser(u: any) {
+  if (!u) return null;
+  return {
+    _id: u.id,
+    id: u.id,
+    name: u.fullName,
+    fullName: u.fullName,
+    email: u.email,
+    role: u.role,
+    isActive: u.isActive,
+    password: u.passwordHash,
+    passwordHash: u.passwordHash,
+    lastLoginAt: u.lastLoginAt,
+    createdAt: u.createdAt,
+    lean() { return formatUser(u); },
+  };
+}
 
 /**
- * User model
- *
- * UPDATED (Apr 2026):
- *   - Added: phone            (clinician list view — blueprint section 03)
- *   - Added: profilePhoto     (clinician profile page)
- *   - Added: department       (SLT | Clinician | Finance | Training | Workforce)
- *   - Added: jobTitle         (display on profile)
- *   - Added: emergencyContact (blueprint: "emergency contacts" on clinician profile)
- *   - Added: opsLead          (blueprint: "assigned Ops Lead" per clinician)
- *   - Added: supervisor       (blueprint: "Clinical Supervisor — me or Sonia")
- *   - Added: startDate        (onboarding — when clinician joined)
- *   - Added: leaveDate        (GDPR anonymisation trigger after 7 years)
- *   - Kept:  all existing fields unchanged
+ * User model backed by PostgreSQL `users` table via Prisma
  */
+class UserModel {
+  static findById(id: any) {
+    const promise = (async () => {
+      if (!id) return null;
+      const user = await prisma.user.findUnique({
+        where: { id: String(id) },
+      });
+      return formatUser(user);
+    })();
 
-const User = createModel({
-  modelName: "User",
-  hiddenFields: ["password"],
-  defaults: {
-    // ── Core auth ──────────────────────────────────────────
-    name:               "",
-    email:              "",
-    password:           "",
-    role:               "clinician",  // super_admin | director | ops_manager | finance | training | workforce | clinician
-    isActive:           true,
-    mustChangePassword: false,
-    isAnonymised:       false,
-    lastLogin:          null,
+    return Object.assign(promise, {
+      lean: () => promise,
+      populate: () => ({ lean: () => promise }),
+      select: () => promise,
+    });
+  }
 
-    // ── Contact info ───────────────────────────────────────
-    phone:        "",   // NEW: required for clinician list view (blueprint section 03)
-    profilePhoto: "",   // NEW: URL to profile photo
+  static findOne(query: any = {}) {
+    const promise = (async () => {
+      const where: any = {};
+      if (query.email) where.email = String(query.email).trim().toLowerCase();
+      if (query.id || query._id) where.id = String(query.id || query._id);
+      if (query.role) where.role = query.role;
 
-    // ── Role / department ──────────────────────────────────
-    department: "",     // NEW: "SLT" | "Clinician" | "Finance" | "Training" | "Workforce"
-    jobTitle:   "",     // NEW: display title e.g. "Clinical Pharmacist", "Independent Prescriber"
+      const user = await prisma.user.findFirst({ where });
+      return formatUser(user);
+    })();
 
-    // ── Emergency contact ──────────────────────────────────
-    // Blueprint section 03: "emergency contacts" on clinician profile
-    emergencyContact: {
-      name:         "",
-      relationship: "",
-      phone:        "",
-      email:        "",
-    },
+    return Object.assign(promise, {
+      lean: () => promise,
+      populate: () => ({ lean: () => promise }),
+      select: () => promise,
+    });
+  }
 
-    // ── Assignment ─────────────────────────────────────────
-    // Blueprint section 03: "assigned Ops Lead and Supervisor" per clinician
-    opsLead:    null,   // NEW: ref to User (ops_manager role) — NOTE: store as ID string
-    supervisor: null,   // NEW: ref to User (training role — Stacey or Sonia)
+  static find(query: any = {}) {
+    const promise = (async () => {
+      const where: any = {};
+      if (query.role) where.role = query.role;
+      if (query.isActive !== undefined) where.isActive = query.isActive;
 
-    // ── Employment dates ───────────────────────────────────
-    startDate: null,    // NEW: onboarding start date
-    leaveDate: null,    // NEW: when clinician left — triggers GDPR anonymisation after 7 years
+      const users = await prisma.user.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+      });
+      return users.map(formatUser);
+    })();
 
-    // ── Meta ───────────────────────────────────────────────
-    createdBy: null,
-  },
+    return Object.assign(promise, {
+      lean: () => promise,
+      populate: () => ({ lean: () => promise }),
+      select: () => promise,
+      sort: () => promise,
+    });
+  }
 
-  beforeSave: async (document) => {
-    if (document.email) {
-      document.email = String(document.email).trim().toLowerCase();
-    }
-    await hashPasswordIfNeeded(document);
-  },
+  static async create(data: any) {
+    const user = await prisma.user.create({
+      data: {
+        id: data.id || undefined,
+        fullName: data.fullName || data.name || "",
+        email: String(data.email).trim().toLowerCase(),
+        passwordHash: data.passwordHash || data.password || "",
+        role: (data.role as any) || "clinician",
+        isActive: data.isActive !== undefined ? data.isActive : true,
+      },
+    });
+    return formatUser(user);
+  }
 
-  documentMethods: {
-    async matchPassword(entered) {
-      const bcrypt = await import("bcryptjs");
-      return bcrypt.default.compare(entered, this.password || "");
-    },
-    async anonymise() {
-      this.name             = "Anonymised User";
-      this.email            = `anonymised-${this._id}@example.local`;
-      this.password         = "";
-      this.phone            = "";
-      this.profilePhoto     = "";
-      this.emergencyContact = { name: "", relationship: "", phone: "", email: "" };
-      this.isAnonymised     = true;
-      this.isActive         = false;
-      await this.save();
-      return this;
-    },
-  },
-});
+  static async findByIdAndUpdate(id: any, update: any, _options?: any) {
+    const data: any = {};
+    if (update.fullName || update.name) data.fullName = update.fullName || update.name;
+    if (update.email) data.email = String(update.email).trim().toLowerCase();
+    if (update.role) data.role = update.role;
+    if (update.isActive !== undefined) data.isActive = update.isActive;
 
-export default User;
+    const user = await prisma.user.update({
+      where: { id: String(id) },
+      data,
+    });
+    return formatUser(user);
+  }
+
+  static async countDocuments(query: any = {}) {
+    const where: any = {};
+    if (query.role) where.role = query.role;
+    return prisma.user.count({ where });
+  }
+}
+
+export default UserModel;

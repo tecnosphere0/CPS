@@ -1,26 +1,31 @@
 // @ts-nocheck
-import { getSupabaseClient } from "../lib/supabase.js";
-
-const client = () => getSupabaseClient();
+import { prisma } from "../lib/prisma.js";
 
 class Surgery {
   static async findAll(filters = {}) {
-    let query = client().from("surgeries").select("*").order("name");
-    if (filters.is_active !== undefined) query = query.eq("is_active", filters.is_active);
-    const { data, error } = await query;
-    if (error) throw error;
+    const where: any = {};
+    if (filters.is_active !== undefined) {
+      where.is_active = Boolean(filters.is_active);
+    }
+    const data = await prisma.surgeries.findMany({
+      where,
+      orderBy: { name: "asc" },
+    });
     return data || [];
   }
 
   static async findById(id) {
-    const { data, error } = await client().from("surgeries").select("*").eq("id", id).maybeSingle();
-    if (error) throw error;
+    const data = await prisma.surgeries.findUnique({
+      where: { id: String(id) },
+    });
     return data;
   }
 
   static async findByPCN(pcn_id) {
-    const { data, error } = await client().from("surgeries").select("*").eq("pcn_id", pcn_id).order("name");
-    if (error) throw error;
+    const data = await prisma.surgeries.findMany({
+      where: { pcn_id: String(pcn_id) },
+      orderBy: { name: "asc" },
+    });
     return data || [];
   }
 }
