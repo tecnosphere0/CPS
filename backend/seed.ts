@@ -317,12 +317,16 @@ export async function runSeed() {
 
     /* ── Users ────────────────────────────────────────────── */
     log.info("Seeding Users...");
+    const seedPassword = process.env.SEED_PASSWORD;
+    if (!seedPassword) {
+      throw new Error("SEED_PASSWORD environment variable is required to seed users. Please set SEED_PASSWORD in your environment.");
+    }
     const seededUsers: any[] = [];
     for (const userDef of USERS) {
       const email = userDef.email.trim().toLowerCase();
       const existing = await findRecord("user", "email", email);
       if (existing) { log.info(`${email} [${userDef.role}] already exists - skipped`); seededUsers.push(existing); continue; }
-      const hashed = await bcrypt.hash(userDef.password, 12);
+      const hashed = await bcrypt.hash(seedPassword, 12);
       const user = await insertRecord("user", {
         name: userDef.name, email, password: hashed, role: userDef.role,
         isActive: true, mustChangePassword: false, isAnonymised: false, lastLogin: null, phone: "",

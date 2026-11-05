@@ -1,3 +1,5 @@
+import dotenv from "dotenv";
+dotenv.config();
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
@@ -16,14 +18,19 @@ import { logger } from "../lib/logger.js";
 import Clinician from "../models/Clinician.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 
+const testPassword = process.env.TEST_PASSWORD;
+if (!testPassword) {
+  throw new Error("TEST_PASSWORD environment variable is required for tests");
+}
+
 const TEST_ROLES = [
-  { role: "super_admin", email: "superadmin@coreprescribing.co.uk", pass: "SuperAdmin@123" },
-  { role: "director", email: "director@coreprescribing.co.uk", pass: "Director@123" },
-  { role: "ops_manager", email: "ops@coreprescribing.co.uk", pass: "OpsManager@123" },
-  { role: "finance", email: "finance@coreprescribing.co.uk", pass: "Finance@123" },
-  { role: "compliance_training", email: "training@coreprescribing.co.uk", pass: "Training@123" },
-  { role: "workforce", email: "workforce@coreprescribing.co.uk", pass: "Workforce@123" },
-  { role: "clinician", email: "clinician@coreprescribing.co.uk", pass: "Clinician@123" },
+  { role: "super_admin", email: "superadmin@coreprescribing.co.uk", pass: testPassword },
+  { role: "director", email: "director@coreprescribing.co.uk", pass: testPassword },
+  { role: "ops_manager", email: "ops@coreprescribing.co.uk", pass: testPassword },
+  { role: "finance", email: "finance@coreprescribing.co.uk", pass: testPassword },
+  { role: "compliance_training", email: "training@coreprescribing.co.uk", pass: testPassword },
+  { role: "workforce", email: "workforce@coreprescribing.co.uk", pass: testPassword },
+  { role: "clinician", email: "clinician@coreprescribing.co.uk", pass: testPassword },
 ];
 
 describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)", () => {
@@ -100,7 +107,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       // Login to obtain cookie
       const loginRes = await agent
         .post("/api/auth/login")
-        .send({ email: "superadmin@coreprescribing.co.uk", password: "SuperAdmin@123" });
+        .send({ email: "superadmin@coreprescribing.co.uk", password: testPassword });
       expect(loginRes.status).toBe(200);
 
       // Extract CSRF token cookie if present
@@ -296,7 +303,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(superAdmin).not.toBeNull();
       expect(superAdmin?.passwordHash).toBeDefined();
       expect(superAdmin?.passwordHash.startsWith("$2a$") || superAdmin?.passwordHash.startsWith("$2b$")).toBe(true);
-      expect(superAdmin?.passwordHash).not.toContain("SuperAdmin@123");
+      expect(superAdmin?.passwordHash).not.toContain(testPassword);
     });
 
     it("Pino logger configuration must contain redaction paths for sensitive credentials", () => {
@@ -394,7 +401,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       const cleanRes = await request(app)
         .post("/api/auth/login")
         .set("X-Forwarded-For", testIp)
-        .send({ email, password: "SuperAdmin@123" });
+        .send({ email, password: testPassword });
       expect(cleanRes.status).toBe(200);
     });
   });
@@ -558,7 +565,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         .put("/api/auth/change-password")
         .set("Authorization", `Bearer ${directorToken}`)
         .send({
-          currentPassword: "Director@123",
+          currentPassword: testPassword,
           newPassword: "short",
         });
       expect(resShort.status).toBe(400);
@@ -568,7 +575,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         .put("/api/auth/change-password")
         .set("Authorization", `Bearer ${directorToken}`)
         .send({
-          currentPassword: "Director@123",
+          currentPassword: testPassword,
           newPassword: "DirectorChanged@999",
         });
       expect(resSuccess.status).toBe(200);
@@ -580,7 +587,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         .set("Authorization", `Bearer ${directorToken}`)
         .send({
           currentPassword: "DirectorChanged@999",
-          newPassword: "Director@123",
+          newPassword: testPassword,
         });
     });
   });
@@ -740,6 +747,249 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
 
       const emptyAbility = defineAbilityFor(undefined);
       expect(emptyAbility.can("read", "all")).toBe(false);
+    });
+  });
+  /* ─────────────────────────────────────────────────────────
+   * 15. Batch (a) Zod Validation Rejections (AUTH 14)
+   * ───────────────────────────────────────────────────────── */
+  describe("15. Batch (a) Zod Validation Rejections (AUTH 14)", () => {
+    it("should reject POST /api/base-patterns with missing required fields (400)", async () => {
+      const res = await request(app)
+        .post("/api/base-patterns")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ clinician_id: "" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/restricted-clinicians/clinician/:id/restricted-clients with missing entityId (400)", async () => {
+      const res = await request(app)
+        .post("/api/restricted-clinicians/clinician/00000000-0000-0000-0000-000000000001/restricted-clients")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ reason: "No entity specified" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/cover/create when assigned without target (400)", async () => {
+      const res = await request(app)
+        .post("/api/cover/00000000-0000-0000-0000-000000000001/assign")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({});
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/enter-my-hours/my/upsert with missing dateWorked or shiftId (400)", async () => {
+      const res = await request(app)
+        .post("/api/enter-my-hours/my/upsert")
+        .set("Authorization", `Bearer ${tokens.clinician}`)
+        .send({ notes: "Incomplete entry" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/timesheets/:id/reject with empty reason (400)", async () => {
+      const res = await request(app)
+        .post("/api/timesheets/00000000-0000-0000-0000-000000000001/reject")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ rejection_reason: "   " });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject PATCH /api/leaves/:id/review with invalid action (400)", async () => {
+      const res = await request(app)
+        .patch("/api/leaves/00000000-0000-0000-0000-000000000001/review")
+        .set("Authorization", `Bearer ${tokens.ops_manager}`)
+        .send({ action: "maybe" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/rota/shift with missing practice_id or date (400)", async () => {
+      const res = await request(app)
+        .post("/api/rota/shift")
+        .set("Authorization", `Bearer ${tokens.ops_manager}`)
+        .send({ status: "working" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/clinicians with missing name and invalid email (400)", async () => {
+      const res = await request(app)
+        .post("/api/clinicians")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ email: "not-an-email" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+  });
+
+  /* ─────────────────────────────────────────────────────────
+   * 16. Batch (b) Zod Validation Rejections (AUTH 14)
+   * ───────────────────────────────────────────────────────── */
+  describe("16. Batch (b) Zod Validation Rejections (AUTH 14)", () => {
+    it("should reject POST /api/clients/icb with missing name (400)", async () => {
+      const res = await request(app)
+        .post("/api/clients/icb")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ notes: "No name provided" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/clients/pcn with empty name (400)", async () => {
+      const res = await request(app)
+        .post("/api/clients/pcn")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ name: "   " });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/clients/practice with missing pcn (400)", async () => {
+      const res = await request(app)
+        .post("/api/clients/practice")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ name: "Valid Practice" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/clients/pcn/:id/meetings with missing date (400)", async () => {
+      const res = await request(app)
+        .post("/api/clients/pcn/00000000-0000-0000-0000-000000000001/meetings")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ title: "Meeting without date" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/clients/:entityType/:entityId/compliance/:docKey/reject with empty reason (400)", async () => {
+      const res = await request(app)
+        .post("/api/clients/pcn/00000000-0000-0000-0000-000000000001/compliance/doc-1/reject")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ reason: "  " });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/compliance/documents with empty name (400)", async () => {
+      const res = await request(app)
+        .post("/api/compliance/documents")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ name: "" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/compliance/groups with missing name (400)", async () => {
+      const res = await request(app)
+        .post("/api/compliance/groups")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ description: "Group without name" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject POST /api/xero/sync with missing entityType or invalid value (400)", async () => {
+      const res = await request(app)
+        .post("/api/xero/sync")
+        .set("Authorization", `Bearer ${tokens.super_admin}`)
+        .send({ entityId: "some-id", entityType: "invalid-type" });
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+  });
+
+  /* ─────────────────────────────────────────────────────────
+   * 17. Batch (c) URL Params & Query Validation (AUTH 14)
+   * ───────────────────────────────────────────────────────── */
+  describe("17. Batch (c) URL Params & Query Validation (AUTH 14)", () => {
+    it("should reject GET /api/clinicians/:id with excessive id length (400)", async () => {
+      const excessivelyLongId = "a".repeat(105);
+      const res = await request(app)
+        .get(`/api/clinicians/${excessivelyLongId}`)
+        .set("Authorization", `Bearer ${tokens.super_admin}`);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should accept GET /api/clinicians/:id with valid id parameter format", async () => {
+      const res = await request(app)
+        .get("/api/clinicians/00000000-0000-0000-0000-000000000001")
+        .set("Authorization", `Bearer ${tokens.super_admin}`);
+      // Parameter validated successfully - route logic executes (404 since id not in db)
+      expect(res.status).toBe(404);
+      expect(res.body.code).not.toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject GET /api/audit with non-numeric page query param (400)", async () => {
+      const res = await request(app)
+        .get("/api/audit?page=invalid-page")
+        .set("Authorization", `Bearer ${tokens.super_admin}`);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should accept list endpoints with valid query parameters (200)", async () => {
+      const res = await request(app)
+        .get("/api/clients/search?search=test&limit=10")
+        .set("Authorization", `Bearer ${tokens.super_admin}`);
+      expect(res.status).toBe(200);
+      expect(res.body.code).not.toBe("VALIDATION_ERROR");
+    });
+  });
+
+  /* ─────────────────────────────────────────────────────────
+   * 18. Debug & Health Routes Protection
+   * ───────────────────────────────────────────────────────── */
+  describe("18. Debug & Health Routes Protection", () => {
+    it("/health: public and returns { status: 'ok' } without secrets or database details", async () => {
+      const res = await request(app).get("/health");
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ status: "ok" });
+    });
+
+    it("/api/health: public and returns { status: 'ok' } without secrets", async () => {
+      const res = await request(app).get("/api/health");
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ status: "ok" });
+    });
+
+    it("/api/db-test: refuses unauthenticated requests (401)", async () => {
+      const res = await request(app).get("/api/db-test");
+      expect(res.status).toBe(401);
+    });
+
+    it("/api/db-test: refuses non-super_admin roles (403)", async () => {
+      const res = await request(app)
+        .get("/api/db-test")
+        .set("Authorization", `Bearer ${tokens.clinician}`);
+      expect(res.status).toBe(403);
+    });
+
+    it("/api/db-test: allows super_admin in non-production environment", async () => {
+      const res = await request(app)
+        .get("/api/db-test")
+        .set("Authorization", `Bearer ${tokens.super_admin}`);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe("ok");
+      expect(res.body.db_time).toBeDefined();
+    });
+
+    it("/api/db-test: returns 404 in production environment", async () => {
+      const originalEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        const res = await request(app)
+          .get("/api/db-test")
+          .set("Authorization", `Bearer ${tokens.super_admin}`);
+        expect(res.status).toBe(404);
+      } finally {
+        process.env.NODE_ENV = originalEnv;
+      }
     });
   });
 });

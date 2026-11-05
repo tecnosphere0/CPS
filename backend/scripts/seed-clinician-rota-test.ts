@@ -10,7 +10,10 @@ import { linkUserToClinician } from "../lib/clinicianLink.js";
 
 dotenv.config();
 
-const PASSWORD = "TestClinician1!";
+const PASSWORD = process.env.SEED_PASSWORD || process.env.TEST_PASSWORD;
+if (!PASSWORD) {
+  throw new Error("SEED_PASSWORD or TEST_PASSWORD environment variable is required");
+}
 const PASSWORD_ROUNDS = 12;
 
 async function upsertAppRecord(model: any, id: any, data: any) {
