@@ -1,18 +1,18 @@
 // @ts-nocheck
-import { getSupabaseClient } from "../lib/supabase.js";
+import { prisma } from "../lib/prisma.js";
 import { query as pgQuery } from "../config/db.js";
-
-const client = () => getSupabaseClient();
 
 class CoverRequest {
   static async getOpen() {
     try {
-      const { data, error } = await client()
-        .from("cover_requests")
-        .select("*, surgeries(name), clinicians(full_name)")
-        .eq("status", "open")
-        .order("shift_date", { ascending: true });
-      if (error) throw error;
+      const data = await prisma.cover_requests.findMany({
+        where: { status: "open" },
+        include: {
+          surgeries: { select: { name: true } },
+          clinicians: { select: { full_name: true } },
+        },
+        orderBy: { shift_date: "asc" },
+      });
       return data || [];
     } catch {
       const result = await pgQuery("SELECT * FROM cover_requests WHERE status = 'open' ORDER BY date ASC");
@@ -35,12 +35,9 @@ class CoverRequest {
     };
 
     try {
-      const { data, error } = await client()
-        .from("cover_requests")
-        .insert(row)
-        .select("*")
-        .single();
-      if (error) throw error;
+      const data = await prisma.cover_requests.create({
+        data: row,
+      });
       return data;
     } catch {
       const result = await pgQuery(
@@ -68,18 +65,15 @@ class CoverRequest {
 
   static async assign(id, clinician_id, assigned_by) {
     try {
-      const { data, error } = await client()
-        .from("cover_requests")
-        .update({
+      const data = await prisma.cover_requests.update({
+        where: { id: String(id) },
+        data: {
           assigned_to: clinician_id,
           assigned_by,
-          assigned_at: new Date().toISOString(),
+          assigned_at: new Date(),
           status: "assigned",
-        })
-        .eq("id", id)
-        .select("*")
-        .single();
-      if (error) throw error;
+        },
+      });
       return data;
     } catch {
       const result = await pgQuery(
@@ -92,13 +86,10 @@ class CoverRequest {
 
   static async updateStatus(id, status) {
     try {
-      const { data, error } = await client()
-        .from("cover_requests")
-        .update({ status })
-        .eq("id", id)
-        .select("*")
-        .single();
-      if (error) throw error;
+      const data = await prisma.cover_requests.update({
+        where: { id: String(id) },
+        data: { status },
+      });
       return data;
     } catch {
       const legacyStatus = status === "assigned" ? "filled" : status;
@@ -109,12 +100,9 @@ class CoverRequest {
 
   static async findById(id) {
     try {
-      const { data, error } = await client()
-        .from("cover_requests")
-        .select("*")
-        .eq("id", id)
-        .maybeSingle();
-      if (error) throw error;
+      const data = await prisma.cover_requests.findUnique({
+        where: { id: String(id) },
+      });
       return data;
     } catch {
       const result = await pgQuery("SELECT * FROM cover_requests WHERE id = $1 LIMIT 1", [id]);
@@ -124,13 +112,12 @@ class CoverRequest {
 
   static async findOpenByShiftId(shiftId) {
     try {
-      const { data, error } = await client()
-        .from("cover_requests")
-        .select("*")
-        .eq("rota_shift_id", shiftId)
-        .eq("status", "open")
-        .maybeSingle();
-      if (error) throw error;
+      const data = await prisma.cover_requests.findFirst({
+        where: {
+          rota_shift_id: String(shiftId),
+          status: "open",
+        },
+      });
       return data;
     } catch {
       const result = await pgQuery("SELECT * FROM cover_requests WHERE shift_id = $1 AND status = 'open' LIMIT 1", [shiftId]);
@@ -140,13 +127,10 @@ class CoverRequest {
 
   static async markEmailSent(id) {
     try {
-      const { data, error } = await client()
-        .from("cover_requests")
-        .update({ email_sent_at: new Date().toISOString() })
-        .eq("id", id)
-        .select("*")
-        .single();
-      if (error) throw error;
+      const data = await prisma.cover_requests.update({
+        where: { id: String(id) },
+        data: { email_sent_at: new Date() },
+      });
       return data;
     } catch {
       const result = await pgQuery("UPDATE cover_requests SET email_sent_at = NOW() WHERE id = $1 RETURNING *", [id]);

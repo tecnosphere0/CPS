@@ -14,6 +14,19 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { verifyToken }  from "../middleware/auth.js";
 import { allowRoles }   from "../middleware/roleCheck.js";
+import { authRateLimiter } from "../middleware/authRateLimiter.js";
+import {
+  validateBody,
+  validateParams,
+  validateQuery,
+  loginSchema,
+  createUserSchema,
+  changePasswordSchema,
+  updateUserSchema,
+  adminResetPasswordSchema,
+  idParamSchema,
+  userFilterQuerySchema,
+} from "../lib/validation.js";
 import {
   login, loginLimiter,
   getMe, logout,
@@ -92,7 +105,7 @@ router.get("/me", verifyToken, getMe);
  *       403:
  *         description: Forbidden (not super_admin)
  */
-router.get   ("/users",               verifyToken, allowRoles("super_admin"), getAllUsers);
+router.get   ("/users",               verifyToken, allowRoles("super_admin"), validateQuery(userFilterQuerySchema), getAllUsers);
 
 /**
  * @swagger
@@ -119,7 +132,7 @@ router.get   ("/users",               verifyToken, allowRoles("super_admin"), ge
  *       404:
  *         description: User not found
  */
-router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), getUserById);
+router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), getUserById);
 
 
 /* ===========================================================
@@ -159,7 +172,7 @@ router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), ge
  *       429:
  *         description: Too many login attempts
  */
-router.post("/login", loginLimiter, login);
+router.post("/login", authRateLimiter, validateBody(loginSchema), login);
 
 /**
  * @swagger
@@ -217,7 +230,7 @@ router.post("/logout", verifyToken, logout);
  *       403:
  *         description: Forbidden (not super_admin)
  */
-router.post  ("/users",               verifyToken, allowRoles("super_admin"), createUser);
+router.post  ("/users",               verifyToken, allowRoles("super_admin"), validateBody(createUserSchema), createUser);
 
 /**
  * @swagger
@@ -244,7 +257,7 @@ router.post  ("/users",               verifyToken, allowRoles("super_admin"), cr
  *       404:
  *         description: User not found
  */
-router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), anonymiseUser);
+router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
 
 
 /* ===========================================================
@@ -281,7 +294,7 @@ router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), an
  *       401:
  *         description: Unauthorized / wrong old password
  */
-router.put("/change-password", verifyToken, changePassword);
+router.put("/change-password", verifyToken, validateBody(changePasswordSchema), changePassword);
 
 /**
  * @swagger
@@ -327,7 +340,7 @@ router.put("/change-password", verifyToken, changePassword);
  *       404:
  *         description: User not found
  */
-router.put   ("/users/:id",           verifyToken, allowRoles("super_admin"), updateUser);
+router.put   ("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), validateBody(updateUserSchema), updateUser);
 
 /**
  * @swagger
@@ -367,7 +380,7 @@ router.put   ("/users/:id",           verifyToken, allowRoles("super_admin"), up
  *       404:
  *         description: User not found
  */
-router.put   ("/users/:id/password",  verifyToken, allowRoles("super_admin"), adminChangeUserPassword);
+router.put   ("/users/:id/password",  verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), validateBody(adminResetPasswordSchema), adminChangeUserPassword);
 
 
 /* ===========================================================
@@ -399,6 +412,6 @@ router.put   ("/users/:id/password",  verifyToken, allowRoles("super_admin"), ad
  *       404:
  *         description: User not found
  */
-router.delete("/users/:id",           verifyToken, allowRoles("super_admin"), deleteUser);
+router.delete("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), deleteUser);
 
 export default router;

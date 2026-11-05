@@ -10,7 +10,7 @@ import {
   useUpdateEntityDocumentUpload,
 } from "../../../hooks/useCompliance";
 import { toast } from "sonner";
-import { uploadFilesToSupabase, uploadFileToSupabase } from "../../../lib/supabase"; 
+import { uploadFilesToStorage, uploadFileToStorage } from "../../../lib/storage"; 
 import DataTable from "../../../components/ui/DataTable";
 import { LoadingFallback } from "../../../components/ui/Spinner";
 
@@ -42,7 +42,7 @@ async function uploadFilesAndBuildPayload({ files, expiryDate, notes, reference,
   reference?: string;
   expirable?: boolean;
 }): Promise<UploadPayload> {
-  const uploaded = await uploadFilesToSupabase(files);
+  const uploaded = await uploadFilesToStorage(files);
   return {
     uploads: uploaded.map((u: any) => ({
       fileName: u.fileName,

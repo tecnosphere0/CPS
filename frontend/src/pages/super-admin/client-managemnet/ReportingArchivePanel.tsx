@@ -8,7 +8,7 @@ import {
   useAddToReportingArchive,
   useDeleteFromReportingArchive,
 } from "../../../hooks/useReportingArchive";
-import { uploadFileToSupabase } from "../../../lib/supabase";
+import { uploadFileToStorage } from "../../../lib/storage";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { toast } from "sonner";
 
@@ -54,7 +54,7 @@ const UploadModal: React.FC<UploadModalProps> = ({ onClose, onSave, saving }) =>
     setUploading(true);
 
     try {
-      const uploaded = await uploadFileToSupabase(file);
+      const uploaded = await uploadFileToStorage(file);
       await onSave({
         fileUrl:  uploaded.publicUrl,
         fileName: uploaded.fileName,

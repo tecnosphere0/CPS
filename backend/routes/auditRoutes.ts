@@ -8,6 +8,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles }  from "../middleware/roleCheck.js";
 import { getAuditLogs } from "../controllers/auditController.js";
+import { validateQuery, auditQuerySchema } from "../lib/validation.js";
 
 const router = Router();
 
@@ -38,6 +39,6 @@ const router = Router();
  *       403:
  *         description: Forbidden (not super_admin)
  */
-router.get("/", verifyToken, allowRoles("super_admin"), getAuditLogs);
+router.get("/", verifyToken, allowRoles("super_admin"), validateQuery(auditQuerySchema), getAuditLogs);
 
 export default router;

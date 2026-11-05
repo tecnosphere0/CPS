@@ -377,6 +377,13 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
 
     const all = await ClinicianLeaveEntry.find({ clinician: id }).lean();
 
+    if ((req as any).user?.role === "clinician") {
+      return res.status(201).json({
+        entry,
+        autoApproved: autoApprove,
+      });
+    }
+
     res.status(201).json({
       entry,
       autoApproved: autoApprove,
@@ -459,6 +466,9 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
     }
 
     const all = await ClinicianLeaveEntry.find({ clinician: id }).lean();
+    if ((req as any).user?.role === "clinician") {
+      return res.json({ entry: updated });
+    }
     res.json({
       entry: updated,
       balances: calcAllBalances(all),
@@ -490,6 +500,9 @@ export const deleteLeave = async (req: Request, res: Response, next: NextFunctio
     });
 
     const all = await ClinicianLeaveEntry.find({ clinician: id }).lean();
+    if ((req as any).user?.role === "clinician") {
+      return res.json({ ok: true });
+    }
     res.json({
       ok: true,
       balances: calcAllBalances(all),

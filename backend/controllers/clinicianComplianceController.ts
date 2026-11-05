@@ -23,7 +23,7 @@ import DocumentGroup             from "../models/DocumentGroup.js";
 import { logAudit }              from "../middleware/auditLogger.js";
 import { normalizeId }           from "../lib/ids.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
-import { uploadBufferToStorage } from "../lib/supabase.js";
+import { uploadBufferToStorage } from "../services/storageService.js";
 
 /* ─── helpers */
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));

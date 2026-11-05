@@ -1,6 +1,7 @@
 import { lazy, Suspense, ReactNode } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import ProtectedRoute from "../components/ProtectedRoute";
+import { FINANCE_DASHBOARD_ROLES } from "../data/sidebarConfig";
 import DashboardLayout from "../layouts/DashboardLayout";
 
 import Login from "../pages/auth/Login";
@@ -90,7 +91,7 @@ const P = ({ roles, children }: PProps) => (
   </ProtectedRoute>
 );
 
-const CM_ROLES = ["super_admin", "director", "ops_manager", "training_manager", "workforce_manager", "training", "workforce"];
+const CM_ROLES = ["super_admin", "director", "ops_manager", "training_manager", "workforce_manager", "training", "compliance_training", "workforce"];
 const LEAVE_ADMIN_ROLES = ["super_admin", "director", "ops_manager", "finance"];
 const CLINICIAN_ROLES = ["clinician", "super_admin"];
 const TS_ROLES = ["super_admin", "ops_manager", "finance", "director"];
@@ -172,7 +173,7 @@ const AppRouter = () => (
 
     {/* ── Module 5 — Rota Management ───────────────────── */}
     <Route path="/dashboard/rota"
-      element={<P roles={["super_admin", "ops_manager", "workforce_manager", "workforce", "finance", "training_manager", "training", "director"]}><RotaPage /></P>} />
+      element={<P roles={["super_admin", "ops_manager", "workforce_manager", "workforce", "finance", "training_manager", "training", "compliance_training", "director"]}><RotaPage /></P>} />
     <Route path="/dashboard/rota-gaps"
       element={<Navigate to="/dashboard/rota?tab=gaps" replace />} />
 
@@ -185,12 +186,12 @@ const AppRouter = () => (
     {/* ── Role Dashboards ───────────────────────────────── */}
     <Route path="/dashboard/director" element={<P roles={["director", "super_admin"]}><DirectorDashboard /></P>} />
     <Route path="/dashboard/ops-manager" element={<P roles={["ops_manager", "super_admin"]}><OpsDashboard /></P>} />
-    <Route path="/dashboard/finance" element={<P roles={["finance", "super_admin", "director"]}><FinanceDashboard /></P>} />
+    <Route path="/dashboard/finance" element={<P roles={FINANCE_DASHBOARD_ROLES}><FinanceDashboard /></P>} />
           <Route path="/dashboard/xero" element={<P roles={["finance", "super_admin"]}><XeroCodesPage /></P>} />
           <Route path="/dashboard/hubspot" element={<P roles={["finance", "super_admin"]}><HubSpotStatusPage /></P>} />
           <Route path="/dashboard/staff-xero" element={<P roles={["finance", "super_admin"]}><XeroCodesPage /></P>} />
           <Route path="/dashboard/client-xero" element={<P roles={["finance", "super_admin"]}><XeroCodesPage /></P>} />
-    <Route path="/dashboard/training" element={<P roles={["training", "training_manager", "super_admin"]}><TrainingDashboard /></P>} />
+    <Route path="/dashboard/training" element={<P roles={["training", "compliance_training", "training_manager", "super_admin"]}><TrainingDashboard /></P>} />
     <Route path="/dashboard/workforce" element={<P roles={["workforce", "workforce_manager", "super_admin"]}><WorkforceDashboard /></P>} />
 
     {/* ── Clinician Portal ──────────────────────────────── */}

@@ -1,12 +1,14 @@
 /**
  * middleware/auditLogger.ts
  *
- * FIXED: Was writing to MongoDB (AuditLog.create) but auditController
- * reads from PostgreSQL app_records. Now both use the same store.
+ * Logs user actions and audit trails to PostgreSQL:
+ *  - Module 01 native table: `audit_logs` via Prisma
+ *  - Legacy table: `app_records` (model = 'audit_log') for backward compatibility
  */
 
 import { Request } from "express";
 import { query } from "../config/db.js";
+import { prisma } from "../lib/prisma.js";
 import { v4 as uuidv4 } from "uuid";
 
 const AUDIT_MODEL = "audit_log";
@@ -16,6 +18,7 @@ export interface CustomRequest extends Request {
     _id?: string;
     id?: string;
     name?: string;
+    fullName?: string;
     role?: string;
     [key: string]: any;
   };
@@ -46,38 +49,67 @@ export interface AuditLogOptions {
  * @param {CustomRequest} req
  * @param {string} action    — e.g. "LOGIN", "CREATE_CLIENT", "DELETE_USER"
  * @param {string} resource  — e.g. "User", "PCN", "Practice"
- * @param {AuditLogOptions} opts      — { resourceId, detail, before, after, status }
+ * @param {AuditLogOptions} opts — { resourceId, detail, before, after, status }
  */
-export const logAudit = async (req: CustomRequest, action: string, resource: string, opts: AuditLogOptions = {}): Promise<void> => {
+export const logAudit = async (
+  req: CustomRequest,
+  action: string,
+  resource: string,
+  opts: AuditLogOptions = {}
+): Promise<void> => {
   try {
-    const data = {
+    const userIdVal = req.user?._id || req.user?.id || null;
+    const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
+    const ip = opts.ip ?? getRequestIp(req);
+    const userAgent = (req.headers?.["user-agent"] as string) || "";
+
+    // 1. Write to Module 01 Prisma audit_logs table
+    try {
+      await prisma.auditLog.create({
+        data: {
+          id: uuidv4(),
+          user: isUuid ? { connect: { id: String(userIdVal) } } : undefined,
+          action,
+          entity: resource,
+          entityId: opts.resourceId != null ? String(opts.resourceId) : null,
+          ipAddress: ip,
+          before: opts.before ? opts.before : undefined,
+          after: opts.after ? opts.after : undefined,
+          createdAt: new Date(),
+        },
+      });
+    } catch (prismaErr: any) {
+      console.warn("[logAudit Prisma ERROR]", prismaErr.message);
+    }
+
+    // 2. Write to app_records for backward compatibility
+    const legacyData = {
       action,
       resource,
       resourceId: opts.resourceId != null ? String(opts.resourceId) : null,
-      detail:     opts.detail  ?? "",
-      status:     opts.status  ?? "success",
+      detail: opts.detail ?? "",
+      status: opts.status ?? "success",
 
       // Who
-      userId:   req.user?._id  ?? req.user?.id ?? null,
-      user:     req.user?._id  ?? req.user?.id ?? null,
-      userName: req.user?.name ?? "System",
-      userRole: req.user?.role ?? "system",
+      userId: userIdVal,
+      user: userIdVal,
+      userName: req.user?.name || req.user?.fullName || "System",
+      userRole: req.user?.role || "system",
 
       // Diff
       before: opts.before ?? null,
-      after:  opts.after  ?? null,
+      after: opts.after ?? null,
 
-      // Request context
-      ip:        opts.ip ?? getRequestIp(req),
-      userAgent: req.headers?.["user-agent"] ?? "",
-
+      // Context
+      ip,
+      userAgent,
       createdAt: new Date().toISOString(),
     };
 
     await query(
       `INSERT INTO app_records (model, id, data, created_at, updated_at)
        VALUES ($1, $2, $3::jsonb, NOW(), NOW())`,
-      [AUDIT_MODEL, uuidv4(), JSON.stringify(data)]
+      [AUDIT_MODEL, uuidv4(), JSON.stringify(legacyData)]
     );
   } catch (err: any) {
     // Never throw — audit must not crash the main request

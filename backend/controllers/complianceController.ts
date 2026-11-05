@@ -31,7 +31,7 @@ import { logAudit }  from "../middleware/auditLogger.js";
 import { createId, isValidId } from "../lib/ids.js";
 // ✅ uploadBufferToStorage is no longer called in addEntityDocumentUploads
 //    (kept in import in case other functions like upsertComplianceDoc still use it)
-import { uploadBufferToStorage } from "../lib/supabase.js";
+import { uploadBufferToStorage } from "../services/storageService.js";
 import { Request, Response, NextFunction } from "express";
 
 const transporter = nodemailer.createTransport({

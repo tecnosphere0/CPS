@@ -1,0 +1,139 @@
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Base directory for local disk storage (backend/uploads)
+const UPLOADS_DIR = path.resolve(__dirname, "../uploads");
+
+// Ensure directory exists
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+
+export interface StorageUploadResult {
+  fileUrl: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  storedPath: string;
+}
+
+export interface UploadOptions {
+  buffer: Buffer;
+  contentType?: string;
+  fileName: string;
+}
+
+export interface UploadResult {
+  bucket: string;
+  path: string;
+  publicUrl: string;
+  fileUrl: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+}
+
+export interface IStorageService {
+  uploadBuffer(buffer: Buffer, originalName: string, mimeType?: string, subfolder?: string): Promise<StorageUploadResult>;
+  deleteFile(storedPath: string): Promise<void>;
+  getPublicUrl(storedPath: string): string;
+}
+
+/**
+ * Local Disk Storage Provider
+ * Implements IStorageService to store files locally under backend/uploads.
+ * Designed so it can be swapped to AWS S3, Cloudflare R2, or Azure Blob Storage later.
+ */
+class LocalDiskStorageService implements IStorageService {
+  private baseDir: string;
+  private baseUrl: string;
+
+  constructor() {
+    this.baseDir = UPLOADS_DIR;
+    // Base URL for serving uploaded files (configurable via CLIENT_URL or API base)
+    const port = process.env.PORT || 5000;
+    this.baseUrl = process.env.STORAGE_BASE_URL || `http://localhost:${port}/uploads`;
+  }
+
+  async uploadBuffer(
+    buffer: Buffer,
+    originalName: string,
+    mimeType: string = "application/octet-stream",
+    subfolder: string = ""
+  ): Promise<StorageUploadResult> {
+    const targetDir = subfolder ? path.join(this.baseDir, subfolder) : this.baseDir;
+    if (!fs.existsSync(targetDir)) {
+      fs.mkdirSync(targetDir, { recursive: true });
+    }
+
+    const ext = path.extname(originalName);
+    const sanitizedBase = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]/g, "_");
+    const uniqueName = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}-${sanitizedBase}${ext}`;
+    const fullPath = path.join(targetDir, uniqueName);
+
+    await fs.promises.writeFile(fullPath, buffer);
+
+    const relativePath = subfolder ? `${subfolder}/${uniqueName}` : uniqueName;
+    const fileUrl = `${this.baseUrl}/${relativePath.replace(/\\/g, "/")}`;
+
+    return {
+      fileUrl,
+      fileName: uniqueName,
+      mimeType,
+      fileSize: buffer.length,
+      storedPath: relativePath,
+    };
+  }
+
+  async deleteFile(storedPath: string): Promise<void> {
+    const fullPath = path.join(this.baseDir, storedPath);
+    if (fs.existsSync(fullPath)) {
+      await fs.promises.unlink(fullPath);
+    }
+  }
+
+  getPublicUrl(storedPath: string): string {
+    return `${this.baseUrl}/${storedPath.replace(/\\/g, "/")}`;
+  }
+}
+
+// Singleton storage service instance
+export const storageService = new LocalDiskStorageService();
+
+// Drop-in replacement for legacy uploadBufferToStorage
+export async function uploadBufferToStorage(
+  optionsOrBuffer: UploadOptions | Buffer,
+  fileName?: string,
+  mimeType?: string
+): Promise<UploadResult> {
+  let buf: Buffer;
+  let name: string;
+  let type: string;
+
+  if (Buffer.isBuffer(optionsOrBuffer)) {
+    buf = optionsOrBuffer;
+    name = fileName || "upload.bin";
+    type = mimeType || "application/octet-stream";
+  } else {
+    buf = optionsOrBuffer.buffer;
+    name = optionsOrBuffer.fileName || "upload.bin";
+    type = optionsOrBuffer.contentType || "application/octet-stream";
+  }
+
+  const result = await storageService.uploadBuffer(buf, name, type);
+  return {
+    bucket: "uploads",
+    path: result.storedPath,
+    publicUrl: result.fileUrl,
+    fileUrl: result.fileUrl,
+    fileName: result.fileName,
+    mimeType: result.mimeType,
+    fileSize: result.fileSize,
+  };
+}
+
+export default storageService;

@@ -1,0 +1,583 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model app_records {
+  model      String
+  id         String
+  data       Json      @default("{}")
+  created_at DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@id([model, id])
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model base_patterns {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id   String    @db.Uuid
+  surgery_id     String    @db.Uuid
+  day_of_week    Int
+  start_time     DateTime  @db.Time(6)
+  end_time       DateTime  @db.Time(6)
+  expected_hours Decimal   @db.Decimal(4, 2)
+  contract_type  String?   @db.VarChar(20)
+  is_active      Boolean?  @default(true)
+  effective_from DateTime  @db.Date
+  effective_to   DateTime? @db.Date
+  created_by     String?   @db.Uuid
+  created_at     DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@index([is_active, day_of_week], map: "idx_base_patterns_active")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model clients {
+  id              String  @id @db.Uuid
+  name            String
+  type            String?
+  clinical_system String? @db.VarChar(50)
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model clinician_compliance_docs {
+  id                                                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id                                       String?     @db.Uuid
+  doc_name                                           String
+  doc_key                                            String?
+  status                                             String?     @default("missing")
+  file_url                                           String?
+  file_name                                          String?
+  storage_path                                       String?
+  bucket                                             String?
+  expiry_date                                        DateTime?   @db.Date
+  mandatory                                          Boolean?    @default(true)
+  uploaded_by                                        String?     @default("clinician")
+  uploaded_at                                        DateTime?   @db.Timestamptz(6)
+  approved_by                                        String?     @db.Uuid
+  approved_at                                        DateTime?   @db.Timestamptz(6)
+  rejected_by                                        String?     @db.Uuid
+  rejected_at                                        DateTime?   @db.Timestamptz(6)
+  reject_reason                                      String?
+  notes                                              String?
+  created_at                                         DateTime?   @default(now()) @db.Timestamptz(6)
+  users_clinician_compliance_docs_approved_byTousers User?      @relation("clinician_compliance_docs_approved_byTousers", fields: [approved_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  clinicians                                         clinicians? @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_clinician_compliance_docs_rejected_byTousers User?      @relation("clinician_compliance_docs_rejected_byTousers", fields: [rejected_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([clinician_id], map: "idx_ccd_clinician")
+  @@index([expiry_date], map: "idx_ccd_expiry")
+  @@index([status], map: "idx_ccd_status")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model clinician_leave_entries {
+  id                                               String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id                                     String?     @db.Uuid
+  leave_type                                       String?
+  contract                                         String?
+  start_date                                       DateTime    @db.Date
+  end_date                                         DateTime    @db.Date
+  days                                             Decimal?    @db.Decimal(4, 1)
+  approved                                         Boolean?    @default(false)
+  approved_by                                      String?     @db.Uuid
+  approved_at                                      DateTime?   @db.Timestamptz(6)
+  notes                                            String?
+  created_by                                       String?     @db.Uuid
+  created_at                                       DateTime?   @default(now()) @db.Timestamptz(6)
+  users_clinician_leave_entries_approved_byTousers User?      @relation("clinician_leave_entries_approved_byTousers", fields: [approved_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  clinicians                                       clinicians? @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_clinician_leave_entries_created_byTousers  User?      @relation("clinician_leave_entries_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([clinician_id], map: "idx_cle_clinician")
+  @@index([start_date, end_date], map: "idx_cle_dates")
+  @@index([leave_type], map: "idx_cle_type")
+}
+
+model clinician_scope_of_practice {
+  id                  String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id        String     @unique(map: "uq_clinician_scope") @db.Uuid
+  workstreams         Json       @default("[]")
+  systems_in_use      Json       @default("[]")
+  shadowing_available Boolean    @default(false)
+  shadowing_notes     String     @default("")
+  notes               String     @default("")
+  updated_by          String?    @db.Uuid
+  created_at          DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime   @default(now()) @db.Timestamptz(6)
+  clinicians          clinicians @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users               User?     @relation(fields: [updated_by], references: [id], onUpdate: NoAction)
+
+  @@index([clinician_id], map: "idx_scope_clinician")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model clinician_supervision_logs {
+  id                                                    String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id                                          String?     @db.Uuid
+  session_date                                          DateTime    @db.Date
+  rag_status                                            String?
+  notes                                                 String?
+  action_items                                          Json?       @default("[]")
+  supervisor_id                                         String?     @db.Uuid
+  created_by                                            String?     @db.Uuid
+  created_at                                            DateTime?   @default(now()) @db.Timestamptz(6)
+  clinicians                                            clinicians? @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_clinician_supervision_logs_created_byTousers    User?      @relation("clinician_supervision_logs_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinician_supervision_logs_supervisor_idTousers User?      @relation("clinician_supervision_logs_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([clinician_id], map: "idx_csl_clinician")
+  @@index([session_date], map: "idx_csl_date")
+  @@index([rag_status], map: "idx_csl_rag")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model clinicians {
+  id                                    String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id                               String?                      @db.Uuid
+  full_name                             String?
+  clinician_type                        String?
+  gphc_number                           String?
+  smart_card                            String?
+  phone                                 String?
+  email                                 String?
+  address_line1                         String?
+  address_line2                         String?
+  city                                  String?
+  postcode                              String?
+  emergency_contacts                    Json?                        @default("[]")
+  contract_type                         String?
+  notice_period                         String?
+  working_hours                         Decimal?                     @default(0) @db.Decimal(5, 2)
+  start_date                            DateTime?                    @db.Date
+  end_date                              DateTime?                    @db.Date
+  ops_lead_id                           String?                      @db.Uuid
+  supervisor_id                         String?                      @db.Uuid
+  specialisms                           String[]                     @default([])
+  future_potential                      String?
+  scope_workstreams                     String[]                     @default([])
+  shadowing_available                   Boolean?                     @default(false)
+  systems_in_use                        String[]                     @default([])
+  onboarding                            Json?                        @default("{}")
+  cppe_status                           Json?                        @default("{}")
+  is_restricted                         Boolean?                     @default(false)
+  restrict_reason                       String?
+  is_active                             Boolean?                     @default(true)
+  notes                                 String?
+  created_by                            String?                      @db.Uuid
+  created_at                            DateTime?                    @default(now()) @db.Timestamptz(6)
+  updated_at                            DateTime?                    @default(now()) @db.Timestamptz(6)
+  smartcard                             String?
+  leave_balances                        Json?                        @default("[]")
+  xero_contact_id                       String?
+  clinician_compliance_docs             clinician_compliance_docs[]
+  clinician_leave_entries               clinician_leave_entries[]
+  clinician_scope_of_practice           clinician_scope_of_practice?
+  clinician_supervision_logs            clinician_supervision_logs[]
+  users_clinicians_created_byTousers    User?                       @relation("clinicians_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_ops_lead_idTousers   User?                       @relation("clinicians_ops_lead_idTousers", fields: [ops_lead_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_supervisor_idTousers User?                       @relation("clinicians_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_user_idTousers       User?                       @relation("clinicians_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  restricted_clinicians                 restricted_clinicians[]
+
+  @@index([is_active], map: "idx_clinicians_active")
+  @@index([ops_lead_id], map: "idx_clinicians_ops_lead")
+  @@index([is_restricted], map: "idx_clinicians_restricted")
+  @@index([supervisor_id], map: "idx_clinicians_supervisor")
+  @@index([user_id], map: "idx_clinicians_user")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model cover_requests {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  shift_id        String?   @db.Uuid
+  practice_id     String
+  practice_name   String?   @db.VarChar(255)
+  date            DateTime  @db.Date
+  start_time      DateTime? @db.Time(6)
+  end_time        DateTime? @db.Time(6)
+  hours_needed    Decimal?  @db.Decimal(4, 2)
+  clinical_system String?   @db.VarChar(20)
+  status          String?   @default("open") @db.VarChar(20)
+  filled_by       String?
+  email_sent_at   DateTime? @db.Timestamptz(6)
+  created_at      DateTime? @default(now()) @db.Timestamptz(6)
+  shift_date      DateTime? @db.Date
+  shift_start     DateTime? @db.Time(6)
+  shift_end       DateTime? @db.Time(6)
+  rota_shift_id   String?   @db.Uuid
+  shifts          shifts?   @relation(fields: [shift_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([status, shift_date], map: "idx_cover_requests_status_date")
+  @@index([status, date], map: "idx_cover_requests_status_date2")
+}
+
+model hubspot_record_mappings {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  cps_entity_type     String
+  cps_entity_id       String
+  cps_parent_type     String?
+  cps_parent_id       String?
+  contact_bucket      String?
+  hubspot_object_type String
+  hubspot_object_id   String?
+  external_key        String    @unique
+  sync_status         String?
+  last_synced_at      DateTime? @db.Timestamptz(6)
+  last_error          String?
+  created_at          DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime? @default(now()) @db.Timestamptz(6)
+  provider            String    @default("hubspot")
+
+  @@unique([provider, hubspot_object_type, external_key], map: "uq_hubspot_mapping")
+  @@index([cps_entity_type, cps_entity_id], map: "idx_hubspot_mappings_cps_entity")
+  @@index([hubspot_object_type, hubspot_object_id], map: "idx_hubspot_mappings_hubspot_object")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model integration_sync_jobs {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider        String
+  action          String
+  entity_type     String
+  entity_id       String
+  payload         Json      @default("{}")
+  idempotency_key String    @unique
+  status          String    @default("pending")
+  retry_count     Int       @default(0)
+  max_retries     Int       @default(3)
+  next_attempt_at DateTime  @default(now()) @db.Timestamptz(6)
+  locked_at       DateTime? @db.Timestamptz(6)
+  locked_by       String?
+  last_error      String?
+  created_at      DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime  @default(now()) @db.Timestamptz(6)
+  completed_at    DateTime? @db.Timestamptz(6)
+
+  @@index([status, next_attempt_at], map: "idx_integration_sync_jobs_status_next_attempt")
+}
+
+model pcns {
+  id              String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name            String?
+  xero_contact_id String?
+  surgeries       surgeries[]
+}
+
+model practices {
+  id              String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name            String?
+  pcn_id          String? @db.Uuid
+  clinical_system String? @db.VarChar(50)
+  type            String? @db.VarChar(20)
+  xero_contact_id String?
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model project_mappings {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id   String
+  project        String?
+  practice_id    String?
+  type           String?
+  rate           Decimal?  @db.Decimal
+  rate_type      String?
+  vat_percentage Decimal?  @default(0.00) @db.Decimal
+  created_at     DateTime? @default(now()) @db.Timestamptz(6)
+
+  @@index([clinician_id], map: "idx_project_mappings_clinician")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model restricted_clinicians {
+  id                                            String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id                                  String     @db.Uuid
+  entity_type                                   String
+  entity_id                                     String     @db.Uuid
+  reason                                        String     @default("")
+  notes                                         String     @default("")
+  is_active                                     Boolean    @default(true)
+  added_by                                      String?    @db.Uuid
+  added_at                                      DateTime   @default(now()) @db.Timestamptz(6)
+  removed_by                                    String?    @db.Uuid
+  removed_at                                    DateTime?  @db.Timestamptz(6)
+  remove_reason                                 String     @default("")
+  created_at                                    DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at                                    DateTime   @default(now()) @db.Timestamptz(6)
+  users_restricted_clinicians_added_byTousers   User?     @relation("restricted_clinicians_added_byTousers", fields: [added_by], references: [id], onUpdate: NoAction)
+  clinicians                                    clinicians @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_restricted_clinicians_removed_byTousers User?     @relation("restricted_clinicians_removed_byTousers", fields: [removed_by], references: [id], onUpdate: NoAction)
+
+  @@index([clinician_id, is_active], map: "idx_restricted_clinician")
+  @@index([entity_type, entity_id, is_active], map: "idx_restricted_entity")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model rota_distributions {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  client_id        String
+  client_name      String?   @db.VarChar(255)
+  month            Int
+  year             Int
+  sent_by          String?
+  sent_at          DateTime? @default(now()) @db.Timestamptz(6)
+  recipient_emails String[]
+
+  @@unique([client_id, month, year], map: "idx_rota_dist_unique")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model rota_shifts {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id    String    @db.Uuid
+  surgery_id      String?   @db.Uuid
+  shift_date      DateTime  @db.Date
+  shift_type      String    @default("working") @db.VarChar(20)
+  start_time      DateTime? @db.Time(6)
+  end_time        DateTime? @db.Time(6)
+  expected_hours  Decimal?  @db.Decimal(4, 2)
+  is_filled       Boolean?  @default(false)
+  is_cover        Boolean?  @default(false)
+  cover_for       String?   @db.Uuid
+  rota_month      Int
+  rota_year       Int
+  sent_to_client  Boolean?  @default(false)
+  created_by      String?   @db.Uuid
+  created_at      DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime? @default(now()) @db.Timestamptz(6)
+  hourly_rate     Decimal?  @db.Decimal(10, 2)
+  clinical_system String?   @db.VarChar(100)
+
+  @@unique([clinician_id, surgery_id, shift_date, shift_type], map: "idx_rota_shifts_unique_working")
+  @@index([is_filled, shift_type, shift_date], map: "idx_rota_shifts_gap")
+  @@index([rota_year, rota_month], map: "idx_rota_shifts_month_year")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+model shifts {
+  id                         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id               String?
+  practice_id                String
+  client_id                  String?
+  date                       DateTime         @db.Date
+  day_of_week                String?          @db.VarChar(10)
+  start_time                 DateTime?        @db.Time(6)
+  end_time                   DateTime?        @db.Time(6)
+  hours                      Decimal?         @db.Decimal(4, 2)
+  clinical_system            String?          @db.VarChar(20)
+  status                     String           @db.VarChar(20)
+  is_cover                   Boolean?         @default(false)
+  project_code               String?          @db.VarChar(10)
+  service_code               String?          @db.VarChar(10)
+  original_gap_id            String?          @db.Uuid
+  cover_reason               String?
+  confirmation_received      Boolean?         @default(false)
+  access_request_needed      Boolean?         @default(false)
+  client_informed            Boolean?         @default(false)
+  workstreams_notes          String?
+  clinician_notified         Boolean?         @default(false)
+  hours_to_cover             Decimal?         @db.Decimal(4, 2)
+  hours_covered              Decimal?         @db.Decimal(4, 2)
+  compliance_checked         Boolean?         @default(false)
+  compliance_override_by     String?
+  compliance_override_reason String?
+  source                     String?          @db.VarChar(20)
+  source_leave_id            String?          @db.Uuid
+  created_by                 String?
+  created_at                 DateTime?        @default(now()) @db.Timestamptz(6)
+  updated_at                 DateTime?        @default(now()) @db.Timestamptz(6)
+  hourly_rate                Decimal?         @db.Decimal(8, 2)
+  total_value                Decimal?         @db.Decimal(10, 2)
+  cover_requests             cover_requests[]
+  time_entries               time_entries[]
+
+  @@index([clinician_id, date], map: "idx_shifts_clinician_date")
+  @@index([created_by], map: "idx_shifts_created_by")
+  @@index([date, practice_id], map: "idx_shifts_date_practice")
+  @@index([status, date], map: "idx_shifts_status_date")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model surgeries {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name         String    @db.VarChar(255)
+  pcn_id       String?   @db.Uuid
+  address      String?
+  service_type String?   @db.VarChar(20)
+  is_active    Boolean?  @default(true)
+  created_at   DateTime? @default(now()) @db.Timestamptz(6)
+  pcns         pcns?     @relation(fields: [pcn_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([is_active], map: "idx_surgeries_active")
+  @@index([pcn_id], map: "idx_surgeries_pcn")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model time_entries {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id String
+  shift_id     String?   @db.Uuid
+  clock_in     DateTime  @default(now()) @db.Timestamptz(6)
+  clock_out    DateTime? @db.Timestamptz(6)
+  actual_hours Decimal?  @db.Decimal(6, 2)
+  status       String    @default("active") @db.VarChar(20)
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  shifts       shifts?   @relation(fields: [shift_id], references: [id], onUpdate: NoAction)
+
+  @@index([clinician_id], map: "idx_time_entries_clinician")
+  @@index([shift_id], map: "idx_time_entries_shift")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model timesheet_entries {
+  id             String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  timesheet_id   String     @db.Uuid
+  clinician_id   String     @db.Uuid
+  surgery_id     String?    @db.Uuid
+  shift_date     DateTime   @db.Date
+  start_time     DateTime?  @db.Time(6)
+  end_time       DateTime?  @db.Time(6)
+  actual_hours   Decimal?   @db.Decimal(4, 2)
+  expected_hours Decimal?   @db.Decimal(4, 2)
+  is_cover       Boolean?   @default(false)
+  project_code   String?    @db.VarChar(50)
+  service_code   String?    @db.VarChar(20)
+  notes          String?
+  created_at     DateTime?  @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime?  @default(now()) @db.Timestamptz(6)
+  timesheets     timesheets @relation(fields: [timesheet_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([timesheet_id, clinician_id, surgery_id, shift_date], map: "uq_timesheet_entry_shift")
+  @@index([clinician_id, shift_date], map: "idx_timesheet_entries_clinician")
+  @@index([clinician_id, shift_date], map: "idx_timesheet_entries_clinician_date")
+  @@index([timesheet_id], map: "idx_timesheet_entries_timesheet")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
+model timesheets {
+  id                     String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id           String              @db.Uuid
+  month                  Int
+  year                   Int
+  status                 String?             @default("draft") @db.VarChar(20)
+  submitted_at           DateTime?           @db.Timestamptz(6)
+  approved_at            DateTime?           @db.Timestamptz(6)
+  approved_by            String?             @db.Uuid
+  rejected_at            DateTime?           @db.Timestamptz(6)
+  rejected_by            String?             @db.Uuid
+  rejection_reason       String?
+  total_hours            Decimal?            @default(0) @db.Decimal(6, 2)
+  invoice_sent           Boolean?            @default(false)
+  created_at             DateTime?           @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime?           @default(now()) @db.Timestamptz(6)
+  created_by             String?             @db.Uuid
+  xero_accrec_invoice_id String?
+  xero_accpay_invoice_id String?
+  timesheet_entries      timesheet_entries[]
+  users                  User?              @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([clinician_id, month, year])
+  @@index([clinician_id, year, month], map: "idx_timesheets_clinician_period")
+  @@index([created_by], map: "idx_timesheets_created_by")
+  @@index([status], map: "idx_timesheets_status")
+}
+
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  fullName     String    @map("full_name")
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  role         Role
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  auditLogs    AuditLog[]
+
+  clinician_compliance_docs_clinician_compliance_docs_approved_byTousers     clinician_compliance_docs[]   @relation("clinician_compliance_docs_approved_byTousers")
+  clinician_compliance_docs_clinician_compliance_docs_rejected_byTousers     clinician_compliance_docs[]   @relation("clinician_compliance_docs_rejected_byTousers")
+  clinician_leave_entries_clinician_leave_entries_approved_byTousers         clinician_leave_entries[]     @relation("clinician_leave_entries_approved_byTousers")
+  clinician_leave_entries_clinician_leave_entries_created_byTousers          clinician_leave_entries[]     @relation("clinician_leave_entries_created_byTousers")
+  clinician_scope_of_practice                                                clinician_scope_of_practice[]
+  clinician_supervision_logs_clinician_supervision_logs_created_byTousers    clinician_supervision_logs[]  @relation("clinician_supervision_logs_created_byTousers")
+  clinician_supervision_logs_clinician_supervision_logs_supervisor_idTousers clinician_supervision_logs[]  @relation("clinician_supervision_logs_supervisor_idTousers")
+  clinicians_clinicians_created_byTousers                                    clinicians[]                  @relation("clinicians_created_byTousers")
+  clinicians_clinicians_ops_lead_idTousers                                   clinicians[]                  @relation("clinicians_ops_lead_idTousers")
+  clinicians_clinicians_supervisor_idTousers                                 clinicians[]                  @relation("clinicians_supervisor_idTousers")
+  clinicians_clinicians_user_idTousers                                       clinicians[]                  @relation("clinicians_user_idTousers")
+  restricted_clinicians_restricted_clinicians_added_byTousers                restricted_clinicians[]       @relation("restricted_clinicians_added_byTousers")
+  restricted_clinicians_restricted_clinicians_removed_byTousers              restricted_clinicians[]       @relation("restricted_clinicians_removed_byTousers")
+  timesheets                                                                 timesheets[]
+  xero_audit_log                                                             xero_audit_log[]
+  xero_connections                                                           xero_connections[]
+
+  @@map("users")
+}
+
+
+model xero_audit_log {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id    String?
+  action_type  String
+  title        String
+  description  String?
+  status       String
+  performed_by String?   @db.Uuid
+  created_at   DateTime? @default(now()) @db.Timestamptz(6)
+  users        User?    @relation(fields: [performed_by], references: [id], onUpdate: NoAction)
+}
+
+model xero_connections {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id     String
+  tenant_name   String?
+  access_token  String
+  refresh_token String
+  expires_at    DateTime  @db.Timestamptz(6)
+  connected_by  String?   @db.Uuid
+  connected_at  DateTime? @default(now()) @db.Timestamptz(6)
+  updated_at    DateTime? @default(now()) @db.Timestamptz(6)
+  users         User?    @relation(fields: [connected_by], references: [id], onUpdate: NoAction)
+}
+
+
+enum Role {
+  super_admin
+  director
+  ops_manager
+  finance
+  compliance_training
+  workforce
+  clinician
+}
+
+
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  action    String
+  entity    String?
+  entityId  String?  @map("entity_id")
+  ipAddress String?  @map("ip_address")
+  before    Json?
+  after     Json?
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User?    @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+

@@ -9,6 +9,8 @@ node_modules/
 # Environment Variables & Secrets (CRITICAL)
 .env
 .env.*
+.env.bak
+*.bak
 .env.local
 .env.development
 .env.development.local
@@ -21,10 +23,12 @@ node_modules/
 # Build Outputs
 dist/
 build/
+coverage/
 *.tsbuildinfo
 
 # Uploads & Temporary Directories
 uploads/
+backend/uploads/
 tmp/
 temp/
 scratch/
@@ -54,4 +58,12 @@ ehthumbs.db
 
 # Archived original nested Git repositories
 .git-original-repo/
+
+# Terraform
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+*.tfvars
+!*.tfvars.example
 
