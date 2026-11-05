@@ -76,9 +76,10 @@ const exactOrigins = new Set(
   [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
+    "http://localhost:8080",
+    "http://127.0.0.1:8080",
     "http://localhost:3000",
     "http://127.0.0.1:3000",
-    "https://cps-tau-five.vercel.app",
     ...(process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",") : []),
   ]
     .map((v) => String(v || "").trim().replace(/\/$/, ""))
@@ -156,7 +157,7 @@ app.use(
 );
 
 /*   SWAGGER DOCS   */
-// On Vercel's serverless environment, swagger-ui-express can't reliably serve
+// In containerized/cloud environments, swagger-ui-express can't reliably serve
 // its static JS/CSS assets from node_modules, which causes "Unexpected token '<'"
 // errors in the browser (it gets back a 404 HTML page instead of JS).
 // Loading the UI assets from a CDN instead avoids that filesystem dependency.

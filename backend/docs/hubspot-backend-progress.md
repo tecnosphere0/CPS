@@ -23,7 +23,7 @@ A one-way (CPS → HubSpot) synchronization foundation has been established for 
 ## Sync Flow
 * The backend performs targeted updates to inject stable UUIDs (`crypto.randomUUID()`) into Contacts arrays rather than replacing the entire document.
 * Jobs are only enqueued if the entity is approved and `hubspotSyncEnabled === true`.
-* A Vercel Cron endpoint (`/api/hubspot/cron/sync`) securely processes batches of jobs, handling stale locks and retry logic based on `Retry-After` headers and jittered backoffs.
+* A scheduled cron endpoint (`/api/hubspot/cron/sync`) securely processes batches of jobs, handling stale locks and retry logic based on `Retry-After` headers and jittered backoffs.
 * Parent Company jobs process first. Contact jobs safely defer if their parent mapping is not yet established.
 
 ## HubSpot Required Custom Properties

@@ -19,7 +19,8 @@ interface WelcomeEmailArgs {
 
 export const sendWelcomeEmail = async ({ name, email, password, role }: WelcomeEmailArgs) => {
   const loginUrl =
-    process.env.CLIENT_URL?.split(",")[1] || "https://cps-tau-five.vercel.app";
+    (process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",")[0].trim() : "") ||
+    "http://localhost:5173";
 
   await transporter.sendMail({
     from: process.env.EMAIL_FROM,
