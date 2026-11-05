@@ -14,6 +14,7 @@ import { prisma } from "../lib/prisma.js";
 import { Role } from "@prisma/client";
 import { getRequestIp, logAudit } from "../middleware/auditLogger.js";
 import authConfig from "../config/authConfig.js";
+import { setCsrfCookie, clearCsrfCookie } from "../middleware/csrf.js";
 import { recordFailedLogin, clearFailedLogin, getClientIp } from "../middleware/authRateLimiter.js";
 import { sendWelcomeEmail } from "../utils/sendEmail.js";
 import {
@@ -213,6 +214,9 @@ export const login = async (req: Request, res: Response) => {
 
     // Set httpOnly cookie (AUTH 01, AUTH 04)
     res.cookie(authConfig.cookies.name, token, authConfig.cookies);
+    if (authConfig.features.enableCsrfValidation) {
+      setCsrfCookie(res);
+    }
 
     return res.status(200).json({
       success: true,
@@ -243,6 +247,7 @@ export const logout = async (req: Request, res: Response) => {
     secure: authConfig.cookies.secure,
     sameSite: authConfig.cookies.sameSite,
   });
+  clearCsrfCookie(res);
   return res.json({ success: true, message: "Logged out successfully" });
 };
 

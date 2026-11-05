@@ -49,7 +49,7 @@ export const authConfig = {
 
     // TODO: [CPS to confirm] Confirm Double-Submit CSRF requirement for web clients using cookies.
     // Default: true when cookie auth is used.
-    enableCsrfValidation: process.env.CSRF_ENABLED === "true", // default: false (opt-in for cookie mutations)
+    enableCsrfValidation: process.env.CSRF_ENABLED !== "false", // default: true (ON by default whenever cookies are enabled)
   },
 
   // ─── 2. COOKIE & CSRF SECURITY (AUTH 01, AUTH 04) ──────────────────────────
@@ -132,6 +132,24 @@ export const authConfig = {
 
   // ─── 8. FINANCE DASHBOARD CONFIGURATION (AUTH 08) ──────────────────────────
   financeDashboardRoles: FINANCE_DASHBOARD_ROLES,
+
+  // ─── 9. IN-MEMORY STATE & AWS HORIZONTAL SCALING (TODO FOR AWS / REDIS) ────
+  // TODO: [AWS Horizontal Scaling / Redis Requirement]
+  // Currently, the following components rely on single-process in-memory state:
+  // 1. Rate Limiting IP Tracking: `backend/middleware/authRateLimiter.ts` uses an in-memory Map
+  //    (`failedAttempts`) and express-rate-limit memory store. On AWS ECS/Fargate with multiple
+  //    replicas behind an ALB, an IP can hit different tasks. Needs AWS ElastiCache (Redis)
+  //    using `rate-limit-redis` or Redis key expiration.
+  // 2. Token Revocation / Blacklist: `tokenBlacklist` Set in memory. On multiple containers,
+  //    a token revoked on Task A will still be accepted on Task B until expiration.
+  //    Needs Redis key-value store with TTL (`SETEX blacklist:<token> <ttl> 1`) or DB `revoked_tokens` table.
+  // 3. In-process Intervals / Schedulers: Background timers like `rotaGapService.ts` interval timers.
+  //    When scaled out across multiple instances, intervals fire concurrently on every container.
+  //    Needs distributed locking (e.g. Redlock) or dedicated AWS worker / EventBridge scheduled tasks.
+  horizontalScaling: {
+    stateStore: process.env.STATE_STORE || "in-memory", // "in-memory" | "redis"
+    redisUrl: process.env.REDIS_URL || undefined,
+  },
 };
 
 export default authConfig;

@@ -30,7 +30,8 @@ import enterMyHoursRoutes from "./routes/enterMyHoursRoutes.js";
 import hubspotRoutes from "./integrations/hubspot/hubspot.routes.js";
 import uploadRoutes from "./routes/uploadRoutes.js";
 import { verifyToken } from "./middleware/auth.js";
-import { checkPermission } from "./middleware/roleCheck.js";
+import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
+import { csrfProtection } from "./middleware/csrf.js";
 import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 
 dotenv.config();
@@ -105,7 +106,7 @@ const corsOptionsDelegate = (req: any, callback: any) => {
     origin: allowed ? (requestOrigin ? requestOrigin : true) : false,
     credentials: allowed && Boolean(requestOrigin),
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-CSRF-Token", "x-csrf-token"],
     optionsSuccessStatus: 204,
   });
 };
@@ -117,6 +118,7 @@ app.options("*", cors(corsOptionsDelegate));
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
+app.use(csrfProtection);
 if (process.env.NODE_ENV !== "test") {
   app.use(httpLogger);
 }
@@ -225,7 +227,16 @@ app.get(
 
 app.get(
   "/api/db-test",
+  verifyToken as any,
+  allowRoles("super_admin"),
   asyncHandler(async (req: Request, res: Response) => {
+    if (process.env.NODE_ENV === "production") {
+      return res.status(404).json({
+        status: "error",
+        code: "ROUTE_NOT_FOUND",
+        message: "Cannot GET /api/db-test",
+      });
+    }
     const result = await query("SELECT NOW() as time");
     res.json({ status: "ok", db_time: result.rows[0].time });
   })
