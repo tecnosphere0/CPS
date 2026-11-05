@@ -1,6 +1,6 @@
 # CPS Intranet — Local Docker Development Guide
 
-This guide explains how to run and maintain the CPS Intranet application stack locally using Docker Compose.
+This guide explains how to run and maintain the CPS Intranet application stack locally using Docker Compose from the unified `deployment/` directory.
 
 ---
 
@@ -26,53 +26,56 @@ The Docker ports are intentionally shifted to prevent any conflicts with your Wi
 
 ---
 
-## 2. Prerequisites
+## 2. Prerequisites & Setup
 
 1. **Docker Desktop** installed and running on Windows.
-2. An environment file named `.env.docker` in the repository root.
-   - A template is provided at `.env.docker.example`.
+2. An environment file named `.env.docker` in `deployment/docker/`.
+   - A template is provided at `deployment/docker/.env.docker.example`.
    - Copy the template:
      ```powershell
-     Copy-Item .env.docker.example .env.docker
+     Copy-Item deployment/docker/.env.docker.example deployment/docker/.env.docker
      ```
-   - Customize passwords or secrets if necessary. Notice `.env.docker` is gitignored to protect sensitive credentials.
+   - Customize passwords or secrets if necessary. Notice `deployment/docker/.env.docker` is gitignored to protect sensitive credentials.
 
 ---
 
 ## 3. Starting and Stopping
 
-All Docker commands should reference `--env-file .env.docker`:
+You can control Docker using npm scripts from the repository root or directly with Docker Compose:
 
-### Start the Stack (in background)
+### Option A: Using NPM Convenience Scripts (Recommended)
+
+From the project root:
 ```powershell
+npm run docker:up        # Starts all 3 containers in background
+npm run docker:down      # Stops containers and removes networks
+npm run docker:logs      # Follows aggregated logs for all services
+npm run docker:rebuild   # Rebuilds container images and restarts
+```
+
+### Option B: Using Direct Docker Compose Commands
+
+From the project root:
+```powershell
+# Start
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker up -d
+
+# Check Status
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker ps
+
+# Follow logs for a specific service
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker logs -f backend
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker logs -f frontend
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker logs -f db
+
+# Stop
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker down
+```
+
+Or from within `deployment/docker`:
+```powershell
+cd deployment/docker
 docker compose --env-file .env.docker up -d
-```
-
-### Check Container Status and Health
-```powershell
-docker compose --env-file .env.docker ps
-```
-All three containers should report `Up (healthy)`.
-
-### View Live Logs
-```powershell
-# Follow all container logs
-docker compose --env-file .env.docker logs -f
-
-# Follow a specific service
-docker compose --env-file .env.docker logs -f backend
-docker compose --env-file .env.docker logs -f frontend
-docker compose --env-file .env.docker logs -f db
-```
-
-### Stop the Stack
-```powershell
-docker compose --env-file .env.docker down
-```
-
-### Rebuild After Code or Dependency Changes
-```powershell
-docker compose --env-file .env.docker up -d --build
 ```
 
 ---
@@ -90,16 +93,16 @@ Once started:
 ## 5. Database Management & Migrations
 
 ### Automatic Migrations
-The backend container runs `npx prisma migrate deploy` in its entrypoint (`backend/docker-entrypoint.sh`) before launching `node dist/server.js`. Any pending baseline or incremental Prisma migrations are automatically applied on container startup.
+The backend container runs `npx prisma migrate deploy` in its entrypoint (`deployment/docker/docker-entrypoint.sh`) before launching `node dist/server.js`. Any pending baseline or incremental Prisma migrations are automatically applied on container startup.
 
 ### Resetting the Database
 To wipe container data and start from a clean state:
 ```powershell
 # 1. Stop containers and destroy named volumes (postgres_data & uploads_data)
-docker compose --env-file .env.docker down -v
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker down -v
 
 # 2. Restart stack (creates fresh database and applies migrations)
-docker compose --env-file .env.docker up -d
+docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker up -d
 ```
 
 ### Copying Fresh Data from Windows Host Postgres (5432) to Docker Postgres (5433)
@@ -131,6 +134,6 @@ If you have updated data on your Windows host PostgreSQL (`localhost:5432`, `cps
 
 - **Third-Party Integrations**: In `.env.docker`, `DISABLE_INTEGRATIONS=true` prevents any live calls to Xero, HubSpot, or external email providers during local container execution.
 - **reCAPTCHA**: `RECAPTCHA_ENABLED=false` disables captcha verification for local development logins.
-- **Non-Root Execution**: `backend/Dockerfile` creates and runs as unprivileged user `node` (UID `1000`).
+- **Non-Root Execution**: `deployment/docker/backend.Dockerfile` creates and runs as unprivileged user `node` (UID `1000`).
 - **No Secrets in Images**: `.dockerignore` files prevent `.env*`, database dumps, certificates, or local node_modules from being copied into container build layers.
-- **Secrets Management**: `.env.docker` is excluded via `.gitignore`. Never commit `.env.docker` or production credentials to git.
+- **Secrets Management**: `deployment/docker/.env.docker` is excluded via `.gitignore`. Never commit `.env.docker` or production credentials to git.

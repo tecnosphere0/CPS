@@ -1,0 +1,33 @@
+# Dependencies
+node_modules
+**/node_modules
+
+# Environment and secrets
+.env
+.env.*
+**/.*env*
+deployment/docker/.env.docker
+
+# Build outputs
+dist
+**/dist
+
+# Storage and uploads
+backend/uploads
+uploads
+
+# Testing & Coverage
+coverage
+**/coverage
+tests
+**/tests
+
+# Terraform & state
+.terraform
+*.tfstate*
+*.tfvars
+
+# Version control & logs
+.git
+.gitignore
+*.log
