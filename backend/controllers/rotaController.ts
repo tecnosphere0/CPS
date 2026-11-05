@@ -33,6 +33,7 @@ import { fileURLToPath } from "url";
 
 import Shift from "../models/Shift.js";
 import RotaDistribution from "../models/RotaDistribution.js";
+import { prisma } from "../lib/prisma.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ContactHistory from "../models/ContactHistory.js";
@@ -459,17 +460,16 @@ async function buildLookupMaps() {
   }
 
   // Also load user accounts with clinician role → same UUID resolution
-  const userRows = await query(
-    `SELECT id, data FROM app_records WHERE model = 'user' AND data->>'role' = 'clinician'`
-  );
-  for (const row of userRows.rows) {
-    if (!clinicianMap.has(String(row.id))) {
-      const d = row.data || {};
-      clinicianMap.set(String(row.id), {
-        _id:      String(row.id),
-        id:       String(row.id),
-        fullName: d.name || d.fullName || d.email || "Clinician",
-        email:    d.email || "",
+  const userRows = await prisma.user.findMany({
+    where: { role: "clinician" },
+  });
+  for (const user of userRows) {
+    if (!clinicianMap.has(String(user.id))) {
+      clinicianMap.set(String(user.id), {
+        _id: String(user.id),
+        id: String(user.id),
+        fullName: user.fullName || user.email || "Clinician",
+        email: user.email || "",
       });
     }
   }

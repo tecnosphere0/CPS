@@ -13,7 +13,7 @@ import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
 import { normalizeId } from '../lib/ids.js';
-import { uploadBufferToStorage } from '../lib/supabase.js';
+import { uploadBufferToStorage } from '../services/storageService.js';
 import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
 import { generatePayloadHash } from '../integrations/hubspot/hubspot.mapping.js';

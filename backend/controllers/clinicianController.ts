@@ -22,6 +22,7 @@ import { syncClinicianToXero } from "../lib/xeroSync.js";
 import { sendWelcomeEmail }    from "../utils/sendEmail.js";
 import { query }               from "../config/db.js";
 import { fetchShiftCountsByClinician } from "../lib/shiftCounts.js";
+import { prisma } from "../lib/prisma.js";
 import crypto from "crypto";
 
 /* ─── helpers ────────────────────────────────────────────── */
@@ -234,8 +235,8 @@ export const createClinician = async (req: Request, res: Response, next: NextFun
     const payload = { ...clinicianData, createdBy: req.user?._id || null };
     const created = await Clinician.create(payload);
 
-    let userCreated = null;
-    let userError   = null;
+    let userCreated: any = null;
+    let userError: any = null;
 
     const shouldCreate =
       createLogin === true ||
@@ -360,12 +361,11 @@ export const linkClinicianUser = async (req: Request, res: Response, next: NextF
       return res.json({ clinician, linked: false });
     }
 
-    const userRow = await query(
-      `SELECT id, data FROM app_records WHERE model = 'user' AND id = $1 LIMIT 1`,
-      [String(userId)]
-    );
-    const role = String(userRow.rows[0]?.data?.role || "").toLowerCase();
-    if (!userRow.rows[0]) return res.status(404).json({ message: "User not found" });
+    const userRow = await prisma.user.findUnique({
+      where: { id: String(userId) },
+    });
+    if (!userRow) return res.status(404).json({ message: "User not found" });
+    const role = String(userRow.role || "").toLowerCase();
     if (role && role !== "clinician") {
       return res.status(400).json({ message: "Selected user must have the clinician role" });
     }
@@ -666,8 +666,8 @@ export const updateClinicianUserLogin = async (req: Request, res: Response, next
     });
 
     res.json({
-      user: { id: updated._id, email: updated.email },
-      loginEmail: updated.email,
+      user: { id: updated?._id, email: updated?.email },
+      loginEmail: updated?.email,
     });
   } catch (err) {
     next(err);

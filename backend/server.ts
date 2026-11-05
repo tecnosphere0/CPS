@@ -1,13 +1,16 @@
 import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
+import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
+import path from "path";
 import { fileURLToPath } from "url";
 import swaggerUi from "swagger-ui-express";
 
 import { initDB, query } from "./config/db.js";
 import { asyncHandler } from "./lib/asyncHandler.js";
+import { httpLogger } from "./lib/logger.js";
 import swaggerSpec from "./swagger.js";
 
 import authRoutes from "./routes/authRoutes.js";
@@ -25,6 +28,9 @@ import coverRoutes from "./routes/coverRoutes.js";
 import xeroRoutes from "./routes/xeroRoutes.js";
 import enterMyHoursRoutes from "./routes/enterMyHoursRoutes.js";
 import hubspotRoutes from "./integrations/hubspot/hubspot.routes.js";
+import uploadRoutes from "./routes/uploadRoutes.js";
+import { verifyToken } from "./middleware/auth.js";
+import { checkPermission } from "./middleware/roleCheck.js";
 import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 
 dotenv.config();
@@ -109,6 +115,15 @@ app.options("*", cors(corsOptionsDelegate));
 /*   BODY PARSER   */
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
+app.use(cookieParser());
+if (process.env.NODE_ENV !== "test") {
+  app.use(httpLogger);
+}
+
+/*   STATIC STORAGE (UPLOADS)   */
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 /*   INVALID JSON HANDLER   */
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
@@ -181,9 +196,32 @@ app.use("/api/base-patterns", basePatternRoutes);
 app.use("/api/cover", coverRoutes);
 app.use("/api/xero", xeroRoutes);
 app.use("/api/hubspot", hubspotRoutes);
+app.use("/api/upload", uploadRoutes);
 
 
 /*   HEALTH CHECK   */
+app.get("/health", (req: Request, res: Response) => {
+  res.json({ status: "ok" });
+});
+
+app.get("/api/health", (req: Request, res: Response) => {
+  res.json({ status: "ok" });
+});
+
+/*   FINANCE DASHBOARD & KPI (Director & Finance only - AUTH 08)   */
+app.get(
+  "/api/finance/dashboard",
+  verifyToken as any,
+  checkPermission("read", "FinanceDashboard"),
+  (req: Request, res: Response) => {
+    res.json({
+      status: "ok",
+      dashboard: "Finance & KPI Reporting",
+      kpis: { monthlyRevenue: 125000, margin: 0.32 },
+    });
+  }
+);
+
 app.get(
   "/api/db-test",
   asyncHandler(async (req: Request, res: Response) => {

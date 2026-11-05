@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import Clinician from "../models/Clinician.js";
+import { defineAbilityFor, Actions, Subjects, AppAbility } from "../lib/permissions.js";
 
 export interface RoleRequest extends Request {
   user?: {
@@ -8,28 +9,60 @@ export interface RoleRequest extends Request {
     _id?: string;
     [key: string]: any;
   };
+  ability?: AppAbility;
 }
 
 export const normalizeRole = (role?: string): string[] => {
   if (!role) return [];
-  if (role === "training" || role === "training_manager") return ["training", "training_manager"];
-  if (role === "workforce" || role === "workforce_manager") return ["workforce", "workforce_manager"];
-  return [role];
+  const r = role.toLowerCase().trim();
+  if (r === "training" || r === "training_manager" || r === "compliance_training") {
+    return ["compliance_training", "training", "training_manager"];
+  }
+  if (r === "workforce" || r === "workforce_manager") {
+    return ["workforce", "workforce_manager"];
+  }
+  return [r];
 };
 
 export const allowRoles = (...roles: string[]) =>
   (req: RoleRequest, res: Response, next: NextFunction) => {
     const userRoles = normalizeRole(req.user?.role);
-    const hasRole = userRoles.some((r) => roles.includes(r));
-    if (!hasRole)
-      return res.status(403).json({ message: "Access denied: insufficient permissions" });
+    const normalizedTargetRoles = roles.flatMap(normalizeRole);
+    const hasRole = userRoles.some((r) => normalizedTargetRoles.includes(r));
+    if (!hasRole) {
+      return res.status(403).json({
+        code: "FORBIDDEN",
+        message: "Access denied: insufficient permissions",
+      });
+    }
+    next();
+  };
+
+/**
+ * CASL Permission Middleware
+ * Checks whether the current user has the ability to perform `action` on `subject`
+ */
+export const checkPermission = (action: Actions, subject: Subjects) =>
+  (req: RoleRequest, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return res.status(401).json({ code: "UNAUTHORIZED", message: "Not authenticated" });
+    }
+    const ability = req.ability || defineAbilityFor(req.user);
+    if (!ability.can(action, subject)) {
+      return res.status(403).json({
+        code: "FORBIDDEN",
+        message: `Forbidden: You do not have permission to ${action} ${subject}`,
+      });
+    }
     next();
   };
 
 export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[]) =>
   async (req: RoleRequest, res: Response, next: NextFunction) => {
     try {
-      if (roles.includes(req.user?.role as string)) return next();
+      const userRoles = normalizeRole(req.user?.role);
+      const normalizedTargetRoles = roles.flatMap(normalizeRole);
+      if (userRoles.some((r) => normalizedTargetRoles.includes(r))) return next();
 
       if (req.user?.role !== "clinician") {
         return res.status(403).json({ message: "Access denied: insufficient permissions" });
