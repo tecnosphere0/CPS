@@ -16,6 +16,11 @@
     "build:backend": "npm run build --workspace=backend",
     "preview:frontend": "npm run preview --workspace=frontend",
     "start:backend": "npm run start --workspace=backend",
-    "test": "npm run test --workspace=backend"
+    "test": "npm run test --workspace=backend",
+    "docker:up": "docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker up -d",
+    "docker:down": "docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker down",
+    "docker:logs": "docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker logs -f",
+    "docker:rebuild": "docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker up -d --build",
+    "tf:validate": "node deployment/terraform/validate-all.cjs"
   }
 }

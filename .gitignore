@@ -19,8 +19,10 @@ node_modules/
 .env.production
 .env.production.local
 .env.docker
+deployment/docker/.env.docker
 !.env.example
 !.env.docker.example
+!deployment/docker/.env.docker.example
 
 # Build Outputs
 dist/

@@ -7,17 +7,17 @@ WORKDIR /app
 RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
 
 # Copy dependency manifests
-COPY package*.json tsconfig.json ./
+COPY backend/package*.json backend/tsconfig.json ./
 
 # Install dependencies
 RUN npm install
 
 # Copy Prisma schema and generate Prisma client
-COPY prisma ./prisma
+COPY backend/prisma ./prisma
 RUN npx prisma generate
 
 # Copy source code and build TypeScript
-COPY . .
+COPY backend/ ./
 RUN npm run build
 
 # Prune devDependencies, leaving only production dependencies (including prisma)
@@ -38,12 +38,12 @@ RUN apt-get update -y && \
 
 # Copy production node_modules from builder stage
 COPY --from=builder /app/node_modules ./node_modules
-COPY package*.json ./
-COPY prisma ./prisma
+COPY backend/package*.json ./
+COPY backend/prisma ./prisma
 COPY --from=builder /app/dist ./dist
 
-# Copy entrypoint script
-COPY docker-entrypoint.sh ./docker-entrypoint.sh
+# Copy entrypoint script from deployment/docker
+COPY deployment/docker/docker-entrypoint.sh ./docker-entrypoint.sh
 RUN chmod +x ./docker-entrypoint.sh
 
 # Create uploads directory and set permissions for non-root node user

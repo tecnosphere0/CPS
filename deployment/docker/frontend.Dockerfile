@@ -4,7 +4,7 @@ FROM node:20-slim AS builder
 WORKDIR /app
 
 # Copy dependency manifests
-COPY package*.json ./
+COPY frontend/package*.json ./
 
 # Install dependencies
 RUN npm install
@@ -14,7 +14,7 @@ ARG VITE_API_URL=http://localhost:5001/api
 ENV VITE_API_URL=$VITE_API_URL
 
 # Copy source code and build production assets
-COPY . .
+COPY frontend/ ./
 RUN npm run build
 
 # ─── Stage 2: Web Server Stage ─────────────────────────────────────────────
@@ -26,8 +26,8 @@ RUN rm -rf /usr/share/nginx/html/*
 # Copy compiled static assets from builder stage
 COPY --from=builder /app/dist /usr/share/nginx/html
 
-# Copy custom Nginx SPA configuration
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+# Copy custom Nginx SPA configuration from deployment/docker
+COPY deployment/docker/nginx.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 80
 
