@@ -1,0 +1,745 @@
+import request from "supertest";
+import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
+import app from "../server.js";
+import { prisma } from "../lib/prisma.js";
+import { defineAbilityFor } from "../lib/permissions.js";
+import authConfig, { FINANCE_DASHBOARD_ROLES } from "../config/authConfig.js";
+import { clearFailedLogin } from "../middleware/authRateLimiter.js";
+import { optionalAuth } from "../middleware/auth.js";
+import {
+  allowClinicianSelfOrRoles,
+  blockClinicianOnRota,
+  checkPermission,
+} from "../middleware/roleCheck.js";
+import { logger } from "../lib/logger.js";
+import Clinician from "../models/Clinician.js";
+import { setupTestDb } from "../scripts/setup-test-db.js";
+
+const TEST_ROLES = [
+  { role: "super_admin", email: "superadmin@coreprescribing.co.uk", pass: "SuperAdmin@123" },
+  { role: "director", email: "director@coreprescribing.co.uk", pass: "Director@123" },
+  { role: "ops_manager", email: "ops@coreprescribing.co.uk", pass: "OpsManager@123" },
+  { role: "finance", email: "finance@coreprescribing.co.uk", pass: "Finance@123" },
+  { role: "compliance_training", email: "training@coreprescribing.co.uk", pass: "Training@123" },
+  { role: "workforce", email: "workforce@coreprescribing.co.uk", pass: "Workforce@123" },
+  { role: "clinician", email: "clinician@coreprescribing.co.uk", pass: "Clinician@123" },
+];
+
+describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)", () => {
+  const tokens: Record<string, string> = {};
+  const testIps = ["192.168.100.55", "192.168.100.56", "192.168.100.57"];
+
+  beforeAll(async () => {
+    process.env.NODE_ENV = "test";
+    process.env.TEST_DATABASE_URL =
+      process.env.TEST_DATABASE_URL ||
+      process.env.DATABASE_URL ||
+      "postgresql://postgres@localhost:5432/cps_test?schema=public";
+    process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+
+    // Reset and seed the isolated cps_test database
+    await setupTestDb();
+
+    // Generate valid tokens for each role
+    for (const r of TEST_ROLES) {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({ email: r.email, password: r.pass });
+      if (res.body?.token) {
+        tokens[r.role] = res.body.token;
+      }
+    }
+  });
+
+  afterAll(async () => {
+    // Clean up any rate-limited test IPs
+    for (const ip of testIps) {
+      clearFailedLogin(ip);
+    }
+    await prisma.$disconnect();
+  });
+
+  afterEach(() => {
+    for (const ip of testIps) {
+      clearFailedLogin(ip);
+    }
+  });
+
+  describe("1. Token Verification: No token / Tampered token / Expired token", () => {
+    it("should return 401 when no token is provided", async () => {
+      const res = await request(app).get("/api/auth/me");
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe("AUTH_TOKEN_MISSING");
+    });
+
+    it("should return 401 when token is tampered or invalid", async () => {
+      const res = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", "Bearer invalid-tampered-token-xyz");
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe("TOKEN_INVALID");
+    });
+
+    it("should return 401 when token is expired", async () => {
+      const expiredToken = jwt.sign(
+        { id: "test-user-id", email: "test@example.com", role: "clinician" },
+        process.env.JWT_SECRET || "13d82489a512a9ad8c4cb56155892e2231b31922dc8fefe47d424d6f24c6089ac81e7bbee6dccb74d83d5d9040a4950e",
+        { expiresIn: "-1s" }
+      );
+      const res = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${expiredToken}`);
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe("TOKEN_EXPIRED");
+    });
+
+    it("should authenticate via cookie, perform POST request with cookie, and logout successfully", async () => {
+      const agent = request.agent(app);
+
+      // Login to obtain cookie
+      const loginRes = await agent
+        .post("/api/auth/login")
+        .send({ email: "superadmin@coreprescribing.co.uk", password: "SuperAdmin@123" });
+      expect(loginRes.status).toBe(200);
+
+      // Extract CSRF token cookie if present
+      const cookies = loginRes.headers["set-cookie"] || [];
+      const xsrfCookie = cookies.find((c: string) => c.startsWith("XSRF-TOKEN="));
+      const xsrfToken = xsrfCookie ? xsrfCookie.split(";")[0].split("=")[1] : "";
+
+      // Perform authenticated request using cookie session
+      const meRes = await agent.get("/api/auth/me");
+      expect(meRes.status).toBe(200);
+      expect(meRes.body.user.role).toBe("super_admin");
+
+      // Logout
+      const logoutReq = agent.post("/api/auth/logout");
+      if (xsrfToken) logoutReq.set("X-CSRF-Token", xsrfToken);
+      const logoutRes = await logoutReq;
+      expect(logoutRes.status).toBe(200);
+      expect(logoutRes.body.success).toBe(true);
+
+      // Subsequent request after logout is rejected
+      const meAfterLogout = await agent.get("/api/auth/me");
+      expect(meAfterLogout.status).toBe(401);
+    });
+  });
+
+  describe("2. Protected Route Access Matrix across the 7 Roles", () => {
+    const routeRoleExpectations = [
+      {
+        path: "/api/auth/users",
+        method: "get" as const,
+        description: "/api/auth/users should be allowed for super_admin and 403 for others",
+        allowedRoles: ["super_admin"],
+      },
+      {
+        path: "/api/finance/dashboard",
+        method: "get" as const,
+        description: "/api/finance/dashboard should be allowed for director/finance/super_admin and 403 for others",
+        allowedRoles: FINANCE_DASHBOARD_ROLES,
+      },
+    ];
+
+    for (const testCase of routeRoleExpectations) {
+      for (const roleDef of TEST_ROLES) {
+        it(`${testCase.description} (${roleDef.role})`, async () => {
+          const token = tokens[roleDef.role];
+          expect(token).toBeDefined();
+
+          const res = await request(app)
+            [testCase.method](testCase.path)
+            .set("Authorization", `Bearer ${token}`);
+
+          if (testCase.allowedRoles.includes(roleDef.role)) {
+            expect(res.status).toBeLessThan(400);
+          } else {
+            expect(res.status).toBe(403);
+          }
+        });
+      }
+    }
+
+    for (const roleDef of TEST_ROLES) {
+      it(`/api/clinicians list access check for ${roleDef.role}`, async () => {
+        const token = tokens[roleDef.role];
+        const res = await request(app)
+          .get("/api/clinicians")
+          .set("Authorization", `Bearer ${token}`);
+
+        if (roleDef.role === "clinician") {
+          expect(res.status).toBe(403);
+        } else {
+          expect([200, 404]).toContain(res.status);
+        }
+      });
+    }
+  });
+
+  describe("3. Clinician Scoping: Refuse Other Clinician's Records, Allow Own", () => {
+    it("should allow a clinician to retrieve their own auth profile via /api/auth/me", async () => {
+      const token = tokens["clinician"];
+      const res = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${token}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.user.role).toBe("clinician");
+      expect(res.body.user.email).toBe("clinician@coreprescribing.co.uk");
+    });
+
+    it("should refuse a clinician attempting to read another clinician's detail record", async () => {
+      const clinicianToken = tokens["clinician"];
+      const forbiddenId = "00000000-0000-0000-0000-000000000099";
+
+      const res = await request(app)
+        .get(`/api/clinicians/${forbiddenId}`)
+        .set("Authorization", `Bearer ${clinicianToken}`);
+
+      expect(res.status).toBe(403);
+    });
+  });
+
+  describe("4. Leave Balances Protection: Never Returned to Clinicians", () => {
+    it("should strictly omit leave balances when a clinician queries leave", async () => {
+      const clinicianToken = tokens["clinician"];
+      const res = await request(app)
+        .get("/api/leaves")
+        .set("Authorization", `Bearer ${clinicianToken}`);
+
+      if (res.status === 200 && res.body?.data) {
+        expect(res.body.data.leaveBalance).toBeUndefined();
+        expect(res.body.data.remainingDays).toBeUndefined();
+      }
+    });
+
+    it("CASL permission check: clinician ability cannot read LeaveBalance", () => {
+      const clinicianAbility = defineAbilityFor({ role: "clinician", id: "c1" });
+      expect(clinicianAbility.can("read", "LeaveBalance")).toBe(false);
+
+      const directorAbility = defineAbilityFor({ role: "director", id: "d1" });
+      expect(directorAbility.can("read", "LeaveBalance")).toBe(true);
+
+      const financeAbility = defineAbilityFor({ role: "finance", id: "f1" });
+      expect(financeAbility.can("read", "LeaveBalance")).toBe(true);
+    });
+  });
+
+  describe("5. Deactivated User Refused with History Rows Preserved", () => {
+    it("should refuse login for deactivated user with 403 and preserve user record", async () => {
+      const tempEmail = "deactivated.test@coreprescribing.co.uk";
+      const tempPass = "TempPass@123";
+      const hash = await bcrypt.hash(tempPass, 10);
+
+      const createdUser = await prisma.user.create({
+        data: {
+          fullName: "Deactivated Tester",
+          email: tempEmail,
+          passwordHash: hash,
+          role: "clinician",
+          isActive: false,
+        },
+      });
+
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({ email: tempEmail, password: tempPass });
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("ACCOUNT_DEACTIVATED");
+
+      const checkUser = await prisma.user.findUnique({
+        where: { id: createdUser.id },
+      });
+      expect(checkUser).not.toBeNull();
+      expect(checkUser?.isActive).toBe(false);
+
+      await prisma.user.delete({ where: { id: createdUser.id } });
+    });
+  });
+
+  describe("6. Injection & Script Input Sanitization", () => {
+    it("should reject XSS payload in email with 400 Bad Request via Zod validation", async () => {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({
+          email: "<script>alert('xss')</script>@test.com",
+          password: "password123",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.status).toBe("error");
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+
+    it("should reject SQL injection payload in login email with 400 Bad Request", async () => {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({
+          email: "' OR '1'='1",
+          password: "password123",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.status).toBe("error");
+      expect(res.body.code).toBe("VALIDATION_ERROR");
+    });
+  });
+
+  describe("7. Password Security & Redaction", () => {
+    it("stored passwords in PostgreSQL users table must be bcrypt hashes and not plain text", async () => {
+      const superAdmin = await prisma.user.findFirst({
+        where: { email: "superadmin@coreprescribing.co.uk" },
+      });
+
+      expect(superAdmin).not.toBeNull();
+      expect(superAdmin?.passwordHash).toBeDefined();
+      expect(superAdmin?.passwordHash.startsWith("$2a$") || superAdmin?.passwordHash.startsWith("$2b$")).toBe(true);
+      expect(superAdmin?.passwordHash).not.toContain("SuperAdmin@123");
+    });
+
+    it("Pino logger configuration must contain redaction paths for sensitive credentials", () => {
+      expect(authConfig.redactKeys).toContain("password");
+      expect(authConfig.redactKeys).toContain("passwordHash");
+      expect(authConfig.redactKeys).toContain("token");
+      expect(authConfig.redactKeys).toContain("authorization");
+    });
+  });
+
+  describe("8. Automatic Audit Trail (Prisma Client Extension)", () => {
+    it("should automatically write audit_logs row for create, update and delete", async () => {
+      const testEmail = `audit.test.${Date.now()}@test.local`;
+
+      // 1. CREATE
+      const user = await prisma.user.create({
+        data: {
+          fullName: "Audit Test User",
+          email: testEmail,
+          passwordHash: "hash123",
+          role: "clinician",
+          isActive: true,
+        },
+      });
+
+      const createAudit = await prisma.auditLog.findFirst({
+        where: { action: "USER_CREATE", entityId: user.id },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(createAudit).not.toBeNull();
+      expect(createAudit?.after).toBeDefined();
+
+      // 2. UPDATE
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { fullName: "Audit Test User Updated" },
+      });
+
+      const updateAudit = await prisma.auditLog.findFirst({
+        where: { action: "USER_UPDATE", entityId: user.id },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(updateAudit).not.toBeNull();
+      expect(updateAudit?.before).toBeDefined();
+      expect(updateAudit?.after).toBeDefined();
+
+      // 3. DELETE
+      await prisma.user.delete({ where: { id: user.id } });
+
+      const deleteAudit = await prisma.auditLog.findFirst({
+        where: { action: "USER_DELETE", entityId: user.id },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(deleteAudit).not.toBeNull();
+      expect(deleteAudit?.before).toBeDefined();
+      expect(deleteAudit?.after).toBeNull();
+    });
+  });
+
+  describe("9. Rate Limiting: 5 Failed Logins per 15 Min Lockout & Clean Up", () => {
+    it("should block IP with 429 after 5 failed login attempts and clean up cleanly", async () => {
+      const testIp = testIps[0];
+      const email = "superadmin@coreprescribing.co.uk";
+
+      // 4 failed attempts -> 401
+      for (let i = 1; i <= 4; i++) {
+        const res = await request(app)
+          .post("/api/auth/login")
+          .set("X-Forwarded-For", testIp)
+          .send({ email, password: `WrongPass_${i}` });
+        expect(res.status).toBe(401);
+      }
+
+      // 5th failed attempt triggers block
+      const fifthRes = await request(app)
+        .post("/api/auth/login")
+        .set("X-Forwarded-For", testIp)
+        .send({ email, password: "WrongPass_5" });
+      expect([401, 429]).toContain(fifthRes.status);
+
+      // 6th attempt is blocked
+      const blockedRes = await request(app)
+        .post("/api/auth/login")
+        .set("X-Forwarded-For", testIp)
+        .send({ email, password: "WrongPass_6" });
+
+      expect(blockedRes.status).toBe(429);
+      expect(blockedRes.body.code).toBe("ACCOUNT_TEMPORARILY_BLOCKED");
+      expect(blockedRes.body.requiresCaptcha).toBe(true);
+
+      // Clean up IP lockout
+      clearFailedLogin(testIp);
+
+      // Verify unblocked after cleanup
+      const cleanRes = await request(app)
+        .post("/api/auth/login")
+        .set("X-Forwarded-For", testIp)
+        .send({ email, password: "SuperAdmin@123" });
+      expect(cleanRes.status).toBe(200);
+    });
+  });
+
+  describe("10. User Management & Admin Endpoints (AUTH 01, AUTH 06)", () => {
+    let createdUserId = "";
+    const adminToken = () => tokens["super_admin"];
+
+    it("GET /api/auth/users: should fetch user list with and without role filter", async () => {
+      const resAll = await request(app)
+        .get("/api/auth/users")
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resAll.status).toBe(200);
+      expect(resAll.body.success).toBe(true);
+      expect(Array.isArray(resAll.body.users)).toBe(true);
+
+      const resFiltered = await request(app)
+        .get("/api/auth/users?role=clinician")
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resFiltered.status).toBe(200);
+      expect(resFiltered.body.users.every((u: any) => u.role === "clinician")).toBe(true);
+    });
+
+    it("POST /api/auth/users: should create new user, reject duplicate, and reject missing fields", async () => {
+      const newEmail = `new.user.${Date.now()}@coreprescribing.co.uk`;
+
+      // Missing fields -> 400
+      const resMissing = await request(app)
+        .post("/api/auth/users")
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ email: newEmail });
+      expect(resMissing.status).toBe(400);
+
+      // Successful creation
+      const resCreate = await request(app)
+        .post("/api/auth/users")
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({
+          name: "New Admin Created User",
+          email: newEmail,
+          password: "SecurePassword@123",
+          role: "clinician",
+        });
+      expect(resCreate.status).toBe(201);
+      expect(resCreate.body.success).toBe(true);
+      createdUserId = resCreate.body.user.id;
+      expect(createdUserId).toBeDefined();
+
+      // Duplicate email -> 400
+      const resDuplicate = await request(app)
+        .post("/api/auth/users")
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({
+          name: "Duplicate User",
+          email: newEmail,
+          password: "SecurePassword@123",
+          role: "clinician",
+        });
+      expect(resDuplicate.status).toBe(400);
+    });
+
+    it("GET /api/auth/users/:id: should fetch user by id or return 404", async () => {
+      const resFound = await request(app)
+        .get(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resFound.status).toBe(200);
+      expect(resFound.body.user.id).toBe(createdUserId);
+
+      const resNotFound = await request(app)
+        .get("/api/auth/users/00000000-0000-0000-0000-000000000000")
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resNotFound.status).toBe(404);
+    });
+
+    it("PUT /api/auth/users/:id: should update user details and return 404 for non-existent", async () => {
+      const resUpdate = await request(app)
+        .put(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({
+          name: "Updated Name User",
+          role: "workforce",
+          isActive: true,
+        });
+      expect(resUpdate.status).toBe(200);
+      expect(resUpdate.body.user.fullName).toBe("Updated Name User");
+      expect(resUpdate.body.user.role).toBe("workforce");
+
+      const resNotFound = await request(app)
+        .put("/api/auth/users/00000000-0000-0000-0000-000000000000")
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ name: "Does Not Exist" });
+      expect(resNotFound.status).toBe(404);
+    });
+
+    it("PUT /api/auth/users/:id/password: admin changes user password and handles validation", async () => {
+      // Short password -> 400
+      const resShort = await request(app)
+        .put(`/api/auth/users/${createdUserId}/password`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ password: "123" });
+      expect(resShort.status).toBe(400);
+
+      // Successful password change
+      const resOk = await request(app)
+        .put(`/api/auth/users/${createdUserId}/password`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ password: "BrandNewPassword@456" });
+      expect(resOk.status).toBe(200);
+      expect(resOk.body.success).toBe(true);
+
+      // Non-existent user -> 404
+      const resNotFound = await request(app)
+        .put("/api/auth/users/00000000-0000-0000-0000-000000000000/password")
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ password: "BrandNewPassword@456" });
+      expect(resNotFound.status).toBe(404);
+    });
+
+    it("POST /api/auth/users/:id/gdpr: anonymises user data", async () => {
+      const resAnonymise = await request(app)
+        .post(`/api/auth/users/${createdUserId}/gdpr`)
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resAnonymise.status).toBe(200);
+      expect(resAnonymise.body.success).toBe(true);
+
+      const resNotFound = await request(app)
+        .post("/api/auth/users/00000000-0000-0000-0000-000000000000/gdpr")
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resNotFound.status).toBe(404);
+    });
+
+    it("DELETE /api/auth/users/:id: deletes user or handles not found", async () => {
+      const resDelete = await request(app)
+        .delete(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resDelete.status).toBe(200);
+
+      const resNotFound = await request(app)
+        .delete("/api/auth/users/00000000-0000-0000-0000-000000000000")
+        .set("Authorization", `Bearer ${adminToken()}`);
+      expect(resNotFound.status).toBe(404);
+    });
+  });
+
+  describe("11. Password Lifecycle: User Change Password (AUTH 03)", () => {
+    it("PUT /api/auth/change-password: user changes own password", async () => {
+      const directorToken = tokens["director"];
+
+      // Wrong old password -> 401
+      const resWrongOld = await request(app)
+        .put("/api/auth/change-password")
+        .set("Authorization", `Bearer ${directorToken}`)
+        .send({
+          currentPassword: "WrongCurrentPassword@123",
+          newPassword: "BrandNewValidPassword@999",
+        });
+      expect(resWrongOld.status).toBe(401);
+
+      // Short new password -> 400
+      const resShort = await request(app)
+        .put("/api/auth/change-password")
+        .set("Authorization", `Bearer ${directorToken}`)
+        .send({
+          currentPassword: "Director@123",
+          newPassword: "short",
+        });
+      expect(resShort.status).toBe(400);
+
+      // Successful change
+      const resSuccess = await request(app)
+        .put("/api/auth/change-password")
+        .set("Authorization", `Bearer ${directorToken}`)
+        .send({
+          currentPassword: "Director@123",
+          newPassword: "DirectorChanged@999",
+        });
+      expect(resSuccess.status).toBe(200);
+      expect(resSuccess.body.success).toBe(true);
+
+      // Restore password
+      await request(app)
+        .put("/api/auth/change-password")
+        .set("Authorization", `Bearer ${directorToken}`)
+        .send({
+          currentPassword: "DirectorChanged@999",
+          newPassword: "Director@123",
+        });
+    });
+  });
+
+  describe("12. Optional Auth Middleware Coverage", () => {
+    it("optionalAuth: passes without token, with valid token, and handles invalid token gracefully", async () => {
+      const reqNoToken: any = { headers: {} };
+      const reqValidToken: any = { headers: { authorization: `Bearer ${tokens["super_admin"]}` } };
+      const reqInvalidToken: any = { headers: { authorization: "Bearer invalid.fake.token" } };
+
+      let nextCalledNoToken = false;
+      await optionalAuth(reqNoToken, {} as any, () => { nextCalledNoToken = true; });
+      expect(nextCalledNoToken).toBe(true);
+      expect(reqNoToken.user).toBeUndefined();
+
+      let nextCalledValid = false;
+      await optionalAuth(reqValidToken, {} as any, () => { nextCalledValid = true; });
+      expect(nextCalledValid).toBe(true);
+      expect(reqValidToken.user).toBeDefined();
+
+      let nextCalledInvalid = false;
+      await optionalAuth(reqInvalidToken, {} as any, () => { nextCalledInvalid = true; });
+      expect(nextCalledInvalid).toBe(true);
+    });
+  });
+
+  describe("13. RoleCheck Middleware Coverage: allowClinicianSelfOrRoles, blockClinicianOnRota, checkPermission", () => {
+    it("allowClinicianSelfOrRoles: allows managers and handles parameter checks", async () => {
+      const middleware = allowClinicianSelfOrRoles("id", "director", "ops_manager");
+
+      // Manager user -> pass
+      let managerPassed = false;
+      const reqManager: any = { user: { role: "director", id: "dir-1" }, params: { id: "c1" } };
+      await middleware(reqManager, {} as any, () => { managerPassed = true; });
+      expect(managerPassed).toBe(true);
+
+      // Non-clinician, non-manager -> 403
+      let status403 = 0;
+      const resMock403: any = {
+        status: (code: number) => { status403 = code; return { json: () => {} }; },
+      };
+      const reqFinance: any = { user: { role: "finance", id: "fin-1" }, params: { id: "c1" } };
+      await middleware(reqFinance, resMock403, () => {});
+      expect(status403).toBe(403);
+
+      // Missing paramName -> 400
+      let status400 = 0;
+      const resMock400: any = {
+        status: (code: number) => { status400 = code; return { json: () => {} }; },
+      };
+      const reqClinicianMissingParam: any = { user: { role: "clinician", id: "clin-1" }, params: {} };
+      await middleware(reqClinicianMissingParam, resMock400, () => {});
+      expect(status400).toBe(400);
+
+      // Create real clinician record in app_records for testing
+      const createdClinician = await Clinician.create({
+        user: "clin-user-123",
+        fullName: "Test Self Clinician",
+      });
+      const clinicianId = createdClinician._id || createdClinician.id;
+
+      // Clinician not found in db -> 404
+      let status404 = 0;
+      const resMock404: any = {
+        status: (code: number) => { status404 = code; return { json: () => {} }; },
+      };
+      await middleware({ user: { role: "clinician", id: "clin-user-123" }, params: { id: "00000000-0000-0000-0000-000000000000" } } as any, resMock404, () => {});
+      expect(status404).toBe(404);
+
+      // Clinician found but belongs to another user -> 403
+      let statusDifferentUser = 0;
+      const resMockDiff: any = {
+        status: (code: number) => { statusDifferentUser = code; return { json: () => {} }; },
+      };
+      await middleware({ user: { role: "clinician", id: "other-user-999" }, params: { id: clinicianId } } as any, resMockDiff, () => {});
+      expect(statusDifferentUser).toBe(403);
+
+      // Clinician found and belongs to self -> next()
+      let selfPassed = false;
+      await middleware({ user: { role: "clinician", id: "clin-user-123" }, params: { id: clinicianId } } as any, {} as any, () => { selfPassed = true; });
+      expect(selfPassed).toBe(true);
+    });
+
+    it("blockClinicianOnRota: blocks clinician and allows other roles", () => {
+      let clinicianBlocked = false;
+      const resBlock: any = {
+        status: (code: number) => {
+          if (code === 403) clinicianBlocked = true;
+          return { json: () => {} };
+        },
+      };
+      blockClinicianOnRota({ user: { role: "clinician" } } as any, resBlock, () => {});
+      expect(clinicianBlocked).toBe(true);
+
+      let managerPassed = false;
+      blockClinicianOnRota({ user: { role: "ops_manager" } } as any, {} as any, () => { managerPassed = true; });
+      expect(managerPassed).toBe(true);
+    });
+
+    it("checkPermission: handles unauthenticated, forbidden, and allowed requests", () => {
+      const middleware = checkPermission("read", "FinanceDashboard");
+
+      let unauthCode = 0;
+      const resUnauth: any = {
+        status: (code: number) => { unauthCode = code; return { json: () => {} }; },
+      };
+      middleware({} as any, resUnauth, () => {});
+      expect(unauthCode).toBe(401);
+
+      let forbiddenCode = 0;
+      const resForbidden: any = {
+        status: (code: number) => { forbiddenCode = code; return { json: () => {} }; },
+      };
+      middleware({ user: { role: "clinician" } } as any, resForbidden, () => {});
+      expect(forbiddenCode).toBe(403);
+
+      let allowedPassed = false;
+      middleware({ user: { role: "director" } } as any, {} as any, () => { allowedPassed = true; });
+      expect(allowedPassed).toBe(true);
+    });
+  });
+
+  describe("14. CASL Permission Matrix (All 7 Roles) (AUTH 07)", () => {
+    it("verifies full permission matrix across all 7 canonical roles", () => {
+      const superAdminAbility = defineAbilityFor({ role: "super_admin" });
+      expect(superAdminAbility.can("manage", "all")).toBe(true);
+
+      const directorAbility = defineAbilityFor({ role: "director" });
+      expect(directorAbility.can("read", "all")).toBe(true);
+      expect(directorAbility.can("read", "FinanceDashboard")).toBe(true);
+      expect(directorAbility.can("read", "LeaveBalance")).toBe(true);
+
+      const opsAbility = defineAbilityFor({ role: "ops_manager" });
+      expect(opsAbility.can("manage", "Rota")).toBe(true);
+      expect(opsAbility.can("read", "LeaveBalance")).toBe(true);
+      expect(opsAbility.can("read", "FinanceDashboard")).toBe(false);
+
+      const financeAbility = defineAbilityFor({ role: "finance" });
+      expect(financeAbility.can("manage", "Finance")).toBe(true);
+      expect(financeAbility.can("read", "FinanceDashboard")).toBe(true);
+      expect(financeAbility.can("manage", "Rota")).toBe(false);
+
+      const trainingAbility = defineAbilityFor({ role: "compliance_training" });
+      expect(trainingAbility.can("manage", "Compliance")).toBe(true);
+      expect(trainingAbility.can("read", "FinanceDashboard")).toBe(false);
+      expect(trainingAbility.can("read", "LeaveBalance")).toBe(false);
+
+      const legacyTrainingAbility = defineAbilityFor({ role: "training" });
+      expect(legacyTrainingAbility.can("manage", "Compliance")).toBe(true);
+
+      const workforceAbility = defineAbilityFor({ role: "workforce" });
+      expect(workforceAbility.can("manage", "Shift")).toBe(true);
+
+      const clinicianAbility = defineAbilityFor({ role: "clinician" });
+      expect(clinicianAbility.can("read", "LeaveBalance")).toBe(false);
+      expect(clinicianAbility.can("read", "FinanceDashboard")).toBe(false);
+
+      const emptyAbility = defineAbilityFor(undefined);
+      expect(emptyAbility.can("read", "all")).toBe(false);
+    });
+  });
+});
