@@ -1,0 +1,13 @@
+# Example configuration for Testing environment (DO NOT COMMIT REAL VALUES)
+aws_region         = "eu-west-2"
+project_name       = "cps-intranet"
+environment        = "testing"
+domain_name        = "test.intranet.coreprescribing.co.uk"
+db_instance_class  = "db.t4g.micro"
+rds_engine_version = "16.4"
+login_rate_limit   = 100
+
+enable_cloudtrail                 = false
+enable_guardduty                  = false
+enable_kms_encryption             = false
+enable_field_level_encryption_kms = false

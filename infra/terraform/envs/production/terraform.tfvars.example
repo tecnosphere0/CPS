@@ -1,0 +1,14 @@
+# Example configuration for Production environment (DO NOT COMMIT REAL VALUES)
+aws_region         = "eu-west-2"
+project_name       = "cps-intranet"
+environment        = "production"
+domain_name        = "intranet.coreprescribing.co.uk"
+db_instance_class  = "db.r6g.large"
+rds_engine_version = "16.4"
+login_rate_limit   = 100
+
+# Security flags (default false - CPS confirmation required)
+enable_cloudtrail                 = false
+enable_guardduty                  = false
+enable_kms_encryption             = false
+enable_field_level_encryption_kms = false
