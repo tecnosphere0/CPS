@@ -15,28 +15,47 @@
 
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
-| **JWT Signing & AWS Secret** | Tokens are signed using `jwt.sign` with `process.env.JWT_SECRET` (managed secret in AWS Secrets Manager). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L127-L131) |
-| **Stateless Baseline Defaults** | Adheres strictly to spec baseline: non-specified features (`enableRefreshTokens`, `enableTokenBlacklist`, `enableConcurrentDeviceCaps`, `enableSlidingSession`, `enableCookieAuth`, `enableCsrfValidation`) default to `false` with explicit `TODO: [CPS to confirm]` comments. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L25-L55) |
+| **JWT Signing & AWS Secret** | Tokens are signed using `jwt.sign` with `process.env.JWT_SECRET` (managed secret in AWS Secrets Manager). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L95-L99) |
+| **Session Lifetime (Provisional)**| Session token lifetime configured in `authConfig.session.jwtExpiresIn` (default: `"8h"`, configurable via `JWT_EXPIRES_IN`). Explicitly labelled as provisional awaiting CPS confirmation (Open Point 3). | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L30-L35) |
+| **Stateless Baseline Defaults** | Adheres strictly to spec baseline: non-specified features (`enableRefreshTokens`, `enableTokenBlacklist`, `enableConcurrentDeviceCaps`, `enableSlidingSession`, `enableCookieAuth`, `enableCsrfValidation`) default to `false` with explicit `TODO: [CPS to confirm]` comments. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L36-L75) |
 | **Stateless Verification** | `verifyToken` middleware validates token expiration and cryptographic signature on every inbound request without database lookup overhead. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L15-L95) |
 | **Logout Endpoint** | `POST /api/auth/logout` clears session cookies if cookie auth is active, records audit event, and returns standard success response. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L250-L280) |
 
 ---
 
-## 3. Automated Tests
+## 3. Effective Defaults Classification
+
+| Configuration Setting | Effective Value | Classification | Notes / Source |
+| :--- | :--- | :--- | :--- |
+| **JWT Expiration** | 8 hours (`8h`) | **open point 3** | Provisional default (`JWT_EXPIRES_IN=8h`) |
+| **JWT Signing Secret** | AWS Secrets Manager | **in spec** | Spec §5.1, AUTH 15 |
+| **Stateless JWT Default**| Enabled (`true`) | **in spec** | Appendix A Section 04 |
+| **Refresh Tokens** | Disabled (`false`) | **invented/provisional** | Open Point 3; configurable via `enableRefreshTokens` |
+| **Refresh Token Validity**| 7 days (`7d`) | **invented/provisional** | Provisional default if refresh tokens activated |
+| **Token Storage** | `localStorage` Bearer | **open point 10** | Section 10 Point 10; httpOnly cookies configurable |
+| **Inactivity Idle Logout**| Disabled | **open point 3** | Open Point 3; requires CPS confirmation |
+| **Token Blacklist** | Disabled (`false`) | **invented/provisional** | Requires Redis / DB state; configurable |
+| **Concurrent Device Caps**| Disabled (`false`) | **invented/provisional** | Non-stateless; configurable |
+
+---
+
+## 4. Automated Tests
 
 All tests run via Jest + Supertest in `backend/tests/`:
-- `should return 401 when token is expired` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L123-L133))
-- `should authenticate via cookie, perform POST request with cookie, and logout successfully when cookie auth is enabled` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L138-L177))
-- `should reject request without token or with tampered token` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L111-L121))
+- `should successfully log in with email and password, issuing a JWT holding user ID and role, and updating last_login_at (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L88-L107))
+- `should return 401 when token is expired` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L250-L260))
+- `should authenticate via cookie, perform POST request with cookie, and logout successfully when cookie auth is enabled` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L262-L300))
+- `should return 401 when no token is provided` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L236-L240))
+- `should return 401 when token is tampered or invalid` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L242-L248))
 
 ---
 
-## 4. Status
-**DONE / OPEN POINT** (Stateless JWT baseline operational; token storage and session longevity open points documented).
+## 5. Status
+**DONE / OPEN POINT** (Stateless JWT baseline operational and tested; provisional 8-hour session lifetime and token transport open points documented for CPS).
 
 ---
 
-## 5. Open Points for CPS
+## 6. Open Points for CPS
 1. **Section 10, Point 3 (Session Length & Logout)**: Confirm session duration (default: `8h` in `authConfig.session.jwtExpiresIn`), whether automatic inactivity logout is required, and exact logout semantics.
 2. **Section 10, Point 10 (Token Storage)**: Decide whether browser sessions should transition from `localStorage` Bearer tokens to httpOnly Secure SameSite cookies with double-submit CSRF tokens.
 3. **Optional Session Features**: Confirm whether CPS wishes to activate refresh tokens (`enableRefreshTokens`), token revocation blacklists (`enableTokenBlacklist`), or concurrent device session caps (`enableConcurrentDeviceCaps`).
