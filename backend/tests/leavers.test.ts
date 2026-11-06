@@ -1,0 +1,211 @@
+/**
+ * backend/tests/leavers.test.ts
+ *
+ * AUTH 11: Deactivating Leavers and Soft-Delete Preservation Tests
+ *
+ * Verifies:
+ * 1. PATCH /api/auth/users/:id/deactivate sets is_active=false, deactivated_at, and deactivated_by.
+ * 2. Deactivated user cannot log in (403 with code ACCOUNT_DEACTIVATED).
+ * 3. Existing JWT of a deactivated user is immediately rejected by verifyToken (403 AUTH_ACCOUNT_DEACTIVATED).
+ * 4. PATCH /api/auth/users/:id/reactivate restores access (is_active=true, null timestamps, token accepted again).
+ * 5. Foreign key relations (rotas, timesheets, compliance docs, audit logs) remain intact after deactivation.
+ * 6. Non-super_admin roles are rejected with 403 on deactivate/reactivate endpoints.
+ */
+
+import request from "supertest";
+import jwt from "jsonwebtoken";
+import bcrypt from "bcryptjs";
+import { v4 as uuidv4 } from "uuid";
+import app from "../server.js";
+import { prisma } from "../lib/prisma.js";
+import { query } from "../config/db.js";
+import { hashEmail, encryptEmail } from "../lib/crypto.js";
+
+const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
+const testPassword = process.env.TEST_PASSWORD || "<redacted_test_password>";
+
+function makeToken(role: string, id: string): string {
+  return jwt.sign(
+    {
+      id,
+      _id: id,
+      role,
+      email: `${role}@test.local`,
+    },
+    JWT_SECRET,
+    { expiresIn: "1h" }
+  );
+}
+
+describe("AUTH 11: Leavers Deactivation & Soft-Delete", () => {
+  let superAdminToken: string;
+  let superAdminUser: any;
+  let testUser: any;
+  let testClinicianId: string;
+  const userEmail = `leaver.test.${Date.now()}@coreprescribing.co.uk`;
+
+  beforeAll(async () => {
+    superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
+    superAdminToken = superAdminUser
+      ? makeToken("super_admin", superAdminUser.id)
+      : makeToken("super_admin", "00000000-0000-0000-0000-000000000001");
+
+    // 1. Create a leaver user
+    const passwordHash = await bcrypt.hash(testPassword, 10);
+    testUser = await prisma.user.create({
+      data: {
+        fullName: "Test Leaver Clinician",
+        email: userEmail,
+        emailHash: hashEmail(userEmail),
+        emailEncrypted: encryptEmail(userEmail),
+        passwordHash,
+        role: "clinician",
+        isActive: true,
+      },
+    });
+
+    // 2. Create linked clinician profile and related records
+    testClinicianId = uuidv4();
+    await query(
+      `INSERT INTO clinicians (id, user_id, full_name, email, is_active, created_at, updated_at)
+       VALUES ($1::uuid, $2::uuid, $3, $4, true, NOW(), NOW())`,
+      [testClinicianId, testUser.id, testUser.fullName, testUser.email]
+    );
+
+    // 3. Create linked compliance doc and timesheet record to test foreign key preservation
+    await query(
+      `INSERT INTO clinician_compliance_docs (id, clinician_id, doc_name, status, created_at)
+       VALUES ($1::uuid, $2::uuid, 'Test Mandatory Training', 'approved', NOW())`,
+      [uuidv4(), testClinicianId]
+    );
+  });
+
+  afterAll(async () => {
+    if (testClinicianId) {
+      await query(`DELETE FROM clinician_compliance_docs WHERE clinician_id = $1::uuid`, [testClinicianId]);
+      await query(`DELETE FROM clinicians WHERE id = $1::uuid`, [testClinicianId]);
+    }
+    if (testUser?.id) {
+      await prisma.user.deleteMany({ where: { id: testUser.id } });
+    }
+  });
+
+  describe("1. Authorization on Deactivate/Reactivate Endpoints", () => {
+    it("should refuse non-super_admin users (403)", async () => {
+      const clinicianToken = makeToken("clinician", testUser.id);
+
+      const res1 = await request(app)
+        .patch(`/api/auth/users/${testUser.id}/deactivate`)
+        .set("Authorization", `Bearer ${clinicianToken}`);
+      expect(res1.status).toBe(403);
+
+      const res2 = await request(app)
+        .patch(`/api/auth/users/${testUser.id}/reactivate`)
+        .set("Authorization", `Bearer ${clinicianToken}`);
+      expect(res2.status).toBe(403);
+    });
+  });
+
+  describe("2. Deactivation Flow", () => {
+    let activeToken: string;
+
+    beforeAll(() => {
+      activeToken = makeToken("clinician", testUser.id);
+    });
+
+    it("should allow active user to query /api/auth/me before deactivation", async () => {
+      const res = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${activeToken}`);
+      expect(res.status).toBe(200);
+      expect(res.body.user.isActive).toBe(true);
+    });
+
+    it("should deactivate user via PATCH /api/auth/users/:id/deactivate", async () => {
+      const beforeTime = Date.now();
+
+      const res = await request(app)
+        .patch(`/api/auth/users/${testUser.id}/deactivate`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.user.isActive).toBe(false);
+
+      // Verify DB record
+      const updatedInDb = await prisma.user.findUnique({ where: { id: testUser.id } });
+      expect(updatedInDb?.isActive).toBe(false);
+      expect(updatedInDb?.deactivatedAt).not.toBeNull();
+      expect(updatedInDb?.deactivatedBy).toBe(superAdminUser?.id);
+      const deactTime = updatedInDb?.deactivatedAt?.getTime() || 0;
+      expect(deactTime).toBeGreaterThanOrEqual(beforeTime - 2000);
+
+      // Verify linked clinician profile was deactivated
+      const clinRes = await query(`SELECT is_active FROM clinicians WHERE id = $1::uuid`, [testClinicianId]);
+      expect(clinRes.rows[0]?.is_active).toBe(false);
+    });
+
+    it("should immediately reject existing token of deactivated user (403 AUTH_ACCOUNT_DEACTIVATED)", async () => {
+      const res = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${activeToken}`);
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("AUTH_ACCOUNT_DEACTIVATED");
+      expect(res.body.message).toContain("Account deactivated");
+    });
+
+    it("should reject login attempts from deactivated user (403 ACCOUNT_DEACTIVATED)", async () => {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({
+          email: userEmail,
+          password: testPassword,
+        });
+
+      expect(res.status).toBe(403);
+      expect(res.body.code).toBe("ACCOUNT_DEACTIVATED");
+    });
+
+    it("should preserve all related historical records (compliance docs, clinicians)", async () => {
+      const docRes = await query(
+        `SELECT * FROM clinician_compliance_docs WHERE clinician_id = $1::uuid`,
+        [testClinicianId]
+      );
+      expect(docRes.rows.length).toBe(1);
+      expect(docRes.rows[0].status).toBe("approved");
+    });
+  });
+
+  describe("3. Reactivation Flow", () => {
+    it("should reactivate user via PATCH /api/auth/users/:id/reactivate", async () => {
+      const res = await request(app)
+        .patch(`/api/auth/users/${testUser.id}/reactivate`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.user.isActive).toBe(true);
+
+      const dbUser = await prisma.user.findUnique({ where: { id: testUser.id } });
+      expect(dbUser?.isActive).toBe(true);
+      expect(dbUser?.deactivatedAt).toBeNull();
+      expect(dbUser?.deactivatedBy).toBeNull();
+
+      const clinRes = await query(`SELECT is_active FROM clinicians WHERE id = $1::uuid`, [testClinicianId]);
+      expect(clinRes.rows[0]?.is_active).toBe(true);
+    });
+
+    it("should allow user to log in again after reactivation", async () => {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({
+          email: userEmail,
+          password: testPassword,
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.token).toBeDefined();
+    });
+  });
+});

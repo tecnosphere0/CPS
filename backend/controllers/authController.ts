@@ -13,8 +13,10 @@ import bcrypt from "bcryptjs";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { v4 as uuidv4 } from "uuid";
 import { prisma } from "../lib/prisma.js";
+import { query } from "../config/db.js";
 import { Role } from "@prisma/client";
 import { getRequestIp, logAudit } from "../middleware/auditLogger.js";
+import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
 import authConfig from "../config/authConfig.js";
 import { setCsrfCookie, clearCsrfCookie } from "../middleware/csrf.js";
 import { recordFailedLogin, clearFailedLogin, getClientIp, getLockStatus } from "../middleware/authRateLimiter.js";
@@ -86,6 +88,7 @@ async function buildAuthUser(user: any) {
     fullName: user.fullName || user.name,
     email,
     role: user.role,
+    isActive: user.isActive ?? true,
     clinicianId,
     mustChangePassword: user.mustChangePassword ?? false,
     redirectTo: ROLE_REDIRECTS[roleStr] || "/",
@@ -475,29 +478,221 @@ export const updateUser = async (req: Request, res: Response) => {
 export const deleteUser = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
     const existing = await prisma.user.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ message: "User not found" });
 
-    // Try hard delete or soft-deactivate if foreign keys exist
+    // Invariant: Soft-deactivate leaver to preserve foreign key constraints, rotas, leaves, timesheets, compliance, and audit trail
+    const updated = await prisma.user.update({
+      where: { id },
+      data: {
+        isActive: false,
+        deactivatedAt: new Date(),
+        deactivatedBy: actorId,
+      },
+    });
+
+    invalidateUserStatusCache(id);
+    setUserStatusCache(id, false);
+
     try {
-      await prisma.user.delete({ where: { id } });
-    } catch {
-      await prisma.user.update({
-        where: { id },
-        data: { isActive: false },
-      });
-    }
+      await query(`UPDATE clinicians SET is_active = false, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
+    } catch (_) {}
 
     await logAudit(req, "DELETE_USER", "User", {
       resourceId: id,
-      detail: `Deleted user ${existing.fullName} (${existing.role})`,
-      before: { name: existing.fullName, email: existing.email, role: existing.role },
+      detail: `Soft-deleted user ${existing.fullName} (${existing.role})`,
+      before: { name: existing.fullName, email: existing.email, role: existing.role, isActive: existing.isActive },
+      after: { isActive: false, deactivatedAt: updated.deactivatedAt, deactivatedBy: actorId },
     });
 
     return res.json({ success: true, message: "User deleted" });
   } catch (error: any) {
     logger.error({ err: error }, "[deleteUser ERROR]");
     return res.status(500).json({ message: error.message });
+  }
+};
+
+/* ── PATCH /api/auth/users/:id/deactivate ─────────────────────────── */
+export const deactivateUser = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
+
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
+
+    const updated = await prisma.user.update({
+      where: { id },
+      data: {
+        isActive: false,
+        deactivatedAt: new Date(),
+        deactivatedBy: actorId,
+      },
+    });
+
+    invalidateUserStatusCache(id);
+    setUserStatusCache(id, false);
+
+    try {
+      await query(`UPDATE clinicians SET is_active = false, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
+    } catch (_) {}
+
+    await logAudit(req, "DEACTIVATE_USER", "User", {
+      resourceId: id,
+      detail: `Deactivated user ${existing.fullName} (${existing.role})`,
+      before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
+      after: { isActive: false, deactivatedAt: updated.deactivatedAt, deactivatedBy: actorId },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "User deactivated successfully",
+      user: sanitizeUser(updated),
+    });
+  } catch (error: any) {
+    logger.error({ err: error }, "[deactivateUser ERROR]");
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/* ── PATCH /api/auth/users/:id/reactivate ─────────────────────────── */
+export const reactivateUser = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
+
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
+
+    const updated = await prisma.user.update({
+      where: { id },
+      data: {
+        isActive: true,
+        deactivatedAt: null,
+        deactivatedBy: null,
+      },
+    });
+
+    invalidateUserStatusCache(id);
+    setUserStatusCache(id, true);
+
+    try {
+      await query(`UPDATE clinicians SET is_active = true, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
+    } catch (_) {}
+
+    await logAudit(req, "REACTIVATE_USER", "User", {
+      resourceId: id,
+      detail: `Reactivated user ${existing.fullName} (${existing.role})`,
+      before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
+      after: { isActive: true, deactivatedAt: null, deactivatedBy: null },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "User reactivated successfully",
+      user: sanitizeUser(updated),
+    });
+  } catch (error: any) {
+    logger.error({ err: error }, "[reactivateUser ERROR]");
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/* ── GET /api/auth/users/:id/export ───────────────────────────────── */
+export const exportUserData = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.user.findUnique({
+      where: { id },
+      include: {
+        auditLogs: {
+          take: 500,
+          orderBy: { createdAt: "desc" },
+        },
+      },
+    });
+
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
+
+    // Gather clinician profile
+    let clinician: any = null;
+    let shifts: any[] = [];
+    let timesheets: any[] = [];
+    let leaves: any[] = [];
+    let complianceDocs: any[] = [];
+
+    try {
+      const clinRes = await query(`SELECT * FROM clinicians WHERE user_id = $1::uuid LIMIT 1`, [id]);
+      clinician = clinRes.rows[0] || null;
+    } catch (_) {}
+
+    const clinicianId = clinician?.id;
+
+    if (clinicianId) {
+      try {
+        const shiftsRes = await query(`SELECT * FROM shifts WHERE clinician_id::text = $1 LIMIT 500`, [String(clinicianId)]);
+        shifts = shiftsRes.rows || [];
+      } catch (_) {}
+
+      try {
+        const tsRes = await query(`SELECT * FROM timesheets WHERE clinician_id::text = $1 LIMIT 500`, [String(clinicianId)]);
+        timesheets = tsRes.rows || [];
+      } catch (_) {}
+
+      try {
+        const leaveRes = await query(`SELECT * FROM clinician_leave_entries WHERE clinician_id = $1::uuid LIMIT 500`, [clinicianId]);
+        leaves = leaveRes.rows || [];
+      } catch (_) {}
+
+      try {
+        const compRes = await query(`SELECT * FROM clinician_compliance_docs WHERE clinician_id = $1::uuid LIMIT 500`, [clinicianId]);
+        complianceDocs = compRes.rows || [];
+      } catch (_) {}
+    }
+
+    // Also gather audit logs from app_records where they were actor or target
+    let activityLogs: any[] = [];
+    try {
+      const actRes = await query(
+        `SELECT id, data, created_at FROM app_records 
+         WHERE model = 'audit_log' AND (data->>'userId' = $1 OR data->>'user' = $1 OR data->>'resourceId' = $1)
+         ORDER BY created_at DESC LIMIT 500`,
+        [id]
+      );
+      activityLogs = actRes.rows || [];
+    } catch (_) {}
+
+    await logAudit(req, "DSAR_EXPORT", "User", {
+      resourceId: id,
+      detail: `Exported complete personal data bundle for user ${existing.fullName} (DSAR)`,
+      status: "success",
+    });
+
+    const exportBundle = {
+      exportMetadata: {
+        exportedAt: new Date().toISOString(),
+        exportedBy: (req as any).user?.id || (req as any).user?._id || "system",
+        complianceStandard: "GDPR Article 15 (Right of Access / DSAR)",
+        userId: id,
+      },
+      profile: sanitizeUser(existing),
+      clinicianProfile: clinician,
+      shifts,
+      timesheets,
+      leaves,
+      complianceDocuments: complianceDocs,
+      auditHistory: existing.auditLogs,
+      activityTrail: activityLogs,
+    };
+
+    return res.status(200).json({
+      success: true,
+      data: exportBundle,
+    });
+  } catch (error: any) {
+    logger.error({ err: error }, "[exportUserData ERROR]");
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 

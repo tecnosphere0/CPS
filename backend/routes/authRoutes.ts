@@ -37,6 +37,9 @@ import {
   getAllUsers,
   getUserById,
   createUser, updateUser, deleteUser,
+  deactivateUser,
+  reactivateUser,
+  exportUserData,
   anonymiseUser,
   changePassword,
   adminChangeUserPassword,
@@ -144,6 +147,7 @@ router.get   ("/users",               verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), getUserById);
+router.get   ("/users/:id/export",    verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), exportUserData);
 router.get   ("/permissions",         verifyToken, allowRoles("super_admin"), getPermissions);
 
 
@@ -428,5 +432,11 @@ router.put   ("/permissions/:roleKey", verifyToken, allowRoles("super_admin"), v
  *         description: User not found
  */
 router.delete("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), deleteUser);
+
+/* ===========================================================
+ *  PATCH ROUTES
+ * =========================================================== */
+router.patch ("/users/:id/deactivate", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), deactivateUser);
+router.patch ("/users/:id/reactivate", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), reactivateUser);
 
 export default router;

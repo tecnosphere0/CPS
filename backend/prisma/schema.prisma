@@ -503,7 +503,9 @@ model User {
   passwordHash   String    @map("password_hash")
   role         Role
   isActive     Boolean   @default(true) @map("is_active")
-  lastLoginAt  DateTime? @map("last_login_at")
+  lastLoginAt   DateTime? @map("last_login_at")
+  deactivatedAt DateTime? @map("deactivated_at")
+  deactivatedBy String?   @map("deactivated_by") @db.Uuid
   createdAt    DateTime  @default(now()) @map("created_at")
   auditLogs    AuditLog[]
 

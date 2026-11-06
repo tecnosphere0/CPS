@@ -13,6 +13,25 @@ export interface AuthRequest extends Request {
   ability?: AppAbility;
 }
 
+interface UserStatusCacheEntry {
+  isActive: boolean;
+  cachedAt: number;
+}
+const userStatusCache = new Map<string, UserStatusCacheEntry>();
+const USER_STATUS_TTL_MS = 60 * 1000; // 60s in-memory status cache TTL
+
+export function invalidateUserStatusCache(userId?: string): void {
+  if (userId) {
+    userStatusCache.delete(userId);
+  } else {
+    userStatusCache.clear();
+  }
+}
+
+export function setUserStatusCache(userId: string, isActive: boolean): void {
+  userStatusCache.set(userId, { isActive, cachedAt: Date.now() });
+}
+
 export const verifyToken = async (req: AuthRequest, res: Response, next: NextFunction) => {
   let token: string | undefined;
 
@@ -32,6 +51,17 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & { id: string };
 
+    // 1. Fast rejection for deactivated leavers from in-memory cache (AUTH 11)
+    const cachedStatus = userStatusCache.get(decoded.id);
+    if (cachedStatus && Date.now() - cachedStatus.cachedAt < USER_STATUS_TTL_MS) {
+      if (!cachedStatus.isActive) {
+        return res.status(403).json({
+          code: "AUTH_ACCOUNT_DEACTIVATED",
+          message: "Account deactivated - contact admin",
+        });
+      }
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: decoded.id },
     });
@@ -42,6 +72,8 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
         message: "User not found",
       });
     }
+
+    setUserStatusCache(user.id, user.isActive);
 
     if (user.isActive === false) {
       return res.status(403).json({
