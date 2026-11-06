@@ -37,11 +37,27 @@ All tests run via Jest + Supertest in `backend/tests/`:
 
 ---
 
-## 4. Status
-**DONE** (Core login, stateless JWT with `{ id, role }`, `last_login_at` update, HMAC-SHA256 blind indexing, and AES-256-GCM encryption implemented).
+## 4. Database Migrations and Backfill Procedure
+
+### Migration `20261106000000_add_email_hash_and_encrypted`
+- Adds `email_hash VARCHAR(255)` and `email_encrypted TEXT` to table `users`.
+- Adds unique index `users_email_hash_key` on `users(email_hash)`.
+
+### Email Hash Backfill Script
+- **Script**: `backend/scripts/backfill-email-hashes.ts`
+- **NPM Script**: `npm run backfill:email-hashes` (root or `npm run backfill:email-hashes --workspace=backend`)
+- **When to Run**:
+  1. Immediately after deploying migration `20261106000000_add_email_hash_and_encrypted` on any existing database that has user records without `email_hash`.
+  2. The script is fully idempotent: users with non-null `email_hash` and `email_encrypted` are skipped automatically.
+  3. Safe to run repeatedly; reports counts of updated vs. skipped records.
 
 ---
 
-## 5. Open Points for CPS
+## 5. Status
+**DONE** (Core login, stateless JWT with `{ id, role }`, `last_login_at` update, HMAC-SHA256 blind indexing, AES-256-GCM encryption, and Prisma migration verified).
+
+---
+
+## 6. Open Points for CPS
 1. **Drop Plain Email Column**: Email blind indexing (`email_hash`) and encryption (`email_encrypted`) are active. Plain text `email` column is retained during verification phase. CPS confirmation required before executing final drop.
 2. **Section 10, Point 10 (Token Storage)**: The current frontend uses the stateless Bearer token stored in browser `localStorage`. Section 5.6 recommends httpOnly, Secure SameSite cookies with CSRF double-submit protection. Awaiting CPS direction on whether to transition frontend to cookie-based session storage.
