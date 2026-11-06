@@ -163,7 +163,7 @@ router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), va
  *                 example: admin@example.com
  *               password:
  *                 type: string
- *                 example: password123
+ *                 example: <redacted_password>
  *     responses:
  *       200:
  *         description: Login successful, returns token and user info

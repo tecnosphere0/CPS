@@ -129,7 +129,7 @@ async function run() {
       host: "localhost",
       port: 5433,
       user: "postgres",
-      password: "cps1234",
+      password: process.env.POSTGRES_PASSWORD || "postgres",
       database: "cps-dev",
     },
   });
