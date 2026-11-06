@@ -826,3 +826,32 @@ export const duplicateDocumentGroupSchema = z.object({
   newName: z.string().trim().max(255).optional(),
 });
 
+
+
+/* ── AUTH 07: Configurable Roles & Permissions Schemas ──────────────── */
+export const permissionRuleSchema = z.object({
+  action: z.enum(["manage", "create", "read", "update", "delete", "approve"]),
+  subject: z.string().trim().min(1).max(50),
+  inverted: z.boolean().optional().default(false),
+  conditions: z.record(z.string(), z.any()).optional().default({}),
+});
+
+export const updateRolePermissionsSchema = z.object({
+  permissions: z.array(permissionRuleSchema).min(1, "At least one permission rule is required"),
+});
+
+export const createRoleSchema = z.object({
+  key: z
+    .string()
+    .trim()
+    .min(2)
+    .max(50)
+    .regex(/^[a-z0-9_-]+$/, "Role key must be lowercase alphanumeric with underscores/hyphens"),
+  name: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(500).optional(),
+  permissions: z.array(permissionRuleSchema).optional(),
+});
+
+export const roleKeyParamSchema = z.object({
+  roleKey: z.string().trim().min(2).max(50),
+});

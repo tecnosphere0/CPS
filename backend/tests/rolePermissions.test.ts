@@ -1,0 +1,252 @@
+/**
+ * backend/tests/rolePermissions.test.ts
+ *
+ * AUTH 07: Configurable Permissions and Roles Integration Tests
+ *
+ * Verifies:
+ * 1. Idempotent seeding of 7 canonical roles and their CASL permissions.
+ * 2. GET /api/auth/permissions: super_admin only (403 for others).
+ * 3. PUT /api/auth/permissions/:roleKey: updates permissions, cache invalidates immediately.
+ * 4. Self-Lockout Guard: super_admin cannot strip their own critical management abilities (400).
+ * 5. POST /api/auth/roles: creates custom role, enforces lowercase regex, rejects duplicate keys.
+ * 6. Dynamic CASL ability: ability builder reflects DB changes dynamically with fallback.
+ */
+
+import request from "supertest";
+import jwt from "jsonwebtoken";
+import app from "../server.js";
+import { prisma } from "../lib/prisma.js";
+import {
+  seedDefaultRolesAndPermissions,
+  getPermissionsForRole,
+  defineAbilityForUserAsync,
+  invalidatePermissionsCache,
+} from "../services/rolePermissionService.js";
+
+const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
+
+function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001"): string {
+  return jwt.sign(
+    {
+      id,
+      _id: id,
+      role,
+      email: `${role}@test.local`,
+    },
+    JWT_SECRET,
+    { expiresIn: "1h" }
+  );
+}
+
+describe("AUTH 07: Configurable Permissions & Dynamic Roles", () => {
+  let superAdminToken: string;
+  let directorToken: string;
+  let clinicianToken: string;
+
+  beforeAll(async () => {
+    // 1. Seed canonical roles and permissions
+    await seedDefaultRolesAndPermissions();
+
+    const saUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
+    superAdminToken = saUser ? makeToken("super_admin", saUser.id) : makeToken("super_admin");
+
+    const dirUser = await prisma.user.findFirst({ where: { role: "director" } });
+    directorToken = dirUser ? makeToken("director", dirUser.id) : makeToken("director");
+
+    const clinUser = await prisma.user.findFirst({ where: { role: "clinician" } });
+    clinicianToken = clinUser ? makeToken("clinician", clinUser.id) : makeToken("clinician");
+  });
+
+  afterEach(() => {
+    invalidatePermissionsCache();
+  });
+
+  describe("1. Idempotent Seeding & DB Verification", () => {
+    it("should seed all 7 canonical roles into roles table", async () => {
+      const roles = await prisma.roleDefinition.findMany({
+        include: { permissions: true },
+      });
+
+      expect(roles.length).toBeGreaterThanOrEqual(7);
+
+      const roleKeys = roles.map((r) => r.key);
+      expect(roleKeys).toContain("super_admin");
+      expect(roleKeys).toContain("director");
+      expect(roleKeys).toContain("ops_manager");
+      expect(roleKeys).toContain("finance");
+      expect(roleKeys).toContain("compliance_training");
+      expect(roleKeys).toContain("workforce");
+      expect(roleKeys).toContain("clinician");
+
+      // Verify re-running seed does not produce duplicate rows
+      await seedDefaultRolesAndPermissions();
+      const countAfter = await prisma.roleDefinition.count();
+      expect(countAfter).toBe(roles.length);
+    });
+
+    it("should load permissions with in-memory caching and fallback", async () => {
+      const perms1 = await getPermissionsForRole("finance");
+      expect(perms1.length).toBeGreaterThan(0);
+
+      // Cached lookup
+      const perms2 = await getPermissionsForRole("finance");
+      expect(perms2).toEqual(perms1);
+
+      // Unknown role falls back to safe deny
+      const unknownPerms = await getPermissionsForRole("non_existent_role");
+      expect(unknownPerms).toEqual([{ action: "manage", subject: "all", inverted: true }]);
+    });
+  });
+
+  describe("2. GET /api/auth/permissions", () => {
+    it("should allow super_admin to list all roles and permissions", async () => {
+      const res = await request(app)
+        .get("/api/auth/permissions")
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.roles)).toBe(true);
+      expect(res.body.roles.length).toBeGreaterThanOrEqual(7);
+
+      const superAdminRole = res.body.roles.find((r: any) => r.key === "super_admin");
+      expect(superAdminRole).toBeDefined();
+      expect(superAdminRole.permissions.some((p: any) => p.action === "manage" && p.subject === "all")).toBe(true);
+    });
+
+    it("should refuse non-super_admin roles (403)", async () => {
+      const resDir = await request(app)
+        .get("/api/auth/permissions")
+        .set("Authorization", `Bearer ${directorToken}`);
+      expect(resDir.status).toBe(403);
+
+      const resClin = await request(app)
+        .get("/api/auth/permissions")
+        .set("Authorization", `Bearer ${clinicianToken}`);
+      expect(resClin.status).toBe(403);
+    });
+  });
+
+  describe("3. PUT /api/auth/permissions/:roleKey", () => {
+    it("should update role permissions dynamically and invalidate cache", async () => {
+      // 1. Initial workforce ability: cannot read FinanceDashboard
+      const initialAbility = await defineAbilityForUserAsync({ role: "workforce" });
+      expect(initialAbility.can("read", "FinanceDashboard")).toBe(false);
+
+      // 2. Grant workforce read on FinanceDashboard via API
+      const existingRules = await getPermissionsForRole("workforce");
+      const updatedRules = [
+        ...existingRules.filter((r) => r.subject !== "FinanceDashboard"),
+        { action: "read", subject: "FinanceDashboard", inverted: false },
+      ];
+
+      const res = await request(app)
+        .put("/api/auth/permissions/workforce")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({ permissions: updatedRules });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+
+      // 3. Dynamic ability immediately reflects DB update
+      const updatedAbility = await defineAbilityForUserAsync({ role: "workforce" });
+      expect(updatedAbility.can("read", "FinanceDashboard")).toBe(true);
+
+      // 4. Revert back to canonical
+      await seedDefaultRolesAndPermissions();
+      const revertedAbility = await defineAbilityForUserAsync({ role: "workforce" });
+      expect(revertedAbility.can("read", "FinanceDashboard")).toBe(false);
+    });
+
+    it("should enforce validation: rejects empty permissions array (400)", async () => {
+      const res = await request(app)
+        .put("/api/auth/permissions/workforce")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({ permissions: [] });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("validation");
+    });
+  });
+
+  describe("4. Self-Lockout Guard (AUTH 07)", () => {
+    it("should prevent super_admin from removing their own critical abilities (400)", async () => {
+      // Attempt to strip all permissions from super_admin
+      const res = await request(app)
+        .put("/api/auth/permissions/super_admin")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          permissions: [
+            { action: "read", subject: "Shift", inverted: false },
+          ],
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("Self-lockout guard");
+
+      // Verify super_admin still has manage all
+      const saAbility = await defineAbilityForUserAsync({ role: "super_admin" });
+      expect(saAbility.can("manage", "all")).toBe(true);
+    });
+  });
+
+  describe("5. POST /api/auth/roles (Custom Roles - Module 14)", () => {
+    const testCustomRoleKey = `custom_auditor_${Date.now()}`;
+
+    afterAll(async () => {
+      await prisma.roleDefinition.deleteMany({ where: { key: { startsWith: "custom_auditor_" } } });
+    });
+
+    it("should allow super_admin to create a custom role with permissions", async () => {
+      const res = await request(app)
+        .post("/api/auth/roles")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          key: testCustomRoleKey,
+          name: "Custom Compliance Auditor",
+          description: "Temporary auditor role for external inspections",
+          permissions: [
+            { action: "read", subject: "Compliance", inverted: false },
+            { action: "read", subject: "AuditLog", inverted: false },
+          ],
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.role.key).toBe(testCustomRoleKey);
+      expect(res.body.role.isSystem).toBe(false);
+
+      // Verify ability works for custom role
+      const ability = await defineAbilityForUserAsync({ role: testCustomRoleKey });
+      expect(ability.can("read", "Compliance")).toBe(true);
+      expect(ability.can("read", "AuditLog")).toBe(true);
+      expect(ability.can("manage", "User")).toBe(false);
+    });
+
+    it("should reject duplicate role key (400)", async () => {
+      const res = await request(app)
+        .post("/api/auth/roles")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          key: testCustomRoleKey,
+          name: "Duplicate Key",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("already exists");
+    });
+
+    it("should reject invalid key format (uppercase, spaces) with 400 validation error", async () => {
+      const res = await request(app)
+        .post("/api/auth/roles")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          key: "INVALID ROLE KEY!",
+          name: "Invalid Key Test",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("validation");
+    });
+  });
+});

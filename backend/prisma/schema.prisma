@@ -583,3 +583,31 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+model RoleDefinition {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key         String           @unique @db.VarChar(50)
+  name        String           @db.VarChar(100)
+  description String?          @db.Text
+  isSystem    Boolean          @default(false) @map("is_system")
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model RolePermission {
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roleId     String         @map("role_id") @db.Uuid
+  action     String         @db.VarChar(50)
+  subject    String         @db.VarChar(50)
+  inverted   Boolean        @default(false)
+  conditions Json?          @default("{}")
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  role       RoleDefinition @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, action, subject, inverted], map: "idx_role_permission_unique")
+  @@index([roleId], map: "idx_role_permissions_role_id")
+  @@map("role_permissions")
+}

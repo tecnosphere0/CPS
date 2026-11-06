@@ -26,6 +26,9 @@ import {
   adminResetPasswordSchema,
   idParamSchema,
   userFilterQuerySchema,
+  updateRolePermissionsSchema,
+  createRoleSchema,
+  roleKeyParamSchema,
 } from "../lib/validation.js";
 import {
   login, loginLimiter,
@@ -38,6 +41,12 @@ import {
   changePassword,
   adminChangeUserPassword,
 } from "../controllers/authController.js";
+import {
+  getPermissions,
+  putRolePermissions,
+  postRole,
+  seedPermissions,
+} from "../controllers/rolePermissionController.js";
 
 const router = Router();
 
@@ -135,6 +144,7 @@ router.get   ("/users",               verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), getUserById);
+router.get   ("/permissions",         verifyToken, allowRoles("super_admin"), getPermissions);
 
 
 /* ===========================================================
@@ -260,6 +270,8 @@ router.post  ("/users",               verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
+router.post  ("/roles",               verifyToken, allowRoles("super_admin"), validateBody(createRoleSchema), postRole);
+router.post  ("/permissions/seed",    verifyToken, allowRoles("super_admin"), seedPermissions);
 
 
 /* ===========================================================
@@ -383,6 +395,7 @@ router.put   ("/users/:id",           verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.put   ("/users/:id/password",  verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), validateBody(adminResetPasswordSchema), adminChangeUserPassword);
+router.put   ("/permissions/:roleKey", verifyToken, allowRoles("super_admin"), validateParams(roleKeyParamSchema), validateBody(updateRolePermissionsSchema), putRolePermissions);
 
 
 /* ===========================================================
