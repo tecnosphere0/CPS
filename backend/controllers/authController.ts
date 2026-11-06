@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { hashEmail, encryptEmail, decryptEmail } from "../lib/crypto.js";
 import { Request, Response, NextFunction } from "express";
 /**
  * authController.ts - Module 01 Authentication & User Management
@@ -77,9 +78,18 @@ async function verifyRecaptcha(token?: string, expectedAction = "login"): Promis
 /* ── User formatting & sanitization helpers ────────────────────────── */
 function sanitizeUser(user: any) {
   if (!user) return null;
-  const { passwordHash, password, ...safeUser } = user;
+  const { passwordHash, password, emailEncrypted, emailHash, ...safeUser } = user;
+  let email = user.email;
+  if (emailEncrypted) {
+    try {
+      email = decryptEmail(emailEncrypted);
+    } catch {
+      email = user.email;
+    }
+  }
   return {
     ...safeUser,
+    email,
     _id: user.id || user._id,
     id: user.id || user._id,
     name: user.fullName || user.name,
@@ -92,13 +102,21 @@ async function buildAuthUser(user: any) {
     user.role === "clinician" ? await resolveClinicianIdForUser(user) : null;
 
   const roleStr = String(user.role || "");
+  let email = user.email;
+  if (user.emailEncrypted) {
+    try {
+      email = decryptEmail(user.emailEncrypted);
+    } catch {
+      email = user.email;
+    }
+  }
 
   return {
     id: user.id || user._id,
     _id: user.id || user._id,
     name: user.fullName || user.name,
     fullName: user.fullName || user.name,
-    email: user.email,
+    email,
     role: user.role,
     clinicianId,
     mustChangePassword: user.mustChangePassword ?? false,
@@ -106,9 +124,9 @@ async function buildAuthUser(user: any) {
   };
 }
 
-const signToken = (id: string) =>
-  jwt.sign({ id }, process.env.JWT_SECRET as string, {
-    expiresIn: (process.env.JWT_EXPIRES_IN as any) || "7d",
+const signToken = (id: string, role?: string) =>
+  jwt.sign({ id, role }, process.env.JWT_SECRET as string, {
+    expiresIn: (authConfig.session.jwtExpiresIn as any) || "8h",
   });
 
 /* ── Rate Limiter for Login ───────────────────────────────────────── */
@@ -137,17 +155,23 @@ export const login = async (req: Request, res: Response) => {
     const recaptchaValid = await verifyRecaptcha(recaptchaToken, "login");
     if (!recaptchaValid) {
       await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
-        detail: `reCAPTCHA failed for: ${String(email).trim().toLowerCase()}`,
+        detail: "reCAPTCHA verification failed for login attempt",
         status: "fail",
       });
       return res.status(400).json({ message: "reCAPTCHA verification failed. Please try again." });
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
+    const emailHashVal = hashEmail(normalizedEmail);
 
-    // Query user from local PostgreSQL users table using Prisma
-    const user = await prisma.user.findUnique({
-      where: { email: normalizedEmail },
+    // Query user from local PostgreSQL users table using email_hash (AUTH 01, AUTH 13)
+    const user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { emailHash: emailHashVal },
+          { email: normalizedEmail },
+        ],
+      },
     });
 
     const passwordMatches = user
@@ -159,7 +183,7 @@ export const login = async (req: Request, res: Response) => {
       const { blocked, attemptsLeft } = recordFailedLogin(clientIp);
 
       await logAudit(req, "LOGIN_FAILED", "User", {
-        detail: `Failed login attempt for: ${normalizedEmail} (Attempts left: ${attemptsLeft})`,
+        detail: `Failed login attempt (Attempts left: ${attemptsLeft})`,
         status: "fail",
       });
 
@@ -209,13 +233,15 @@ export const login = async (req: Request, res: Response) => {
       detail: `${user.fullName} logged in (${user.role})`,
     });
 
-    const token = signToken(user.id);
+    const token = signToken(user.id, user.role);
     const authUser = await buildAuthUser(authContext);
 
-    // Set httpOnly cookie (AUTH 01, AUTH 04)
-    res.cookie(authConfig.cookies.name, token, authConfig.cookies);
-    if (authConfig.features.enableCsrfValidation) {
-      setCsrfCookie(res);
+    // Set httpOnly cookie if cookie auth enabled (AUTH 01, AUTH 04)
+    if (authConfig.features.enableCookieAuth) {
+      res.cookie(authConfig.cookies.name, token, authConfig.cookies);
+      if (authConfig.features.enableCsrfValidation) {
+        setCsrfCookie(res);
+      }
     }
 
     return res.status(200).json({
@@ -315,8 +341,16 @@ export const createUser = async (req: Request, res: Response) => {
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    const existingUser = await prisma.user.findUnique({
-      where: { email: normalizedEmail },
+    const emailHashVal = hashEmail(normalizedEmail);
+    const emailEncryptedVal = encryptEmail(normalizedEmail);
+
+    const existingUser = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { emailHash: emailHashVal },
+          { email: normalizedEmail },
+        ],
+      },
     });
 
     if (existingUser) {
@@ -333,6 +367,8 @@ export const createUser = async (req: Request, res: Response) => {
         id: uuidv4(),
         fullName: String(name).trim(),
         email: normalizedEmail,
+        emailHash: emailHashVal,
+        emailEncrypted: emailEncryptedVal,
         passwordHash: hashedPassword,
         role: mappedRole as Role,
         isActive: true,
@@ -391,13 +427,21 @@ export const updateUser = async (req: Request, res: Response) => {
     if (typeof email === "string" && email.trim()) {
       const normalizedEmail = email.trim().toLowerCase();
       if (normalizedEmail !== existingUser.email) {
-        const duplicate = await prisma.user.findUnique({
-          where: { email: normalizedEmail },
+        const emailHashVal = hashEmail(normalizedEmail);
+        const duplicate = await prisma.user.findFirst({
+          where: {
+            OR: [
+              { emailHash: emailHashVal },
+              { email: normalizedEmail },
+            ],
+          },
         });
-        if (duplicate) {
+        if (duplicate && duplicate.id !== id) {
           return res.status(400).json({ message: "Email already registered" });
         }
         dataToUpdate.email = normalizedEmail;
+        dataToUpdate.emailHash = emailHashVal;
+        dataToUpdate.emailEncrypted = encryptEmail(normalizedEmail);
       }
     }
 
@@ -469,7 +513,7 @@ export const deleteUser = async (req: Request, res: Response) => {
 
     await logAudit(req, "DELETE_USER", "User", {
       resourceId: id,
-      detail: `Deleted user ${existing.fullName} (${existing.email})`,
+      detail: `Deleted user ${existing.fullName} (${existing.role})`,
       before: { name: existing.fullName, email: existing.email, role: existing.role },
     });
 
@@ -574,7 +618,7 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
 
     await logAudit(req, "ADMIN_CHANGE_PASSWORD", "User", {
       resourceId: id,
-      detail: `Admin (${req.user?.name || req.user?.fullName}) changed password for user ${existingUser.fullName} (${existingUser.email})`,
+      detail: `Admin (${req.user?.name || req.user?.fullName}) changed password for user ${existingUser.fullName}`,
     });
 
     return res.json({ success: true, message: "Password updated successfully" });

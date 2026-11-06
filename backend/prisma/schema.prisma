@@ -495,10 +495,12 @@ model timesheets {
 
 
 model User {
-  id           String    @id @default(uuid()) @db.Uuid
-  fullName     String    @map("full_name")
-  email        String    @unique
-  passwordHash String    @map("password_hash")
+  id             String    @id @default(uuid()) @db.Uuid
+  fullName       String    @map("full_name")
+  email          String    @unique
+  emailHash      String?   @unique @map("email_hash")
+  emailEncrypted String?   @map("email_encrypted")
+  passwordHash   String    @map("password_hash")
   role         Role
   isActive     Boolean   @default(true) @map("is_active")
   lastLoginAt  DateTime? @map("last_login_at")

@@ -1,3 +1,4 @@
+import { decryptEmail } from "../lib/crypto.js";
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { prisma } from "../lib/prisma.js";
@@ -47,10 +48,19 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
       });
     }
 
+    let email = user.email;
+    if (user.emailEncrypted) {
+      try {
+        email = decryptEmail(user.emailEncrypted);
+      } catch {
+        email = user.email;
+      }
+    }
+
     const authUser = {
       id: user.id,
       _id: user.id,
-      email: user.email,
+      email,
       name: user.fullName,
       fullName: user.fullName,
       role: user.role,
@@ -96,7 +106,7 @@ export const optionalAuth = async (req: AuthRequest, res: Response, next: NextFu
       const authUser = {
         id: user.id,
         _id: user.id,
-        email: user.email,
+        email: user.emailEncrypted ? (() => { try { return decryptEmail(user.emailEncrypted); } catch { return user.email; } })() : user.email,
         name: user.fullName,
         fullName: user.fullName,
         role: user.role,

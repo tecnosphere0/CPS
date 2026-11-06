@@ -1,3 +1,4 @@
+import { hashEmail, encryptEmail } from "../lib/crypto.js";
 import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -44,11 +45,13 @@ export async function setupTestDb() {
   for (const u of TEST_USERS) {
     const hash = await bcrypt.hash(testPassword, 10);
     const userId = uuidv4();
+    const eHash = hashEmail(u.email);
+    const eEnc = encryptEmail(u.email);
     await client.query(`
-      INSERT INTO users (id, full_name, email, password_hash, role, is_active, created_at)
-      VALUES ($1, $2, $3, $4, $5::"Role", true, NOW())
+      INSERT INTO users (id, full_name, email, email_hash, email_encrypted, password_hash, role, is_active, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7::"Role", true, NOW())
       ON CONFLICT (email) DO NOTHING
-    `, [userId, u.role.toUpperCase(), u.email, hash, u.role]);
+    `, [userId, u.role.toUpperCase(), u.email, eHash, eEnc, hash, u.role]);
 
     if (u.role === "clinician") {
       // Create clinician record
@@ -63,11 +66,14 @@ export async function setupTestDb() {
   // Create an extra clinician user and clinician record for access scoping tests
   const otherClinicianId = uuidv4();
   const otherHash = await bcrypt.hash(testPassword, 10);
+  const otherEmail = 'other.clinician@test.local';
+  const otherEHash = hashEmail(otherEmail);
+  const otherEEnc = encryptEmail(otherEmail);
   await client.query(`
-    INSERT INTO users (id, full_name, email, password_hash, role, is_active, created_at)
-    VALUES ($1, 'Other Clinician', 'other.clinician@test.local', $2, 'clinician'::"Role", true, NOW())
+    INSERT INTO users (id, full_name, email, email_hash, email_encrypted, password_hash, role, is_active, created_at)
+    VALUES ($1, 'Other Clinician', $2, $3, $4, $5, 'clinician'::"Role", true, NOW())
     ON CONFLICT (email) DO NOTHING
-  `, [otherClinicianId, otherHash]);
+  `, [otherClinicianId, otherEmail, otherEHash, otherEEnc, otherHash]);
 
   await client.query(`
     INSERT INTO clinicians (id, user_id, full_name, email, is_active, created_at, updated_at)

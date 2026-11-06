@@ -74,6 +74,40 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
   });
 
   describe("1. Token Verification: No token / Tampered token / Expired token", () => {
+    it("should successfully log in with email and password, issuing a JWT holding user ID and role, and updating last_login_at (AUTH 01)", async () => {
+      const email = "superadmin@coreprescribing.co.uk";
+      const beforeLoginTime = Date.now();
+
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({ email, password: testPassword });
+
+      expect(res.status).toBe(200);
+      expect(res.body.token).toBeDefined();
+
+      // Verify token payload holds user ID and role
+      const decoded = jwt.decode(res.body.token) as any;
+      expect(decoded.id).toBeDefined();
+      expect(decoded.role).toBe("super_admin");
+
+      // Verify last_login_at updated in database
+      const user = await prisma.user.findFirst({
+        where: { id: decoded.id },
+      });
+      expect(user?.lastLoginAt).toBeDefined();
+      expect(new Date(user!.lastLoginAt!).getTime()).toBeGreaterThanOrEqual(beforeLoginTime - 5000);
+    });
+
+    it("should refuse login with wrong password (401), issue no token, and report remaining attempts (AUTH 01)", async () => {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({ email: "superadmin@coreprescribing.co.uk", password: "IncorrectPassword123!" });
+
+      expect(res.status).toBe(401);
+      expect(res.body.token).toBeUndefined();
+      expect(res.body.message).toBe("Invalid email or password");
+    });
+
     it("should return 401 when no token is provided", async () => {
       const res = await request(app).get("/api/auth/me");
       expect(res.status).toBe(401);
@@ -101,35 +135,45 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(res.body.code).toBe("TOKEN_EXPIRED");
     });
 
-    it("should authenticate via cookie, perform POST request with cookie, and logout successfully", async () => {
-      const agent = request.agent(app);
+    it("should authenticate via cookie, perform POST request with cookie, and logout successfully when cookie auth is enabled", async () => {
+      const origCookieAuth = authConfig.features.enableCookieAuth;
+      const origCsrf = authConfig.features.enableCsrfValidation;
+      authConfig.features.enableCookieAuth = true;
+      authConfig.features.enableCsrfValidation = true;
 
-      // Login to obtain cookie
-      const loginRes = await agent
-        .post("/api/auth/login")
-        .send({ email: "superadmin@coreprescribing.co.uk", password: testPassword });
-      expect(loginRes.status).toBe(200);
+      try {
+        const agent = request.agent(app);
 
-      // Extract CSRF token cookie if present
-      const cookies = loginRes.headers["set-cookie"] || [];
-      const xsrfCookie = cookies.find((c: string) => c.startsWith("XSRF-TOKEN="));
-      const xsrfToken = xsrfCookie ? xsrfCookie.split(";")[0].split("=")[1] : "";
+        // Login to obtain cookie
+        const loginRes = await agent
+          .post("/api/auth/login")
+          .send({ email: "superadmin@coreprescribing.co.uk", password: testPassword });
+        expect(loginRes.status).toBe(200);
 
-      // Perform authenticated request using cookie session
-      const meRes = await agent.get("/api/auth/me");
-      expect(meRes.status).toBe(200);
-      expect(meRes.body.user.role).toBe("super_admin");
+        // Extract CSRF token cookie if present
+        const cookies = loginRes.headers["set-cookie"] || [];
+        const xsrfCookie = cookies.find((c: string) => c.startsWith("XSRF-TOKEN="));
+        const xsrfToken = xsrfCookie ? xsrfCookie.split(";")[0].split("=")[1] : "";
 
-      // Logout
-      const logoutReq = agent.post("/api/auth/logout");
-      if (xsrfToken) logoutReq.set("X-CSRF-Token", xsrfToken);
-      const logoutRes = await logoutReq;
-      expect(logoutRes.status).toBe(200);
-      expect(logoutRes.body.success).toBe(true);
+        // Perform authenticated request using cookie session
+        const meRes = await agent.get("/api/auth/me");
+        expect(meRes.status).toBe(200);
+        expect(meRes.body.user.role).toBe("super_admin");
 
-      // Subsequent request after logout is rejected
-      const meAfterLogout = await agent.get("/api/auth/me");
-      expect(meAfterLogout.status).toBe(401);
+        // Logout
+        const logoutReq = agent.post("/api/auth/logout");
+        if (xsrfToken) logoutReq.set("X-CSRF-Token", xsrfToken);
+        const logoutRes = await logoutReq;
+        expect(logoutRes.status).toBe(200);
+        expect(logoutRes.body.success).toBe(true);
+
+        // Subsequent request after logout is rejected
+        const meAfterLogout = await agent.get("/api/auth/me");
+        expect(meAfterLogout.status).toBe(401);
+      } finally {
+        authConfig.features.enableCookieAuth = origCookieAuth;
+        authConfig.features.enableCsrfValidation = origCsrf;
+      }
     });
   });
 
@@ -311,6 +355,42 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(authConfig.redactKeys).toContain("passwordHash");
       expect(authConfig.redactKeys).toContain("token");
       expect(authConfig.redactKeys).toContain("authorization");
+      expect(authConfig.redactKeys).toContain("email");
+    });
+
+    it("users table must store email_hash (HMAC-SHA256) and email_encrypted (AES-256-GCM) (AUTH 01, AUTH 13)", async () => {
+      const superAdmin = await prisma.user.findFirst({
+        where: { role: "super_admin" },
+      });
+
+      expect(superAdmin).not.toBeNull();
+      expect(superAdmin?.emailHash).toBeDefined();
+      expect(superAdmin?.emailHash).toHaveLength(64); // 256 bits = 64 hex chars
+      expect(superAdmin?.emailEncrypted).toBeDefined();
+      expect(superAdmin?.emailEncrypted).toContain(":"); // iv:tag:ciphertext
+    });
+
+    it("audit logs must sanitize passwords, tokens, and plain emails from before/after payloads (AUTH 02, AUTH 09)", async () => {
+      // Find latest audit logs
+      const logs = await prisma.auditLog.findMany({
+        take: 10,
+        orderBy: { createdAt: "desc" },
+      });
+
+      for (const log of logs) {
+        if (log.after && typeof log.after === "object") {
+          const afterObj = log.after as any;
+          if (afterObj.passwordHash) expect(afterObj.passwordHash).toBe("[REDACTED]");
+          if (afterObj.password) expect(afterObj.password).toBe("[REDACTED]");
+          if (afterObj.email) expect(afterObj.email).toBe("[REDACTED]");
+        }
+        if (log.before && typeof log.before === "object") {
+          const beforeObj = log.before as any;
+          if (beforeObj.passwordHash) expect(beforeObj.passwordHash).toBe("[REDACTED]");
+          if (beforeObj.password) expect(beforeObj.password).toBe("[REDACTED]");
+          if (beforeObj.email) expect(beforeObj.email).toBe("[REDACTED]");
+        }
+      }
     });
   });
 

@@ -1,0 +1,47 @@
+# AUTH 01: Login and Stateless JWT Authentication
+
+## 1. Specification Requirement
+- **Requirement ID**: AUTH 01 Login
+- **Source**: Appendix A Module 01, Sections 03, 04, and 08; SOW 4.1 Secure Login, User Authentication
+
+### Spec Bullets
+1. Users log in with their email and password. The email is unique per user.
+2. Login email is the user's unique email in the `users` table.
+3. On success, the backend issues a JWT: a signed token holding the user ID and role, sent with every request.
+4. The approach is stateless: the backend verifies the token on every request, as in the Rota Dashboard example in Appendix A Section 03 (verify the JWT, read the role, then serve the data).
+5. `last_login_at` is updated on every successful login.
+
+---
+
+## 2. Implementation Details
+
+| Spec Bullet | Implementation | File & Line References |
+| :--- | :--- | :--- |
+| **Email/Password Login** | `POST /api/auth/login` endpoint validates payload, verifies bcrypt hash. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L130-L245) |
+| **Unique Email & Blind Index** | User email lookup uses deterministic HMAC-SHA256 blind index (`email_hash`) with AES-256-GCM encryption (`email_encrypted`). | [`backend/lib/crypto.ts`](file:///d:/CPS/cps-intranet/backend/lib/crypto.ts#L1-L60)<br>[`backend/models/User.ts`](file:///d:/CPS/cps-intranet/backend/models/User.ts#L52-L65)<br>[`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L165-L176) |
+| **JWT with ID and Role** | `signToken(user.id, user.role)` creates signed JWT containing `{ id, role }` using `JWT_SECRET`. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L127-L131) |
+| **Stateless Token Verification** | `verifyToken` middleware validates JWT signature, decodes `{ id, role }`, and attaches authenticated user context on every request. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L15-L95) |
+| **`last_login_at` Update** | Successful login executes `prisma.user.update` setting `lastLoginAt: new Date()`. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L225-L229) |
+
+---
+
+## 3. Automated Tests
+
+All tests run via Jest + Supertest in `backend/tests/`:
+- `should successfully log in with email and password, issuing a JWT holding user ID and role, and updating last_login_at (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L77-L99))
+- `should refuse login with wrong password (401), issue no token, and report remaining attempts (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L101-L109))
+- `should return 401 when no token is provided` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L111-L115))
+- `should return 401 when token is tampered/invalid` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L117-L121))
+- `users table must store email_hash (HMAC-SHA256) and email_encrypted (AES-256-GCM) (AUTH 01, AUTH 13)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L360-L372))
+- `Crypto utilities: HMAC-SHA256 email hashing & AES-256-GCM encryption/decryption` ([`backend/tests/crypto.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/crypto.test.ts#L1-L75))
+
+---
+
+## 4. Status
+**DONE** (Core login, stateless JWT with `{ id, role }`, `last_login_at` update, HMAC-SHA256 blind indexing, and AES-256-GCM encryption implemented).
+
+---
+
+## 5. Open Points for CPS
+1. **Drop Plain Email Column**: Email blind indexing (`email_hash`) and encryption (`email_encrypted`) are active. Plain text `email` column is retained during verification phase. CPS confirmation required before executing final drop.
+2. **Section 10, Point 10 (Token Storage)**: The current frontend uses the stateless Bearer token stored in browser `localStorage`. Section 5.6 recommends httpOnly, Secure SameSite cookies with CSRF double-submit protection. Awaiting CPS direction on whether to transition frontend to cookie-based session storage.

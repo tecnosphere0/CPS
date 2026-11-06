@@ -1,3 +1,4 @@
+import { hashEmail, encryptEmail } from "./lib/crypto.js";
 // @ts-nocheck
 /**
  * @file seed.js
@@ -328,7 +329,7 @@ export async function runSeed() {
       if (existing) { log.info(`${email} [${userDef.role}] already exists - skipped`); seededUsers.push(existing); continue; }
       const hashed = await bcrypt.hash(seedPassword, 12);
       const user = await insertRecord("user", {
-        name: userDef.name, email, password: hashed, role: userDef.role,
+        name: userDef.name, email, email_hash: hashEmail(email), email_encrypted: encryptEmail(email), password: hashed, role: userDef.role,
         isActive: true, mustChangePassword: false, isAnonymised: false, lastLogin: null, phone: "",
         department: userDef.role === "clinician" ? "Clinical" : userDef.role === "finance" ? "Finance" : userDef.role === "training" ? "Training" : "Operations",
         jobTitle: userDef.role === "clinician" ? "Clinical Pharmacist" : userDef.role === "finance" ? "Finance Manager" : "",
