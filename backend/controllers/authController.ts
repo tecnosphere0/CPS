@@ -17,13 +17,14 @@ import { Role } from "@prisma/client";
 import { getRequestIp, logAudit } from "../middleware/auditLogger.js";
 import authConfig from "../config/authConfig.js";
 import { setCsrfCookie, clearCsrfCookie } from "../middleware/csrf.js";
-import { recordFailedLogin, clearFailedLogin, getClientIp } from "../middleware/authRateLimiter.js";
+import { recordFailedLogin, clearFailedLogin, getClientIp, getLockStatus } from "../middleware/authRateLimiter.js";
 import { sendWelcomeEmail } from "../utils/sendEmail.js";
 import {
   resolveClinicianIdForUser,
   linkUserToClinician,
   unlinkUserFromClinician,
 } from "../lib/clinicianLink.js";
+import { verifyCaptcha } from "../lib/captcha/index.js";
 
 const PASSWORD_ROUNDS = 12;
 // Constant-work dummy bcrypt hash for unknown email timing attack mitigation (AUTH 01)
@@ -40,43 +41,7 @@ const ROLE_REDIRECTS: Record<string, string> = {
   clinician: "/portal/clinician",
 };
 
-/* ── reCAPTCHA v3 verification ─────────────────────────────────────── */
-const RECAPTCHA_VERIFY_URL = "https://www.google.com/recaptcha/api/siteverify";
-const RECAPTCHA_SCORE_THRESHOLD = parseFloat(process.env.RECAPTCHA_SCORE_THRESHOLD || "0.5");
-
-async function verifyRecaptcha(token?: string, expectedAction = "login"): Promise<boolean> {
-  if (process.env.RECAPTCHA_ENABLED === "false" || process.env.DISABLE_INTEGRATIONS === "true") {
-    return true;
-  }
-  if (!token) return false;
-
-  try {
-    const params = new URLSearchParams({
-      secret: process.env.RECAPTCHA_SECRET_KEY || "",
-      response: token,
-    });
-
-    const res = await fetch(`${RECAPTCHA_VERIFY_URL}?${params}`, { method: "POST" });
-    const data = await res.json();
-
-    if (!data.success) {
-      logger.warn({ errorCodes: data["error-codes"] }, "[reCAPTCHA] Verification failed");
-      return false;
-    }
-    if (expectedAction && data.action && data.action !== expectedAction) {
-      logger.warn({ expectedAction, action: data.action }, "[reCAPTCHA] Action mismatch");
-      return false;
-    }
-    if (typeof data.score === "number" && data.score < RECAPTCHA_SCORE_THRESHOLD) {
-      logger.warn({ score: data.score, threshold: RECAPTCHA_SCORE_THRESHOLD }, "[reCAPTCHA] Score too low");
-      return false;
-    }
-    return true;
-  } catch (err: any) {
-    logger.error({ err }, "[reCAPTCHA] Network error during verification");
-    return false;
-  }
-}
+/* ── CAPTCHA Verification is delegated to lib/captcha (AUTH 05) ────── */
 
 /* ── User formatting & sanitization helpers ────────────────────────── */
 function sanitizeUser(user: any) {
@@ -154,14 +119,16 @@ export const login = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Email and password are required" });
     }
 
-    // reCAPTCHA verification
-    const recaptchaValid = await verifyRecaptcha(recaptchaToken, "login");
-    if (!recaptchaValid) {
+    const clientIp = getClientIp(req);
+
+    // Provider-agnostic CAPTCHA verification (AUTH 05)
+    const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
+    if (!captchaValid) {
       await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
-        detail: "reCAPTCHA verification failed for login attempt",
+        detail: "CAPTCHA verification failed for login attempt",
         status: "fail",
       });
-      return res.status(400).json({ message: "reCAPTCHA verification failed. Please try again." });
+      return res.status(400).json({ message: "CAPTCHA verification failed. Please try again." });
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
@@ -182,23 +149,23 @@ export const login = async (req: Request, res: Response) => {
     const passwordMatches = await bcrypt.compare(String(password), hashToCompare);
 
     if (!user || !passwordMatches) {
-      const clientIp = getClientIp(req);
-      const { blocked, attemptsLeft } = recordFailedLogin(clientIp);
+      const { blocked, attemptsLeft, blockedUntil, retryAfterSeconds } = recordFailedLogin(clientIp);
 
       await logAudit(req, "LOGIN_FAILED", "User", {
         detail: `Failed login attempt (Attempts left: ${attemptsLeft})`,
         status: "fail",
       });
 
-      if (blocked) {
-        return res.status(429).json({
-          status: "error",
-          code: "ACCOUNT_TEMPORARILY_BLOCKED",
-          message: "Too many failed login attempts. Your IP has been temporarily blocked for 15 minutes.",
-          requiresCaptcha: true,
-        });
-      }
-      return res.status(401).json({ message: "Invalid email or password", attemptsLeft });
+      // Attempts 1 to 5 return 401 with remaining attempts.
+      // On the 5th attempt, blocked is set to true for future requests; 6th attempt returns 429.
+      return res.status(401).json({
+        message: "Invalid email or password",
+        attemptsLeft,
+        blocked: Boolean(blocked),
+        blockedUntil: blockedUntil || null,
+        retryAfterSeconds: retryAfterSeconds || 0,
+        captchaRequired: attemptsLeft <= 1 || Boolean(blocked),
+      });
     }
 
     if (user.isActive === false) {
@@ -214,7 +181,6 @@ export const login = async (req: Request, res: Response) => {
     }
 
     // Clear failed login tracking for this IP
-    const clientIp = getClientIp(req);
     clearFailedLogin(clientIp);
 
     // Update lastLoginAt
@@ -256,6 +222,13 @@ export const login = async (req: Request, res: Response) => {
     logger.error({ err: error }, "[login ERROR]");
     return res.status(500).json({ message: error.message });
   }
+};
+
+/* ── GET /api/auth/lock-status ────────────────────────────────────── */
+export const getLockStatusHandler = (req: Request, res: Response) => {
+  const clientIp = getClientIp(req);
+  const status = getLockStatus(clientIp);
+  return res.json(status);
 };
 
 /* ── GET /api/auth/me ─────────────────────────────────────────────── */

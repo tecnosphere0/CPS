@@ -656,45 +656,113 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
   });
 
   describe("9. Rate Limiting: 5 Failed Logins per 15 Min Lockout & Clean Up", () => {
-    it("should block IP with 429 after 5 failed login attempts and clean up cleanly", async () => {
+    it("should return 401 for attempts 1-5, trigger block on 5th, and return 429 on 6th without extending block (AUTH 05)", async () => {
       const testIp = testIps[0];
       const email = "superadmin@coreprescribing.co.uk";
+      clearFailedLogin(testIp);
 
-      // 4 failed attempts -> 401
+      // Attempts 1 to 4 return 401 with decrementing attemptsLeft
       for (let i = 1; i <= 4; i++) {
         const res = await request(app)
           .post("/api/auth/login")
           .set("X-Forwarded-For", testIp)
           .send({ email, password: `WrongPass_${i}` });
         expect(res.status).toBe(401);
+        expect(res.body.attemptsLeft).toBe(5 - i);
+        expect(res.body.blocked).toBe(false);
       }
 
-      // 5th failed attempt triggers block
+      // 5th failed attempt: still returns 401, but reports attemptsLeft: 0 and blocked: true
       const fifthRes = await request(app)
         .post("/api/auth/login")
         .set("X-Forwarded-For", testIp)
         .send({ email, password: "WrongPass_5" });
-      expect([401, 429]).toContain(fifthRes.status);
 
-      // 6th attempt is blocked
-      const blockedRes = await request(app)
+      expect(fifthRes.status).toBe(401);
+      expect(fifthRes.body.attemptsLeft).toBe(0);
+      expect(fifthRes.body.blocked).toBe(true);
+      expect(fifthRes.body.blockedUntil).toBeDefined();
+      expect(fifthRes.body.retryAfterSeconds).toBeGreaterThan(0);
+      const initialBlockedUntil = fifthRes.body.blockedUntil;
+
+      // Check GET /api/auth/lock-status returns locked status without modifying it
+      const lockStatusRes1 = await request(app)
+        .get("/api/auth/lock-status")
+        .set("X-Forwarded-For", testIp);
+      expect(lockStatusRes1.status).toBe(200);
+      expect(lockStatusRes1.body.locked).toBe(true);
+      expect(lockStatusRes1.body.blockedUntil).toBe(initialBlockedUntil);
+      expect(lockStatusRes1.body.retryAfterSeconds).toBeGreaterThan(0);
+
+      // 6th attempt is blocked with 429
+      const sixthRes = await request(app)
         .post("/api/auth/login")
         .set("X-Forwarded-For", testIp)
         .send({ email, password: "WrongPass_6" });
 
-      expect(blockedRes.status).toBe(429);
-      expect(blockedRes.body.code).toBe("ACCOUNT_TEMPORARILY_BLOCKED");
-      expect(blockedRes.body.requiresCaptcha).toBe(true);
+      expect(sixthRes.status).toBe(429);
+      expect(sixthRes.headers["retry-after"]).toBeDefined();
+      expect(sixthRes.body.code).toBe("ACCOUNT_TEMPORARILY_BLOCKED");
+      expect(sixthRes.body.blockedUntil).toBe(initialBlockedUntil);
+      expect(sixthRes.body.requiresCaptcha).toBe(true);
+
+      // 7th attempt during block MUST NOT extend or restart the block window
+      const seventhRes = await request(app)
+        .post("/api/auth/login")
+        .set("X-Forwarded-For", testIp)
+        .send({ email, password: testPassword }); // Even correct password receives 429 while blocked
+
+      expect(seventhRes.status).toBe(429);
+      expect(seventhRes.body.blockedUntil).toBe(initialBlockedUntil); // Same blockedUntil!
+
+      // Lock status check for a different unblocked IP returns locked: false
+      const unblockedIpRes = await request(app)
+        .get("/api/auth/lock-status")
+        .set("X-Forwarded-For", "192.168.100.99");
+      expect(unblockedIpRes.status).toBe(200);
+      expect(unblockedIpRes.body.locked).toBe(false);
+      expect(unblockedIpRes.body.blockedUntil).toBeNull();
+      expect(unblockedIpRes.body.retryAfterSeconds).toBe(0);
 
       // Clean up IP lockout
       clearFailedLogin(testIp);
 
       // Verify unblocked after cleanup
+      const lockStatusClean = await request(app)
+        .get("/api/auth/lock-status")
+        .set("X-Forwarded-For", testIp);
+      expect(lockStatusClean.body.locked).toBe(false);
+
       const cleanRes = await request(app)
         .post("/api/auth/login")
         .set("X-Forwarded-For", testIp)
         .send({ email, password: testPassword });
       expect(cleanRes.status).toBe(200);
+      expect(cleanRes.body.token).toBeDefined();
+    });
+
+    it("MockCaptchaProvider succeeds in dev/test but refuses to run in production (AUTH 05)", async () => {
+      const { MockCaptchaProvider } = await import("../lib/captcha/mockProvider.js");
+      const provider = new MockCaptchaProvider();
+
+      const devRes = await provider.verify("dummy-token");
+      expect(devRes.success).toBe(true);
+
+      const origEnv = process.env.NODE_ENV;
+      process.env.NODE_ENV = "production";
+      try {
+        await expect(provider.verify("dummy-token")).rejects.toThrow(
+          "MockCaptchaProvider cannot run in NODE_ENV=production"
+        );
+      } finally {
+        process.env.NODE_ENV = origEnv;
+      }
+    });
+
+    it("getCaptchaProvider returns appropriate provider based on config (AUTH 05)", async () => {
+      const { getCaptchaProvider, MockCaptchaProvider } = await import("../lib/captcha/index.js");
+      const provider = getCaptchaProvider();
+      expect(provider).toBeInstanceOf(MockCaptchaProvider);
     });
   });
 

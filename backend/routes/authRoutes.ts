@@ -30,6 +30,7 @@ import {
 import {
   login, loginLimiter,
   getMe, logout,
+  getLockStatusHandler,
   getAllUsers,
   getUserById,
   createUser, updateUser, deleteUser,
@@ -71,6 +72,7 @@ const router = Router();
  *       401:
  *         description: Unauthorized
  */
+router.get("/lock-status", getLockStatusHandler);
 router.get("/me", verifyToken, getMe);
 
 /**

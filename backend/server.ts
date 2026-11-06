@@ -34,6 +34,8 @@ import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
 import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 
+import authConfig from "./config/authConfig.js";
+
 dotenv.config();
 
 const app = express();
@@ -61,7 +63,7 @@ class AppError extends Error {
 }
 
 /*   CONFIG   */
-app.set("trust proxy", 1);
+app.set("trust proxy", authConfig.trustProxy);
 log.info("NODE_ENV:", process.env.NODE_ENV);
 
 /*   SECURITY HEADERS (HELMET)   */

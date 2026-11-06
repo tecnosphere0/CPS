@@ -5,53 +5,109 @@
  * "After 5 failed login attempts in 15 minutes from one IP address,
  * the user must complete a CAPTCHA and the IP is temporarily blocked."
  *
- * Tracks failed attempts and temporary lockouts per IP according to authConfig.
+ * Server-side source of truth for lockout window and rate limiting.
  */
 
 import { Request, Response, NextFunction } from "express";
 import authConfig from "../config/authConfig.js";
 
-interface AttemptRecord {
+export interface AttemptRecord {
   count: number;
   firstAttemptAt: number;
   blockedUntil: number | null;
 }
 
+export interface LockStatus {
+  locked: boolean;
+  blockedUntil: string | null;
+  retryAfterSeconds: number;
+}
+
 const failedAttempts = new Map<string, AttemptRecord>();
 
-// Periodic cleanup every 15 minutes
+// Periodic cleanup of expired entries
 const cleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [ip, record] of failedAttempts.entries()) {
-    if (
-      record.blockedUntil && record.blockedUntil < now &&
-      now - record.firstAttemptAt > authConfig.rateLimiting.windowMs
-    ) {
+    if (record.blockedUntil && record.blockedUntil <= now) {
       failedAttempts.delete(ip);
     } else if (!record.blockedUntil && now - record.firstAttemptAt > authConfig.rateLimiting.windowMs) {
       failedAttempts.delete(ip);
     }
   }
-}, 15 * 60 * 1000);
+}, 5 * 60 * 1000);
 
 if (cleanupTimer.unref) {
   cleanupTimer.unref();
 }
 
+/**
+ * Extracts real client IP safely using Express's trust proxy configuration.
+ */
 export function getClientIp(req: Request): string {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim()) {
-    return forwarded.split(",")[0].trim();
-  }
   return req.ip || req.socket.remoteAddress || "127.0.0.1";
 }
 
-export function recordFailedLogin(ip: string): { blocked: boolean; attemptsLeft: number } {
+/**
+ * Returns the caller's lockout status. Calling this NEVER modifies or extends the block.
+ */
+export function getLockStatus(ip: string): LockStatus {
+  const record = failedAttempts.get(ip);
+  if (!record || !record.blockedUntil) {
+    return { locked: false, blockedUntil: null, retryAfterSeconds: 0 };
+  }
+
+  const now = Date.now();
+  if (now >= record.blockedUntil) {
+    // Lock window has expired; reset record
+    record.blockedUntil = null;
+    record.count = 0;
+    return { locked: false, blockedUntil: null, retryAfterSeconds: 0 };
+  }
+
+  const retryAfterSeconds = Math.max(1, Math.ceil((record.blockedUntil - now) / 1000));
+  return {
+    locked: true,
+    blockedUntil: new Date(record.blockedUntil).toISOString(),
+    retryAfterSeconds,
+  };
+}
+
+export function isIpBlocked(ip: string): boolean {
+  return getLockStatus(ip).locked;
+}
+
+/**
+ * Records a failed login attempt.
+ * When the 5th attempt arrives, sets blockedUntil = now + blockDurationMs ONCE.
+ * Subsequent attempts during the block DO NOT extend or restart the block.
+ */
+export function recordFailedLogin(ip: string): {
+  blocked: boolean;
+  attemptsLeft: number;
+  blockedUntil: string | null;
+  retryAfterSeconds: number;
+} {
   const now = Date.now();
   const record = failedAttempts.get(ip) || { count: 0, firstAttemptAt: now, blockedUntil: null };
 
-  // Reset if window has elapsed and not currently blocked
-  if (!record.blockedUntil && now - record.firstAttemptAt > authConfig.rateLimiting.windowMs) {
+  // If already locked and not expired, DO NOT extend or restart the block
+  if (record.blockedUntil && now < record.blockedUntil) {
+    const remainingSecs = Math.max(1, Math.ceil((record.blockedUntil - now) / 1000));
+    return {
+      blocked: true,
+      attemptsLeft: 0,
+      blockedUntil: new Date(record.blockedUntil).toISOString(),
+      retryAfterSeconds: remainingSecs,
+    };
+  }
+
+  // If previous block expired, or 15m window passed, reset counter
+  if (record.blockedUntil && now >= record.blockedUntil) {
+    record.count = 0;
+    record.firstAttemptAt = now;
+    record.blockedUntil = null;
+  } else if (!record.blockedUntil && now - record.firstAttemptAt > authConfig.rateLimiting.windowMs) {
     record.count = 0;
     record.firstAttemptAt = now;
   }
@@ -59,15 +115,24 @@ export function recordFailedLogin(ip: string): { blocked: boolean; attemptsLeft:
   record.count += 1;
 
   if (record.count >= authConfig.rateLimiting.maxFailedAttempts) {
+    // 5th failed attempt: set blockedUntil ONCE
     record.blockedUntil = now + authConfig.rateLimiting.blockDurationMs;
     failedAttempts.set(ip, record);
-    return { blocked: true, attemptsLeft: 0 };
+    const retryAfterSeconds = Math.ceil(authConfig.rateLimiting.blockDurationMs / 1000);
+    return {
+      blocked: true,
+      attemptsLeft: 0,
+      blockedUntil: new Date(record.blockedUntil).toISOString(),
+      retryAfterSeconds,
+    };
   }
 
   failedAttempts.set(ip, record);
   return {
     blocked: false,
     attemptsLeft: Math.max(0, authConfig.rateLimiting.maxFailedAttempts - record.count),
+    blockedUntil: null,
+    retryAfterSeconds: 0,
   };
 }
 
@@ -75,34 +140,23 @@ export function clearFailedLogin(ip: string): void {
   failedAttempts.delete(ip);
 }
 
-export function isIpBlocked(ip: string): boolean {
-  const record = failedAttempts.get(ip);
-  if (!record || !record.blockedUntil) return false;
-  if (Date.now() > record.blockedUntil) {
-    record.blockedUntil = null;
-    record.count = 0;
-    return false;
-  }
-  return true;
-}
-
 /**
- * Express middleware to enforce IP block on sensitive auth routes
+ * Express middleware to enforce IP block on sensitive auth routes.
+ * Returns 429 with standard Retry-After header and detailed lockout response.
  */
 export const authRateLimiter = (req: Request, res: Response, next: NextFunction) => {
   const ip = getClientIp(req);
-  if (isIpBlocked(ip)) {
-    const record = failedAttempts.get(ip);
-    const retrySecs = record?.blockedUntil
-      ? Math.ceil((record.blockedUntil - Date.now()) / 1000)
-      : 900;
+  const status = getLockStatus(ip);
 
-    res.set("Retry-After", String(retrySecs));
+  if (status.locked) {
+    res.set("Retry-After", String(status.retryAfterSeconds));
     return res.status(429).json({
+      success: false,
       status: "error",
       code: "ACCOUNT_TEMPORARILY_BLOCKED",
       message: "Too many failed login attempts. Your IP has been temporarily blocked for 15 minutes.",
-      retryAfterSeconds: retrySecs,
+      blockedUntil: status.blockedUntil,
+      retryAfterSeconds: status.retryAfterSeconds,
       requiresCaptcha: true,
     });
   }

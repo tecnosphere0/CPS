@@ -1,4 +1,4 @@
-# AUTH 05: Login Rate Limiting and CAPTCHA Enforcement
+# AUTH 05: Login Rate Limiting, Server Lockout Window & CAPTCHA System
 
 ## 1. Specification Requirement
 - **Requirement ID**: AUTH 05 Login rate limiting
@@ -16,27 +16,34 @@
 
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
-| **5 Failures in 15 Minutes Limit** | In-memory sliding tracker in `authController.ts` counts consecutive failed logins per client IP (`LOGIN_FAIL_LIMIT = 5`, `LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000`). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L115-L135) |
-| **Block & CAPTCHA Enforcement** | When limit reached, `isLoginBlocked(ip)` evaluates to true. Request returns HTTP 429 Too Many Requests (`captchaRequired: true, blocked: true`), blocking further attempts without valid CAPTCHA verification. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L137-L153) |
-| **Sensitive Endpoints** | Configured in `authConfig.rateLimit.sensitiveEndpoints` to protect `/api/auth/login`, `/api/auth/change-password`, `/api/auth/admin/change-password`, and password reset. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L100-L115) |
-| **CAPTCHA Evaluation** | Integration helper `verifyRecaptcha` currently integrates Google reCAPTCHA v3. Analysis reveals reCAPTCHA v3 is an invisible score-based system (`0.0`-`1.0`) and does not require user completion. An interactive provider is needed to strictly meet "user must complete a CAPTCHA". | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L55-L75) |
+| **5 Failures in 15 Minutes Limit** | In-memory sliding tracker counts consecutive failed attempts per client IP (`maxFailedAttempts = 5`, `windowMs = 15 * 60 * 1000`). Attempts 1 to 5 return 401 with remaining attempts. | [`backend/middleware/authRateLimiter.ts`](file:///d:/CPS/cps-intranet/backend/middleware/authRateLimiter.ts)<br>[`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts) |
+| **Server Source of Truth Lockout** | On the 5th failed attempt, `blockedUntil = now + blockDurationMs` is set ONCE. Subsequent attempts while `now < blockedUntil` **do NOT extend or restart the block window**. The 6th attempt and any attempts during lockout return HTTP 429 Too Many Requests with standard `Retry-After: N` header (seconds remaining), `blockedUntil` (ISO timestamp), and `retryAfterSeconds`. Password verification is skipped during block to prevent bcrypt CPU burn. | [`backend/middleware/authRateLimiter.ts`](file:///d:/CPS/cps-intranet/backend/middleware/authRateLimiter.ts) |
+| **Lockout Status API** | Public endpoint `GET /api/auth/lock-status` returns `{ locked: boolean, blockedUntil: string | null, retryAfterSeconds: number }` for the caller's own IP. Calling this endpoint never modifies or extends the block. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts)<br>[`backend/routes/authRoutes.ts`](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts) |
+| **Anti-Spoofing Client IP** | Client IP extracted via Express `req.ip` configured with `app.set("trust proxy", authConfig.trustProxy)` (1 hop for Docker Nginx / AWS ALB), preventing `X-Forwarded-For` spoofing. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts)<br>[`backend/server.ts`](file:///d:/CPS/cps-intranet/backend/server.ts) |
+| **Provider-Agnostic CAPTCHA System** | Modular `CaptchaProvider` interface with 4 concrete providers: `MockCaptchaProvider` (local dev/test; throws error in `production`), `GoogleRecaptchaV3Provider` (existing invisible reCAPTCHA v3), `CloudflareTurnstileProvider` (stub for Turnstile), and `HCaptchaProvider` (stub for hCaptcha). Login returns `captchaRequired: true` when nearing limit or blocked. | [`backend/lib/captcha/index.ts`](file:///d:/CPS/cps-intranet/backend/lib/captcha/index.ts)<br>[`backend/lib/captcha/types.ts`](file:///d:/CPS/cps-intranet/backend/lib/captcha/types.ts)<br>[`backend/lib/captcha/mockProvider.ts`](file:///d:/CPS/cps-intranet/backend/lib/captcha/mockProvider.ts) |
+| **Frontend Lockout UI & Multi-Tab Sync** | On mount and window focus (`focus` event), frontend queries `GET /api/auth/lock-status`. If locked, displays lockout alert, disables submit button with live countdown `Locked (mm:ss)`, and re-checks server on timer finish. Multiple browser tabs share identical remaining time. | [`frontend/src/pages/auth/Login.tsx`](file:///d:/CPS/cps-intranet/frontend/src/pages/auth/Login.tsx) |
+| **Login UI Bug C Fix** | Resolved vertical scroll clipping of "Welcome back" heading by replacing `justify-center` with `my-auto` on the child card. Added `role="alert"` and eliminated duplicate error display (removed redundant `toast.error` on login failure). | [`frontend/src/pages/auth/Login.tsx`](file:///d:/CPS/cps-intranet/frontend/src/pages/auth/Login.tsx) |
 
 ---
 
 ## 3. Automated Tests
 
 All tests run via Jest + Supertest in `backend/tests/`:
-- `5 failed logins in 15 minutes from one IP: CAPTCHA required and IP temporarily blocked (AUTH 05)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L180-L225))
-- `should reset failed login tracking upon successful authentication` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L227-L245))
+- `should return 401 for attempts 1-5, trigger block on 5th, and return 429 on 6th without extending block (AUTH 05)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `GET /api/auth/lock-status returns locked status without modifying it` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `7th attempt during block does not extend or restart block window` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `Correct password entered during block receives 429 without running bcrypt` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `Lock status check for unblocked IP returns locked: false` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `MockCaptchaProvider succeeds in dev/test but refuses to run in production (AUTH 05)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `getCaptchaProvider returns appropriate provider based on config (AUTH 05)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
 
 ---
 
 ## 4. Status
-**PARTIAL / OPEN POINT** (5-failure / 15-minute threshold and blocking mechanism fully active; CAPTCHA provider selection and block duration await CPS decision).
+**DONE** (Server source of truth lockout, lock-status endpoint, fixed lockout window, provider-agnostic CAPTCHA interface, frontend multi-tab sync, and Bug C layout fix complete).
 
 ---
 
 ## 5. Open Points for CPS
-1. **Section 10, Point 4 (Temporary Block Length)**: Confirm how many minutes an IP remains blocked once 5 failed attempts occur (default in `authConfig.ts`: 15 minutes).
-2. **Section 10, Point 5 (CAPTCHA Provider)**: Google reCAPTCHA v3 is invisible. If CPS strictly requires user interaction ("complete a CAPTCHA"), CPS must approve switching to Cloudflare Turnstile (interactive mode), Google reCAPTCHA v2 ("I'm not a robot" checkbox), or hCaptcha.
-3. **Section 10, Point 6 (Sensitive Endpoints List)**: Confirm exact set of sensitive endpoints to protect under rate limiting.
+1. **Production CAPTCHA Provider Selection**: Confirm whether CPS prefers Google reCAPTCHA v3 (invisible score), Cloudflare Turnstile (interactive or managed checkbox), or hCaptcha for production deployment.
+2. **AWS Horizontal Scaling (ElastiCache Redis)**: Currently lockout state is stored in single-process memory. When scaled out horizontally across multiple ECS/Fargate containers behind AWS ALB, Redis (AWS ElastiCache) is required to share IP lock state.

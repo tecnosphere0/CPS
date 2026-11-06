@@ -16,6 +16,18 @@ export const FINANCE_DASHBOARD_ROLES: string[] = [
 ];
 
 export const authConfig = {
+  // ─── 0. TRUST PROXY CONFIGURATION (AUTH 01, AUTH 05) ─────────────────────
+  // TODO: [CPS to confirm] Reverse proxy trust setting.
+  // In development and Docker, Nginx acts as 1 hop (trust proxy = 1).
+  // In production behind AWS ALB (Application Load Balancer), trust proxy should be set to 1
+  // (or specific VPC subnet CIDR) so Express safely extracts the real client IP into req.ip
+  // from the rightmost untrusted hop in X-Forwarded-For, preventing client IP header spoofing.
+  trustProxy: process.env.TRUST_PROXY
+    ? isNaN(Number(process.env.TRUST_PROXY))
+      ? process.env.TRUST_PROXY
+      : Number(process.env.TRUST_PROXY)
+    : 1,
+
   // ─── 1. SESSION MANAGEMENT & EXTENSIONS (AUTH 04) ──────────────────────────
   // TODO: [CPS to confirm] Confirm final session length, idle timeout, and session extension features.
   // Appendix A Section 04 specifies stateless JWT; SOW 4.1 specifies session management.
