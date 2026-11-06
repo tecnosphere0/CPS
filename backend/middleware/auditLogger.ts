@@ -4,13 +4,19 @@
  * Logs user actions and audit trails to PostgreSQL:
  *  - Module 01 native table: `audit_logs` via Prisma
  *  - Legacy table: `app_records` (model = 'audit_log') for backward compatibility
+ *
+ * Integrated with AsyncLocalStorage (auditContext.ts) for transparent context propagation
+ * across asynchronous service boundaries without parameter threading (AUTH 09).
  */
 
-import { Request } from "express";
+import { Request, Response, NextFunction } from "express";
 import { query } from "../config/db.js";
 import { prisma, sanitizeAuditPayload } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { v4 as uuidv4 } from "uuid";
+import { getAuditContext, markAuditActionLogged } from "./auditContext.js";
+import { hashEmail } from "../lib/crypto.js";
+import authConfig from "../config/authConfig.js";
 
 const AUDIT_MODEL = "audit_log";
 
@@ -25,13 +31,18 @@ export interface CustomRequest extends Request {
   };
 }
 
-export const getRequestIp = (req: CustomRequest): string => {
-  const forwarded = req.headers["x-forwarded-for"];
+export const getRequestIp = (req?: CustomRequest | null): string => {
+  if (!req) {
+    const ctx = getAuditContext();
+    return ctx?.ip || "127.0.0.1";
+  }
+  const forwarded = req.headers?.["x-forwarded-for"];
   if (typeof forwarded === "string" && forwarded.trim())
     return forwarded.split(",")[0].trim();
   if (Array.isArray(forwarded) && forwarded.length > 0)
     return String(forwarded[0]).trim();
   if (req.ip && req.ip !== "::1") return req.ip;
+  if (req.socket?.remoteAddress) return req.socket.remoteAddress;
   return "unknown";
 };
 
@@ -42,27 +53,41 @@ export interface AuditLogOptions {
   before?: any;
   after?: any;
   ip?: string;
+  correlationId?: string;
 }
 
 /**
- * logAudit — call anywhere in a controller to record an action.
- *
- * @param {CustomRequest} req
- * @param {string} action    — e.g. "LOGIN", "CREATE_CLIENT", "DELETE_USER"
- * @param {string} resource  — e.g. "User", "PCN", "Practice"
- * @param {AuditLogOptions} opts — { resourceId, detail, before, after, status }
+ * logAudit — call anywhere to record a state-changing or security audit action.
+ * Accepts either an Express Request as first parameter or can pull context from AsyncLocalStorage.
  */
 export const logAudit = async (
-  req: CustomRequest,
+  req: CustomRequest | null | undefined,
   action: string,
   resource: string,
   opts: AuditLogOptions = {}
 ): Promise<void> => {
   try {
-    const userIdVal = req.user?._id || req.user?.id || null;
+    markAuditActionLogged();
+    const ctx = getAuditContext();
+
+    const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
     const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
-    const ip = opts.ip ?? getRequestIp(req);
-    const userAgent = (req.headers?.["user-agent"] as string) || "";
+    const ip = opts.ip ?? (req ? getRequestIp(req) : ctx?.ip ?? "127.0.0.1");
+    const correlationId = opts.correlationId || ctx?.correlationId || (req?.headers?.["x-correlation-id"] as string) || uuidv4();
+    const userAgent = (req?.headers?.["user-agent"] as string) || ctx?.userAgent || "";
+    const userName = req?.user?.name || req?.user?.fullName || ctx?.userName || "System";
+    const userRole = req?.user?.role || ctx?.userRole || "system";
+
+    const sanitizedDetail = opts.detail
+      ? String(opts.detail).replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+      : "";
+
+    const enrichedAfter = {
+      ...(opts.after ? sanitizeAuditPayload(opts.after) : {}),
+      correlationId,
+      status: opts.status ?? "success",
+      detail: sanitizedDetail || undefined,
+    };
 
     // 1. Write to Module 01 Prisma audit_logs table (sanitized)
     try {
@@ -75,7 +100,7 @@ export const logAudit = async (
           entityId: opts.resourceId != null ? String(opts.resourceId) : null,
           ipAddress: ip,
           before: opts.before ? sanitizeAuditPayload(opts.before) : undefined,
-          after: opts.after ? sanitizeAuditPayload(opts.after) : undefined,
+          after: enrichedAfter,
           createdAt: new Date(),
         },
       });
@@ -84,10 +109,6 @@ export const logAudit = async (
     }
 
     // 2. Write to app_records for backward compatibility (sanitized)
-    const sanitizedDetail = opts.detail
-      ? String(opts.detail).replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
-      : "";
-
     const legacyData = {
       action,
       resource,
@@ -98,15 +119,16 @@ export const logAudit = async (
       // Who
       userId: userIdVal,
       user: userIdVal,
-      userName: req.user?.name || req.user?.fullName || "System",
-      userRole: req.user?.role || "system",
+      userName,
+      userRole,
 
       // Diff
       before: opts.before ? sanitizeAuditPayload(opts.before) : null,
-      after: opts.after ? sanitizeAuditPayload(opts.after) : null,
+      after: enrichedAfter,
 
       // Context
       ip,
+      correlationId,
       userAgent,
       createdAt: new Date().toISOString(),
     };
@@ -121,3 +143,141 @@ export const logAudit = async (
     logger.error({ err }, "[logAudit ERROR]");
   }
 };
+
+/**
+ * Communications Audit Logger (AUTH 09):
+ * Records recipient email hash/masked, template name, and subject.
+ * STRICT SECURITY INVARIANT: NEVER stores email or message body.
+ */
+export async function logCommunicationAudit({
+  recipientEmail,
+  subject,
+  templateName,
+  channel = "EMAIL",
+  status = "SENT",
+  req,
+}: {
+  recipientEmail: string;
+  subject: string;
+  templateName: string;
+  channel?: "EMAIL" | "SMS" | "NOTIFICATION";
+  status?: string;
+  req?: CustomRequest | null;
+}): Promise<void> {
+  const normalizedEmail = String(recipientEmail || "").toLowerCase().trim();
+  const maskedEmail = normalizedEmail.replace(
+    /^(.)(.*)(@.*)$/,
+    (_, first, middle, domain) => `${first}${"*".repeat(Math.max(1, middle.length))}${domain}`
+  );
+  const emailHashVal = normalizedEmail ? hashEmail(normalizedEmail) : null;
+
+  await logAudit(req, "SEND_COMMUNICATION", "Communication", {
+    detail: `Sent ${channel} [${templateName}]: ${subject}`,
+    status,
+    before: null,
+    after: {
+      channel,
+      templateName,
+      subject,
+      recipientMasked: maskedEmail,
+      recipientHash: emailHashVal,
+      // Invariant: no body content persisted
+    },
+  });
+}
+
+/**
+ * Manual Override Audit Logger (AUTH 09):
+ * Records who, when, what was overridden, reason, previous value, and new value.
+ */
+export async function logManualOverride({
+  resource,
+  resourceId,
+  reason,
+  before,
+  after,
+  req,
+}: {
+  resource: string;
+  resourceId?: string | number | null;
+  reason: string;
+  before: any;
+  after: any;
+  req?: CustomRequest | null;
+}): Promise<void> {
+  await logAudit(req, "MANUAL_OVERRIDE", resource, {
+    resourceId,
+    detail: `Manual override on ${resource}: ${reason}`,
+    status: "override",
+    before,
+    after: {
+      ...after,
+      overrideReason: reason,
+      overriddenAt: new Date().toISOString(),
+    },
+  });
+}
+
+/**
+ * Automatic Write-Paths Middleware (AUTH 09):
+ * Guarantees that any state-changing write path (POST, PUT, PATCH, DELETE) that succeeds
+ * will produce an audit trail entry if the controller did not log a domain-specific one.
+ */
+export function auditWritePathsMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const method = req.method.toUpperCase();
+  const isWriteMethod = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+
+  if (!isWriteMethod) {
+    return next();
+  }
+
+  // Exempt public auth endpoints that handle their own explicit specialized logging
+  const path = req.originalUrl || req.url;
+  if (path.startsWith("/api/auth/login") || path.startsWith("/api/auth/logout")) {
+    return next();
+  }
+
+  res.on("finish", () => {
+    // Only capture successful or handled write operations
+    if (res.statusCode >= 200 && res.statusCode < 400) {
+      const ctx = getAuditContext();
+      if (!ctx?.actionLogged) {
+        const resource = path.split("/")[2] || "System";
+        logAudit(req as CustomRequest, `HTTP_${method}`, resource, {
+          detail: `${method} ${path} (${res.statusCode})`,
+          status: "success",
+          after: {
+            method,
+            path,
+            statusCode: res.statusCode,
+          },
+        }).catch(() => {});
+      }
+    }
+  });
+
+  next();
+}
+
+/**
+ * Audit Retention Purge Job (AUTH 09):
+ * Purges audit records older than AUDIT_RETENTION_DAYS.
+ * If retentionDays is null/undefined, keeps records indefinitely (provisional default).
+ */
+export async function purgeExpiredAuditLogs(): Promise<{ purgedCount: number; status: string }> {
+  const retentionDays = authConfig.auditRetention?.retentionDays;
+  if (!retentionDays || retentionDays <= 0) {
+    return { purgedCount: 0, status: "INDEFINITE_RETENTION_ACTIVE" };
+  }
+
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
+
+  const res = await prisma.auditLog.deleteMany({
+    where: {
+      createdAt: { lt: cutoffDate },
+    },
+  });
+
+  return { purgedCount: res.count, status: `PURGED_OLDER_THAN_${retentionDays}_DAYS` };
+}

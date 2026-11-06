@@ -6,6 +6,7 @@ import { attachClinicianIdToUser } from "../lib/clinicianLink.js";
 import { defineAbilityFor, AppAbility } from "../lib/permissions.js";
 import authConfig from "../config/authConfig.js";
 import { logger } from "../lib/logger.js";
+import { setAuthenticatedAuditContext } from "./auditContext.js";
 
 export interface AuthRequest extends Request {
   user?: any;
@@ -73,6 +74,7 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
     const linkedUser = await attachClinicianIdToUser(authUser);
     req.user = linkedUser;
     req.ability = defineAbilityFor(linkedUser as any);
+    setAuthenticatedAuditContext(linkedUser);
 
     return next();
   } catch (error: any) {
@@ -118,6 +120,7 @@ export const optionalAuth = async (req: AuthRequest, res: Response, next: NextFu
       const linkedUser = await attachClinicianIdToUser(authUser);
       req.user = linkedUser;
       req.ability = defineAbilityFor(linkedUser as any);
+    setAuthenticatedAuditContext(linkedUser);
     }
   } catch (error: any) {
     logger.warn({ err: error }, "[optionalAuth] Token validation failed");

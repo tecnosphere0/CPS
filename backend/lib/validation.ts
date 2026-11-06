@@ -144,6 +144,11 @@ export const auditQuerySchema = z.object({
   userId: z.string().optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),
+  entity: z.string().optional(),
+  user: z.string().optional(),
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
+  status: z.string().optional(),
 });
 
 // ─── VALIDATION MIDDLEWARE ───────────────────────────────────────────────────

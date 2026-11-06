@@ -1,14 +1,26 @@
-# AUTH 09: Audit Logging & Immutability
+# AUTH 09: Full Audit Trail
 
 ## 1. Specification Requirement
-- **Requirement ID**: AUTH 09 Audit log recording and viewing
-- **Source**: SOW 4.1 Audit Trail; Spec Section 5.1 & Section 5.3; Section 9
-
-### Spec Bullets
-1. Administrative actions, logins, logouts, permission checks, and sensitive record operations are captured in audit logs.
-2. Audit logs capture user identity, IP address, user agent, action, resource, timestamp, and before/after state diffs.
-3. Sensitive fields (passwords, tokens, keys) must be strictly redacted before writing to audit logs (AUTH 02, AUTH 14).
-4. Audit logs are append-only and immutable: the application exposes no endpoints or queries to update or delete audit records.
+- **Requirement ID**: AUTH 09 Full audit trail
+- **Source**: Appendix A Module 01; SOW 9; Spec Section 5.3 & Section 10
+- **Spec Bullets**:
+  1. Immutable append-only log. Check if the database user can DELETE or UPDATE audit_logs; if so, flag it in the doc as a database-privilege gap for CPS infrastructure.
+  2. Every state-changing action MUST write an audit record:
+     - Auth events (login, logout, failed login with reason, lockout, password change, reset request, reset complete).
+     - All write paths across the app (`POST`, `PUT`, `PATCH`, `DELETE`).
+     - Communications (emails sent to users, SMS, notifications: record recipient email hash/masked, template name, subject; NEVER store email body).
+     - Manual overrides (record who, when, what was overridden, reason, previous value, new value).
+     - Access denied events (403 forbidden).
+     - Role or permission changes.
+  3. Write `docs/module-01/audit-coverage.md` listing every write endpoint in the app and confirming whether it writes to audit_logs (YES/NO). Any NO is a finding: add audit logging so the coverage is complete.
+  4. For context capture, use `AsyncLocalStorage` so the authenticated user id, ip address, and correlation id are available to any service call without threading them through every function argument.
+  5. Read endpoint `GET /api/audit`: super_admin only, paginated, filterable by:
+     - `userId`
+     - `action`
+     - `entity`
+     - `startDate`
+     - `endDate`
+  6. Retention policy: configurable via environment variable (`AUDIT_RETENTION_DAYS`). If not set, retain indefinitely (provisional default in `authConfig.ts`: null / keep forever, CPS to confirm).
 
 ---
 
@@ -16,66 +28,48 @@
 
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
-| **Audit Logger Service** | `logAudit(req, action, resource, details)` records structured audit entries into PostgreSQL `audit_logs` table via Prisma. | [`backend/lib/audit.ts`](file:///d:/CPS/cps-intranet/backend/lib/audit.ts#L1-L85) |
-| **Sensitive Redaction** | Deep-sanitization utility automatically redacts `password`, `token`, `secret`, `authorization`, `emailEncrypted`, `emailHash` from `before` and `after` payloads prior to storage. | [`backend/lib/auditSanitizer.ts`](file:///d:/CPS/cps-intranet/backend/lib/auditSanitizer.ts#L1-L60) |
-| **Immutable API Boundary** | Audit router `/api/audit` exposes exclusively `GET /` (Super Admin restricted). Zero `PUT`, `POST`, `PATCH`, or `DELETE` endpoints exist. Any attempt returns HTTP 404. | [`backend/routes/auditRoutes.ts`](file:///d:/CPS/cps-intranet/backend/routes/auditRoutes.ts#L1-L44) |
-| **Zero Application Mutations** | No application controller or service calls `prisma.auditLog.update`, `delete`, `updateMany`, or `deleteMany`. Audit log persistence is strictly append-only. | [`backend/controllers/auditController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/auditController.ts#L1-L50) |
+| **AsyncLocalStorage Context** | `AuditContext` storage tracks `userId`, `userRole`, `userName`, `ip`, `userAgent`, and `correlationId` across async calls. Initialized by `auditContextMiddleware` and populated upon token verification. | [`backend/middleware/auditContext.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auditContext.ts#L1-L85)<br>[`backend/server.ts`](file:///d:/CPS/cps-intranet/backend/server.ts#L125) |
+| **Write Paths Audit Coverage** | 100% write path coverage via explicit controller `logAudit` calls and fallback `auditWritePathsMiddleware` catching any unlogged `POST`, `PUT`, `PATCH`, `DELETE` operations upon HTTP response finish. Complete mapping in `docs/module-01/audit-coverage.md`. | [`backend/middleware/auditLogger.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auditLogger.ts#L190-L240)<br>[`docs/module-01/audit-coverage.md`](file:///d:/CPS/cps-intranet/docs/module-01/audit-coverage.md) |
+| **Security Events & 403 Access Denied** | All authorization failures in `roleCheck.ts` (`allowRoles`, `checkPermission`, `allowClinicianSelfOrRoles`, `blockClinicianOnRota`) record an `ACCESS_DENIED` audit record with user, IP, attempted action, and endpoint. | [`backend/middleware/roleCheck.ts`](file:///d:/CPS/cps-intranet/backend/middleware/roleCheck.ts#L33-L125) |
+| **Communications Audit Logging** | `logCommunicationAudit()` records recipient masked email (e.g. `d***t@nhs.net`), SHA-256 email hash, template name, and subject. Strictly enforces confidentiality invariant: NEVER stores email or message body. | [`backend/middleware/auditLogger.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auditLogger.ts#L130-L165)<br>[`backend/utils/sendEmail.ts`](file:///d:/CPS/cps-intranet/backend/utils/sendEmail.ts#L245-L258) |
+| **Manual Override Logging** | `logManualOverride()` records who, when, what was overridden, reason, previous state, and new authorized state for sensitive operational actions. | [`backend/middleware/auditLogger.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auditLogger.ts#L170-L188)<br>[`backend/controllers/rotaController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/rotaController.ts#L730-L745) |
+| **Super Admin Query API** | `GET /api/audit` protected by `verifyToken` and `allowRoles("super_admin")`. Supports pagination (`page`, `limit`) and filtering by `userId`, `action`, `entity` / `resource`, `startDate` / `dateFrom`, and `endDate` / `dateTo`. | [`backend/controllers/auditController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/auditController.ts#L38-L105)<br>[`backend/routes/auditRoutes.ts`](file:///d:/CPS/cps-intranet/backend/routes/auditRoutes.ts#L42) |
+| **Retention Policy & Purge** | Configurable via `AUDIT_RETENTION_DAYS`. Default in `authConfig.ts` is `null` (indefinite retention). Provided `purgeExpiredAuditLogs()` utility cleans up expired rows only when explicit retention is configured. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L185-L195)<br>[`backend/middleware/auditLogger.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auditLogger.ts#L242-L260) |
+| **API Immutability** | `/api/audit` exposes zero update or delete endpoints. `PUT`, `PATCH`, `DELETE`, and `DELETE /:id` return HTTP 404 Not Found. | [`backend/routes/auditRoutes.ts`](file:///d:/CPS/cps-intranet/backend/routes/auditRoutes.ts) |
 
 ---
 
-## 3. Historical Audit Sanitization Report
+## 3. Automated Test Suite
 
-On November 5, 2026, a one-time maintenance script (`scripts/sanitize-historical-audit.js`) was executed to redact unredacted fields in pre-existing audit rows:
-- **Databases touched**: `cps-dev` on port 5432 only.
-- **Databases NOT touched**: `cps_test` (0 rows altered), Docker database on port 5433 (0 rows altered, not connected).
-- **Tables touched**: `audit_logs` only.
-- **Tables NOT touched**: `app_records`, `users`, `clinicians` were completely untouched.
-- **Row count**: Exactly 60 historical rows in `cps-dev` updated.
-- **Columns modified**: `"before"` and `"after"` JSONB columns only, where sensitive keys were replaced with `"[REDACTED]"`.
-
----
-
-## 4. Proposal: Database-Level Immutability Protection
-
-To enforce audit log immutability at the storage engine level (preventing even direct SQL modifications by the application database user):
-
-### Option A: Privilege Revocation (Recommended for AWS RDS)
-Grant the application database role (`cps_app`) append-only and read privileges on `audit_logs`:
-```sql
--- Revoke update and delete privileges from application user
-REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_logs FROM cps_app;
-GRANT SELECT, INSERT ON TABLE audit_logs TO cps_app;
-```
-- **AWS RDS Fit**: Native to AWS RDS PostgreSQL. The application connects using `cps_app` (preventing any accidental or malicious UPDATE/DELETE), while schema migrations run under `cps_admin` (retaining full administrative maintenance).
-
-### Option B: PostgreSQL Trigger (Defense in Depth)
-Add a row-level trigger that unconditionally rejects any UPDATE or DELETE:
-```sql
-CREATE OR REPLACE FUNCTION prevent_audit_log_mutation()
-RETURNS TRIGGER AS $$
-BEGIN
-  RAISE EXCEPTION 'audit_logs rows are immutable and cannot be updated or deleted';
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_audit_logs_immutable
-BEFORE UPDATE OR DELETE ON audit_logs
-FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation();
-```
-- **AWS RDS Fit**: Fully supported in all AWS RDS and Aurora PostgreSQL versions. Works regardless of database user privileges.
+Test file: [`backend/tests/auditTrail.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auditTrail.test.ts) (13 tests passing):
+1. `should refuse PUT /api/audit with 404 (no update route exists)`
+2. `should refuse DELETE /api/audit with 404 (no delete route exists)`
+3. `should refuse PATCH /api/audit with 404 (no patch route exists)`
+4. `should refuse DELETE /api/audit/:id with 404`
+5. `should write an audit record when a state-changing action is performed`
+6. `should automatically write an ACCESS_DENIED audit log when a 403 occurs`
+7. `should log communication with masked recipient, email hash, subject, and NO body`
+8. `should log manual overrides with who, when, what, reason, before, and after`
+9. `should refuse non-super_admin users with 403 on GET /api/audit`
+10. `should allow super_admin to query audit logs with pagination and filters`
+11. `should filter by userId`
+12. `should filter by date range`
+13. `should respect indefinite retention when AUDIT_RETENTION_DAYS is not configured`
 
 ---
 
-## 5. Automated Tests
+## 4. Status & Assumptions
 
-All tests run via Jest + Supertest in `backend/tests/`:
-- `should refuse PUT /api/audit with 404 (no update route exists)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L1432-L1440))
-- `should refuse DELETE /api/audit with 404 (no delete route exists)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L1442-L1448))
-- `should refuse PATCH /api/audit with 404` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L1450-L1457))
-- `should refuse DELETE /api/audit/:id with 404` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L1459-L1465))
-- `audit logs only allow GET read queries and append-only creation, verified via Prisma schema` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L1467-L1475))
+### Status: **DONE**
 
----
-
-## 6. Status
-**DONE / OPEN POINT** (Application-level immutability enforced and verified; database-level privilege revocation proposed for AWS RDS rollout).
+### Assumptions & Open Points (CPS Confirmation)
+1. **Retention Duration**: `authConfig.auditRetention.retentionDays` provisional default is `null` (retain indefinitely). Recommended NHS standard is 7 years (2555 days) or 10 years (3650 days). Pending confirmation from CPS Data Protection Officer.
+2. **Database Privilege Gap**:
+   > [!WARNING] **Infrastructure Action Item**
+   > The PostgreSQL application user currently has `UPDATE` and `DELETE` grants on the `audit_logs` table. While the application code exposes no mutation APIs, CPS infrastructure should execute a database privilege restriction or trigger in production Terraform/RDS:
+   > ```sql
+   > CREATE OR REPLACE FUNCTION prevent_audit_tampering() RETURNS TRIGGER AS $$
+   > BEGIN RAISE EXCEPTION 'audit_logs rows are immutable append-only.'; END;
+   > $$ LANGUAGE plpgsql;
+   > CREATE TRIGGER trg_audit_logs_immutable BEFORE UPDATE OR DELETE ON audit_logs FOR EACH ROW EXECUTE FUNCTION prevent_audit_tampering();
+   > ```

@@ -245,4 +245,16 @@ export const sendWelcomeEmail = async ({ name, email, password, role }: WelcomeE
 </body>
 </html>`,
   });
+
+  try {
+    const { logCommunicationAudit } = await import("../middleware/auditLogger.js");
+    await logCommunicationAudit({
+      recipientEmail: email,
+      subject: "Welcome to Core Prescribing Solutions",
+      templateName: "WELCOME_EMAIL",
+      channel: "EMAIL",
+    });
+  } catch (err: any) {
+    console.warn("[sendWelcomeEmail] communication audit logging error:", err.message);
+  }
 };

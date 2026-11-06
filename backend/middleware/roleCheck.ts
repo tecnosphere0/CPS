@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import Clinician from "../models/Clinician.js";
 import { defineAbilityFor, Actions, Subjects, AppAbility } from "../lib/permissions.js";
+import { logAudit } from "./auditLogger.js";
 
 export interface RoleRequest extends Request {
   user?: {
@@ -30,6 +31,11 @@ export const allowRoles = (...roles: string[]) => {
     const normalizedTargetRoles = roles.flatMap(normalizeRole);
     const hasRole = userRoles.some((r) => normalizedTargetRoles.includes(r));
     if (!hasRole) {
+      logAudit(req, "ACCESS_DENIED", "RoleCheck", {
+        detail: `Access denied to ${req.method} ${req.originalUrl || req.url}: role '${req.user?.role}' not allowed`,
+        status: "forbidden",
+        before: { role: req.user?.role, allowedRoles: roles },
+      }).catch(() => {});
       return res.status(403).json({
         code: "FORBIDDEN",
         message: "Access denied: insufficient permissions",
@@ -52,6 +58,11 @@ export const checkPermission = (action: Actions, subject: Subjects) => {
     }
     const ability = req.ability || defineAbilityFor(req.user);
     if (!ability.can(action, subject)) {
+      logAudit(req, "ACCESS_DENIED", String(subject), {
+        detail: `Forbidden: Cannot perform ${action} on ${subject} at ${req.method} ${req.originalUrl || req.url}`,
+        status: "forbidden",
+        before: { role: req.user?.role, action, subject },
+      }).catch(() => {});
       return res.status(403).json({
         code: "FORBIDDEN",
         message: `Forbidden: Cannot perform ${action} on ${subject}`,
@@ -71,6 +82,11 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
       if (userRoles.some((r) => normalizedTargetRoles.includes(r))) return next();
 
       if (req.user?.role !== "clinician") {
+        logAudit(req, "ACCESS_DENIED", "ClinicianScope", {
+          detail: `Access denied to ${req.method} ${req.originalUrl || req.url}: not a clinician`,
+          status: "forbidden",
+          before: { role: req.user?.role, allowedRoles: roles },
+        }).catch(() => {});
         return res.status(403).json({ message: "Access denied: insufficient permissions" });
       }
 
@@ -83,6 +99,12 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
       if (!clinician) return res.status(404).json({ message: "Clinician not found" });
 
       if (String(clinician.user || "") !== String(req.user?._id || req.user?.id || "")) {
+        logAudit(req, "ACCESS_DENIED", "ClinicianScope", {
+          resourceId: clinicianId,
+          detail: `Access denied: attempt to access another clinician record`,
+          status: "forbidden",
+          before: { user: req.user?._id || req.user?.id, requestedClinician: clinicianId },
+        }).catch(() => {});
         return res.status(403).json({ message: "Access denied: cannot access another clinician rota" });
       }
 
@@ -98,6 +120,11 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
 
 export const blockClinicianOnRota = (req: RoleRequest, res: Response, next: NextFunction) => {
   if (req.user?.role === "clinician") {
+    logAudit(req, "ACCESS_DENIED", "Rota", {
+      detail: "Clinician role is blocked from /api/rota. Use clinician rota endpoint.",
+      status: "forbidden",
+      before: { role: req.user?.role },
+    }).catch(() => {});
     return res.status(403).json({ message: "Clinician role is blocked from /api/rota. Use clinician rota endpoint." });
   }
   next();

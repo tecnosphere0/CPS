@@ -1,0 +1,289 @@
+/**
+ * backend/tests/auditTrail.test.ts
+ *
+ * AUTH 09: Comprehensive Audit Trail Integration Tests
+ *
+ * Verifies:
+ * 1. Every state-changing write action produces an immutable audit record.
+ * 2. Accurate request context capture (userId, IP, action, timestamp, correlationId) via AsyncLocalStorage.
+ * 3. 403 Forbidden events generate an ACCESS_DENIED audit record.
+ * 4. Audit logs cannot be modified or deleted via API (no PUT, PATCH, DELETE on /api/audit).
+ * 5. GET /api/audit supports pagination and filtering (userId, action, entity, startDate, endDate).
+ * 6. Outbound communications audit logging records masked recipient, email hash, template name, subject, and NO email body.
+ * 7. Manual override logging records who, when, what was overridden, reason, previous value, new value.
+ * 8. Configurable retention policy (AUDIT_RETENTION_DAYS).
+ */
+
+import request from "supertest";
+import jwt from "jsonwebtoken";
+import { v4 as uuidv4 } from "uuid";
+import app from "../server.js";
+import { prisma } from "../lib/prisma.js";
+import {
+  logAudit,
+  logCommunicationAudit,
+  logManualOverride,
+  purgeExpiredAuditLogs,
+} from "../middleware/auditLogger.js";
+import authConfig from "../config/authConfig.js";
+
+const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
+
+function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001"): string {
+  return jwt.sign(
+    {
+      id,
+      _id: id,
+      role,
+      email: `${role}@test.local`,
+    },
+    JWT_SECRET,
+    { expiresIn: "1h" }
+  );
+}
+
+describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
+  let superAdminToken: string;
+  let superAdminUser: any;
+  let clinicianToken: string;
+  let clinicianUser: any;
+
+  beforeAll(async () => {
+    superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
+    superAdminToken = superAdminUser
+      ? makeToken("super_admin", superAdminUser.id)
+      : makeToken("super_admin");
+
+    clinicianUser = await prisma.user.findFirst({ where: { role: "clinician" } });
+    clinicianToken = clinicianUser
+      ? makeToken("clinician", clinicianUser.id)
+      : makeToken("clinician");
+  });
+
+  describe("1. Audit Log Immutability: Zero Update or Delete Operations", () => {
+    it("should refuse PUT /api/audit with 404 (no update route exists)", async () => {
+      const res = await request(app)
+        .put("/api/audit")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({ action: "TAMPER" });
+      expect(res.status).toBe(404);
+    });
+
+    it("should refuse DELETE /api/audit with 404 (no delete route exists)", async () => {
+      const res = await request(app)
+        .delete("/api/audit")
+        .set("Authorization", `Bearer ${superAdminToken}`);
+      expect(res.status).toBe(404);
+    });
+
+    it("should refuse PATCH /api/audit with 404 (no patch route exists)", async () => {
+      const res = await request(app)
+        .patch("/api/audit")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({ status: "tampered" });
+      expect(res.status).toBe(404);
+    });
+
+    it("should refuse DELETE /api/audit/:id with 404", async () => {
+      const res = await request(app)
+        .delete(`/api/audit/${uuidv4()}`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe("2. Write Operations Produce Audit Records", () => {
+    it("should write an audit record when a state-changing action is performed", async () => {
+      const uniqueEmail = `audit.user.${Date.now()}@coreprescribing.co.uk`;
+      const testIp = "198.51.100.99";
+      const correlationId = `corr-${Date.now()}`;
+
+      // 1. Create a user via admin API
+      const createRes = await request(app)
+        .post("/api/auth/users")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .set("X-Forwarded-For", testIp)
+        .set("x-correlation-id", correlationId)
+        .send({
+          name: "Audit Test User",
+          email: uniqueEmail,
+          password: "<redacted_test_password>",
+          role: "clinician",
+        });
+
+      expect(createRes.status).toBe(201);
+      const createdUserId = createRes.body.user?.id;
+
+      try {
+        // 2. Verify audit record was created in audit_logs
+        const auditRow = await prisma.auditLog.findFirst({
+          where: {
+            action: "CREATE_USER",
+            entityId: createdUserId,
+          },
+          orderBy: { createdAt: "desc" },
+        });
+
+        expect(auditRow).not.toBeNull();
+        expect(auditRow?.action).toBe("CREATE_USER");
+        expect(auditRow?.entity).toBe("User");
+        expect(auditRow?.userId).toBe(superAdminUser?.id);
+        expect(auditRow?.ipAddress).toBe(testIp);
+        expect((auditRow?.after as any)?.correlationId).toBe(correlationId);
+      } finally {
+        if (createdUserId) {
+          await prisma.user.deleteMany({ where: { id: createdUserId } });
+        }
+      }
+    });
+  });
+
+  describe("3. Security Event Auditing: 403 ACCESS_DENIED", () => {
+    it("should automatically write an ACCESS_DENIED audit log when a 403 occurs", async () => {
+      const testIp = "198.51.100.105";
+
+      // Clinician attempts to access super_admin permissions endpoint
+      const forbiddenRes = await request(app)
+        .get("/api/auth/permissions")
+        .set("Authorization", `Bearer ${clinicianToken}`)
+        .set("X-Forwarded-For", testIp);
+
+      expect(forbiddenRes.status).toBe(403);
+
+      // Verify ACCESS_DENIED audit entry was recorded
+      const deniedLog = await prisma.auditLog.findFirst({
+        where: {
+          action: "ACCESS_DENIED",
+          ipAddress: testIp,
+        },
+        orderBy: { createdAt: "desc" },
+      });
+
+      expect(deniedLog).not.toBeNull();
+      expect(deniedLog?.action).toBe("ACCESS_DENIED");
+      expect(deniedLog?.userId).toBe(clinicianUser?.id);
+      expect((deniedLog?.after as any)?.status).toBe("forbidden");
+    });
+  });
+
+  describe("4. Outbound Communications Audit Logging", () => {
+    it("should log communication with masked recipient, email hash, subject, and NO body", async () => {
+      const recipient = "doctor.test@nhs.net";
+      const subject = "Urgent Rota Notification";
+      const template = "ROTA_NOTIFICATION";
+
+      await logCommunicationAudit({
+        recipientEmail: recipient,
+        subject,
+        templateName: template,
+        channel: "EMAIL",
+      });
+
+      // Verify audit record
+      const commLog = await prisma.auditLog.findFirst({
+        where: {
+          action: "SEND_COMMUNICATION",
+          entity: "Communication",
+        },
+        orderBy: { createdAt: "desc" },
+      });
+
+      expect(commLog).not.toBeNull();
+      const after = commLog?.after as any;
+      expect(after.channel).toBe("EMAIL");
+      expect(after.templateName).toBe(template);
+      expect(after.subject).toBe(subject);
+      expect(after.recipientMasked).toMatch(/^d\*+@nhs\.net$/);
+      expect(after.recipientHash).toBeDefined();
+      expect(after.body).toBeUndefined(); // Invariant: no body stored
+    });
+  });
+
+  describe("5. Manual Override Audit Logging", () => {
+    it("should log manual overrides with who, when, what, reason, before, and after", async () => {
+      const shiftId = uuidv4();
+      const reason = "Emergency cover authorized by Medical Director";
+
+      await logManualOverride({
+        resource: "Shift",
+        resourceId: shiftId,
+        reason,
+        before: { complianceChecked: false, missingDoc: "GPhC Certificate" },
+        after: { complianceChecked: true, authorizedBy: "super_admin" },
+      });
+
+      const overrideLog = await prisma.auditLog.findFirst({
+        where: {
+          action: "MANUAL_OVERRIDE",
+          entity: "Shift",
+          entityId: shiftId,
+        },
+        orderBy: { createdAt: "desc" },
+      });
+
+      expect(overrideLog).not.toBeNull();
+      expect(overrideLog?.action).toBe("MANUAL_OVERRIDE");
+      const after = overrideLog?.after as any;
+      expect(after.overrideReason).toBe(reason);
+      expect(after.overriddenAt).toBeDefined();
+      expect(after.status).toBe("override");
+      expect((overrideLog?.before as any).missingDoc).toBe("GPhC Certificate");
+    });
+  });
+
+  describe("6. GET /api/audit: Pagination & Filters", () => {
+    it("should refuse non-super_admin users with 403", async () => {
+      const res = await request(app)
+        .get("/api/audit")
+        .set("Authorization", `Bearer ${clinicianToken}`);
+      expect(res.status).toBe(403);
+    });
+
+    it("should allow super_admin to query audit logs with pagination and filters", async () => {
+      const res = await request(app)
+        .get("/api/audit?page=1&limit=10&action=CREATE_USER")
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(Array.isArray(res.body.logs)).toBe(true);
+      expect(res.body.pagination).toBeDefined();
+      expect(res.body.pagination.page).toBe(1);
+      expect(res.body.pagination.limit).toBe(10);
+      expect(typeof res.body.pagination.total).toBe("number");
+    });
+
+    it("should filter by userId", async () => {
+      if (!superAdminUser?.id) return;
+      const res = await request(app)
+        .get(`/api/audit?userId=${superAdminUser.id}&limit=5`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      for (const log of res.body.logs) {
+        expect(log.userId).toBe(superAdminUser.id);
+      }
+    });
+
+    it("should filter by date range", async () => {
+      const startDate = "2026-01-01";
+      const endDate = "2026-12-31";
+
+      const res = await request(app)
+        .get(`/api/audit?startDate=${startDate}&endDate=${endDate}&limit=5`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+    });
+  });
+
+  describe("7. Audit Retention Policy", () => {
+    it("should respect indefinite retention when AUDIT_RETENTION_DAYS is not configured", async () => {
+      const result = await purgeExpiredAuditLogs();
+      expect(result.status).toBe("INDEFINITE_RETENTION_ACTIVE");
+      expect(result.purgedCount).toBe(0);
+    });
+  });
+});

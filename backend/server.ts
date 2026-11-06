@@ -32,6 +32,8 @@ import uploadRoutes from "./routes/uploadRoutes.js";
 import { verifyToken } from "./middleware/auth.js";
 import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
+import { auditContextMiddleware } from "./middleware/auditContext.js";
+import { auditWritePathsMiddleware } from "./middleware/auditLogger.js";
 import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 
 import authConfig from "./config/authConfig.js";
@@ -120,6 +122,8 @@ app.options("*", cors(corsOptionsDelegate));
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
+app.use(auditContextMiddleware);
+app.use(auditWritePathsMiddleware);
 app.use(csrfProtection);
 if (process.env.NODE_ENV !== "test") {
   app.use(httpLogger);

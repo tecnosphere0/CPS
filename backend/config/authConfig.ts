@@ -182,6 +182,12 @@ export const authConfig = {
   // 3. In-process Intervals / Schedulers: Background timers like `rotaGapService.ts` interval timers.
   //    When scaled out across multiple instances, intervals fire concurrently on every container.
   //    Needs distributed locking (e.g. Redlock) or dedicated AWS worker / EventBridge scheduled tasks.
+  auditRetention: {
+    // TODO: [CPS to confirm] Specification leaves retention period open.
+    // Recommended NHS England / GDPR standard is 7 years (2555 days) or 10 years (3650 days).
+    // Provisional default: null (retain indefinitely / keep forever until CPS confirms policy).
+    retentionDays: process.env.AUDIT_RETENTION_DAYS ? parseInt(process.env.AUDIT_RETENTION_DAYS, 10) : null,
+  },
   horizontalScaling: {
     stateStore: process.env.STATE_STORE || "in-memory", // "in-memory" | "redis"
     redisUrl: process.env.REDIS_URL || undefined,

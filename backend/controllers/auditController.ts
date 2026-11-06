@@ -1,11 +1,14 @@
 /**
  * controllers/auditController.ts
  *
- * FIXED:
- *  - mapRow correctly pulls userName/userRole from stored data
- *    (no async user-lookup needed — saved at write time now)
- *  - $idx parameter bug fixed (duplicate index in LIMIT/OFFSET)
- *  - Added dateFrom/dateTo filters
+ * AUTH 09: Full Audit Trail query endpoint (Super Admin only).
+ * Supports pagination, and filtering by:
+ *  - userId / user
+ *  - action
+ *  - entity / resource
+ *  - startDate / dateFrom
+ *  - endDate / dateTo
+ *  - status
  */
 
 import { Request, Response, NextFunction } from "express";
@@ -17,21 +20,25 @@ function mapRow(row: any) {
   if (!row) return null;
   const d = row.data || {};
   return {
-    _id:        row.id,
-    id:         row.id,
-    action:     d.action      || "",
-    resource:   d.resource    || "",
-    resourceId: d.resourceId  || null,
-    detail:     d.detail      || "",
-    status:     d.status      || "success",
-    userName:   d.userName    || "System",
-    userRole:   d.userRole    || "system",
-    userId:     d.userId      || d.user || null,
-    ip:         d.ip          || "",
-    userAgent:  d.userAgent   || "",
-    before:     d.before      || null,
-    after:      d.after       || null,
-    createdAt:  d.createdAt   || row.created_at?.toISOString?.() || null,
+    _id:           row.id,
+    id:            row.id,
+    action:        d.action        || "",
+    resource:      d.resource      || d.entity   || "",
+    entity:        d.entity        || d.resource || "",
+    resourceId:    d.resourceId    || d.entityId || null,
+    entityId:      d.entityId      || d.resourceId || null,
+    detail:        d.detail        || d.after?.detail || "",
+    status:        d.status        || d.after?.status || "success",
+    userName:      d.userName      || "System",
+    userRole:      d.userRole      || "system",
+    userId:        d.userId        || d.user || null,
+    ip:            d.ip            || d.ipAddress || "",
+    ipAddress:     d.ipAddress     || d.ip || "",
+    correlationId: d.correlationId || d.after?.correlationId || null,
+    userAgent:     d.userAgent     || "",
+    before:        d.before        || null,
+    after:         d.after         || null,
+    createdAt:     d.createdAt     || row.created_at?.toISOString?.() || null,
   };
 }
 
@@ -44,34 +51,44 @@ export const getAuditLogs = async (req: Request, res: Response, next: NextFuncti
 
     const conditions = [`model = $1`];
     const params: any[] = [AUDIT_MODEL];
-    let   idx        = 2;
+    let idx = 2;
 
-    if (req.query.action) {
+    const action = req.query.action as string;
+    if (action) {
       conditions.push(`data->>'action' = $${idx++}`);
-      params.push(req.query.action);
+      params.push(action);
     }
-    if (req.query.resource) {
-      conditions.push(`data->>'resource' = $${idx++}`);
-      params.push(req.query.resource);
-    }
-    if (req.query.status) {
-      conditions.push(`data->>'status' = $${idx++}`);
-      params.push(req.query.status);
-    }
-    if (req.query.user) {
-      conditions.push(
-        `(data->>'userId' = $${idx} OR data->>'user' = $${idx})`
-      );
-      params.push(req.query.user);
+
+    const entity = (req.query.entity as string) || (req.query.resource as string);
+    if (entity) {
+      conditions.push(`(data->>'resource' = $${idx} OR data->>'entity' = $${idx})`);
+      params.push(entity);
       idx++;
     }
-    if (req.query.dateFrom) {
-      conditions.push(`created_at >= $${idx++}`);
-      params.push(new Date(req.query.dateFrom as string));
+
+    const status = req.query.status as string;
+    if (status) {
+      conditions.push(`data->>'status' = $${idx++}`);
+      params.push(status);
     }
-    if (req.query.dateTo) {
+
+    const user = (req.query.userId as string) || (req.query.user as string);
+    if (user) {
+      conditions.push(`(data->>'userId' = $${idx} OR data->>'user' = $${idx})`);
+      params.push(user);
+      idx++;
+    }
+
+    const dateFrom = (req.query.startDate as string) || (req.query.dateFrom as string);
+    if (dateFrom) {
+      conditions.push(`created_at >= $${idx++}`);
+      params.push(new Date(dateFrom));
+    }
+
+    const dateTo = (req.query.endDate as string) || (req.query.dateTo as string);
+    if (dateTo) {
       conditions.push(`created_at <= $${idx++}`);
-      params.push(new Date(req.query.dateTo as string));
+      params.push(new Date(dateTo));
     }
 
     const where     = conditions.join(" AND ");
