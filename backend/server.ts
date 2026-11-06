@@ -228,6 +228,24 @@ app.get(
 );
 
 app.get(
+  "/api/finance/kpi",
+  verifyToken as any,
+  checkPermission("read", "FinanceDashboard"),
+  (req: Request, res: Response) => {
+    res.json({
+      status: "ok",
+      kpis: {
+        totalRevenue: 1500000,
+        monthlyRevenue: 125000,
+        margin: 0.32,
+        arrsSpend: 420000,
+        directSpend: 180000,
+      },
+    });
+  }
+);
+
+app.get(
   "/api/db-test",
   verifyToken as any,
   allowRoles("super_admin"),

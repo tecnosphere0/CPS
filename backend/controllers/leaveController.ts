@@ -21,6 +21,7 @@ import { resolveClinicianIdForUser } from "../lib/clinicianLink.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
 import User from "../models/User.js";
 import { v4 as uuidv4 } from "uuid";
+import { sanitizeLeavePayload } from "../lib/leaveSerializer.js";
 
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
 const toId = (v: any) => normalizeId(v);
