@@ -29,6 +29,45 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 /**
+ * Redacts sensitive credentials (passwords, tokens, plain emails) from audit log payloads
+ * to ensure plain text passwords and personal data never appear in the audit trail (AUTH 02, AUTH 09).
+ */
+export function sanitizeAuditPayload(data: any): any {
+  if (!data || typeof data !== "object") return data;
+  if (data instanceof Date) return data;
+  if (Array.isArray(data)) return data.map(sanitizeAuditPayload);
+
+  const copy: Record<string, any> = {};
+  const sensitiveKeys = new Set([
+    "password",
+    "passwordHash",
+    "password_hash",
+    "token",
+    "accessToken",
+    "refreshToken",
+    "jwt",
+    "authorization",
+    "cookie",
+    "email",
+    "emailHash",
+    "email_hash",
+    "emailEncrypted",
+    "email_encrypted",
+  ]);
+
+  for (const [key, value] of Object.entries(data)) {
+    if (sensitiveKeys.has(key)) {
+      copy[key] = "[REDACTED]";
+    } else if (value && typeof value === "object") {
+      copy[key] = sanitizeAuditPayload(value);
+    } else {
+      copy[key] = value;
+    }
+  }
+  return copy;
+}
+
+/**
  * Prisma Client Extension capturing before/after values for all mutations (AUTH 09)
  */
 export const prisma = basePrisma.$extends({
@@ -46,7 +85,7 @@ export const prisma = basePrisma.$extends({
                 entity: model,
                 entityId: result?.id ? String(result.id) : null,
                 before: null,
-                after: result,
+                after: sanitizeAuditPayload(result),
                 createdAt: new Date(),
               },
             });
@@ -79,8 +118,8 @@ export const prisma = basePrisma.$extends({
                 action: `${model.toUpperCase()}_UPDATE`,
                 entity: model,
                 entityId: result?.id ? String(result.id) : null,
-                before: beforeVal || null,
-                after: result,
+                before: sanitizeAuditPayload(beforeVal),
+                after: sanitizeAuditPayload(result),
                 createdAt: new Date(),
               },
             });
@@ -114,7 +153,7 @@ export const prisma = basePrisma.$extends({
                 entity: model,
                 entityId:
                   beforeVal?.id ? String(beforeVal.id) : (args as any)?.where?.id ? String((args as any).where.id) : null,
-                before: beforeVal || null,
+                before: sanitizeAuditPayload(beforeVal),
                 after: null,
                 createdAt: new Date(),
               },
