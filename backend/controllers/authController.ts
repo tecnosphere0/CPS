@@ -25,6 +25,8 @@ import {
 } from "../lib/clinicianLink.js";
 
 const PASSWORD_ROUNDS = 12;
+// Constant-work dummy bcrypt hash for unknown email timing attack mitigation (AUTH 01)
+const DUMMY_BCRYPT_HASH = "$2a$12$e8uk7vWk7/sQx1y7bM9r3uDqM5i3pG7w6K3H8Y6N0W7z3vM9r3uDq";
 
 const ROLE_REDIRECTS: Record<string, string> = {
   super_admin: "/dashboard/super-admin",
@@ -174,9 +176,9 @@ export const login = async (req: Request, res: Response) => {
       },
     });
 
-    const passwordMatches = user
-      ? await bcrypt.compare(String(password), user.passwordHash)
-      : false;
+    // Constant-work password verification: run bcrypt comparison even if user does not exist (AUTH 01)
+    const hashToCompare = user ? user.passwordHash : DUMMY_BCRYPT_HASH;
+    const passwordMatches = await bcrypt.compare(String(password), hashToCompare);
 
     if (!user || !passwordMatches) {
       const clientIp = getClientIp(req);

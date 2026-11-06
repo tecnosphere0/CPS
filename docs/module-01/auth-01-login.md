@@ -22,6 +22,10 @@
 | **JWT with ID and Role** | `signToken(user.id, user.role)` creates signed JWT containing `{ id, role }` using `JWT_SECRET`. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L127-L131) |
 | **Stateless Token Verification** | `verifyToken` middleware validates JWT signature, decodes `{ id, role }`, and attaches authenticated user context on every request. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L15-L95) |
 | **`last_login_at` Update** | Successful login executes `prisma.user.update` setting `lastLoginAt: new Date()`. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L225-L229) |
+| **Timing Attack Mitigation** | Unknown emails execute a constant-work dummy bcrypt compare (`DUMMY_BCRYPT_HASH`) so verification time is identical to known accounts. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L28,L179) |
+| **Uniform Failure Response** | Unknown email and wrong password return identical HTTP 401 status and error message (`"Invalid email or password"`). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L181-L199) |
+| **Account Enumeration Defense** | Account deactivation (`isActive === false`) check runs strictly after password verification, preventing disclosure of inactive status to unauthorized parties. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L201-L211) |
+| **Response Credential Scrubbing** | API endpoints (`login`, `/me`, `/users`, `/users/:id`) sanitize user records; `password_hash`, `passwordHash`, `emailHash`, and `emailEncrypted` are never exposed. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L80-L95) |
 
 ---
 
@@ -30,9 +34,13 @@
 All tests run via Jest + Supertest in `backend/tests/`:
 - `should successfully log in with email and password, issuing a JWT holding user ID and role, and updating last_login_at (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L77-L99))
 - `should refuse login with wrong password (401), issue no token, and report remaining attempts (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L101-L109))
-- `should return 401 when no token is provided` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L111-L115))
-- `should return 401 when token is tampered/invalid` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L117-L121))
-- `users table must store email_hash (HMAC-SHA256) and email_encrypted (AES-256-GCM) (AUTH 01, AUTH 13)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L360-L372))
+- `should execute bcrypt.compare for an unknown email using constant-work dummy hash (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L111-L121))
+- `should return the exact same status (401) and error message for unknown email and wrong password (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L123-L135))
+- `should return 401 when attempting login on a deactivated account with wrong password, and 403 only with correct password (AUTH 01, AUTH 11)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L137-L170))
+- `API responses must never contain password_hash, passwordHash, emailHash, or emailEncrypted on login, /me, user list, and user detail (AUTH 01, AUTH 02)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L172-L225))
+- `should return 401 when no token is provided` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `should return 401 when token is tampered/invalid` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
+- `users table must store email_hash (HMAC-SHA256) and email_encrypted (AES-256-GCM) (AUTH 01, AUTH 13)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
 - `Crypto utilities: HMAC-SHA256 email hashing & AES-256-GCM encryption/decryption` ([`backend/tests/crypto.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/crypto.test.ts#L1-L75))
 
 ---

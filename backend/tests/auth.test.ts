@@ -1,3 +1,4 @@
+import { jest } from "@jest/globals";
 import dotenv from "dotenv";
 dotenv.config();
 import request from "supertest";
@@ -35,7 +36,14 @@ const TEST_ROLES = [
 
 describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)", () => {
   const tokens: Record<string, string> = {};
-  const testIps = ["192.168.100.55", "192.168.100.56", "192.168.100.57"];
+  const testIps = [
+    "192.168.100.55",
+    "192.168.100.56",
+    "192.168.100.57",
+    "127.0.0.1",
+    "::1",
+    "::ffff:127.0.0.1",
+  ];
 
   beforeAll(async () => {
     process.env.NODE_ENV = "test";
@@ -106,6 +114,123 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(res.status).toBe(401);
       expect(res.body.token).toBeUndefined();
       expect(res.body.message).toBe("Invalid email or password");
+    });
+
+    it("should execute bcrypt.compare for an unknown email using constant-work dummy hash (AUTH 01)", async () => {
+      const compareSpy = jest.spyOn(bcrypt, "compare");
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({ email: "definitely.nonexistent.user.999@coreprescribing.co.uk", password: "SomePassword123!" });
+
+      expect(res.status).toBe(401);
+      expect(compareSpy).toHaveBeenCalled();
+      compareSpy.mockRestore();
+    });
+
+    it("should return the exact same status (401) and error message for unknown email and wrong password (AUTH 01)", async () => {
+      const resUnknown = await request(app)
+        .post("/api/auth/login")
+        .send({ email: "unknown.user.999@coreprescribing.co.uk", password: "SomePassword123!" });
+
+      const resWrongPass = await request(app)
+        .post("/api/auth/login")
+        .send({ email: "superadmin@coreprescribing.co.uk", password: "IncorrectPassword123!" });
+
+      expect(resUnknown.status).toBe(401);
+      expect(resWrongPass.status).toBe(401);
+      expect(resUnknown.body.message).toBe(resWrongPass.body.message);
+      expect(resUnknown.body.message).toBe("Invalid email or password");
+    });
+
+    it("should return 401 when attempting login on a deactivated account with wrong password, and 403 only with correct password (AUTH 01, AUTH 11)", async () => {
+      const tempEmail = "deactivated.security.test@coreprescribing.co.uk";
+      const tempPass = "CorrectPassword123!";
+      const hash = await bcrypt.hash(tempPass, 10);
+
+      const createdUser = await prisma.user.create({
+        data: {
+          fullName: "Deactivated Security Tester",
+          email: tempEmail,
+          passwordHash: hash,
+          role: "clinician",
+          isActive: false,
+        },
+      });
+
+      try {
+        // Wrong password on deactivated account -> must return 401 (not 403), indistinguishable from non-existent account
+        const wrongRes = await request(app)
+          .post("/api/auth/login")
+          .send({ email: tempEmail, password: "WrongPassword999!" });
+        expect(wrongRes.status).toBe(401);
+        expect(wrongRes.body.message).toBe("Invalid email or password");
+        expect(wrongRes.body.code).not.toBe("ACCOUNT_DEACTIVATED");
+
+        // Correct password on deactivated account -> returns 403 ACCOUNT_DEACTIVATED
+        const correctRes = await request(app)
+          .post("/api/auth/login")
+          .send({ email: tempEmail, password: tempPass });
+        expect(correctRes.status).toBe(403);
+        expect(correctRes.body.code).toBe("ACCOUNT_DEACTIVATED");
+      } finally {
+        await prisma.user.delete({ where: { id: createdUser.id } });
+      }
+    });
+
+    it("API responses must never contain password_hash, passwordHash, emailHash, or emailEncrypted on login, /me, user list, and user detail (AUTH 01, AUTH 02)", async () => {
+      // 1. POST /api/auth/login
+      const loginRes = await request(app)
+        .post("/api/auth/login")
+        .send({ email: "superadmin@coreprescribing.co.uk", password: testPassword });
+      expect(loginRes.status).toBe(200);
+      expect(loginRes.body.user).toBeDefined();
+      expect(loginRes.body.user.passwordHash).toBeUndefined();
+      expect(loginRes.body.user.password_hash).toBeUndefined();
+      expect(loginRes.body.user.emailHash).toBeUndefined();
+      expect(loginRes.body.user.email_hash).toBeUndefined();
+      expect(loginRes.body.user.emailEncrypted).toBeUndefined();
+      expect(loginRes.body.user.email_encrypted).toBeUndefined();
+
+      const token = loginRes.body.token;
+
+      // 2. GET /api/auth/me
+      const meRes = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${token}`);
+      expect(meRes.status).toBe(200);
+      expect(meRes.body.user.passwordHash).toBeUndefined();
+      expect(meRes.body.user.password_hash).toBeUndefined();
+      expect(meRes.body.user.emailHash).toBeUndefined();
+      expect(meRes.body.user.email_hash).toBeUndefined();
+      expect(meRes.body.user.emailEncrypted).toBeUndefined();
+      expect(meRes.body.user.email_encrypted).toBeUndefined();
+
+      // 3. GET /api/auth/users (list)
+      const listRes = await request(app)
+        .get("/api/auth/users")
+        .set("Authorization", `Bearer ${token}`);
+      expect(listRes.status).toBe(200);
+      expect(Array.isArray(listRes.body.users)).toBe(true);
+      for (const u of listRes.body.users) {
+        expect(u.passwordHash).toBeUndefined();
+        expect(u.password_hash).toBeUndefined();
+        expect(u.emailHash).toBeUndefined();
+        expect(u.email_hash).toBeUndefined();
+        expect(u.emailEncrypted).toBeUndefined();
+        expect(u.email_encrypted).toBeUndefined();
+      }
+
+      // 4. GET /api/auth/users/:id (detail)
+      const detailRes = await request(app)
+        .get(`/api/auth/users/${loginRes.body.user.id}`)
+        .set("Authorization", `Bearer ${token}`);
+      expect(detailRes.status).toBe(200);
+      expect(detailRes.body.user.passwordHash).toBeUndefined();
+      expect(detailRes.body.user.password_hash).toBeUndefined();
+      expect(detailRes.body.user.emailHash).toBeUndefined();
+      expect(detailRes.body.user.email_hash).toBeUndefined();
+      expect(detailRes.body.user.emailEncrypted).toBeUndefined();
+      expect(detailRes.body.user.email_encrypted).toBeUndefined();
     });
 
     it("should return 401 when no token is provided", async () => {
