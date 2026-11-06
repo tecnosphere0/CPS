@@ -1,22 +1,28 @@
+import { Router } from "express";
 import { validateParams, idParamSchema } from "../../lib/validation.js";
-import { Router } from 'express';
-import { getHubSpotStatus, retryDeadLetterJob } from './hubspot.controller.js';
-import { processHubSpotJobs } from './hubspot.processor.js';
+import { verifyToken } from "../../middleware/auth.js";
+import { allowRoles } from "../../middleware/roleCheck.js";
+import { getHubSpotStatus, retryDeadLetterJob } from "./hubspot.controller.js";
+import { processHubSpotJobs } from "./hubspot.processor.js";
 
 const router = Router();
 
-router.get('/status', getHubSpotStatus);
+router.get("/status", verifyToken, allowRoles("super_admin"), getHubSpotStatus);
 
-router.post('/jobs/:id/retry', validateParams(idParamSchema), async (req, res) => {
-  // We expect this to be protected by standard CPS auth later or specifically authorized.
-  // For now, it delegates to controller.
-  await retryDeadLetterJob(req, res);
-});
+router.post(
+  "/jobs/:id/retry",
+  verifyToken,
+  allowRoles("super_admin"),
+  validateParams(idParamSchema),
+  async (req, res) => {
+    await retryDeadLetterJob(req, res);
+  }
+);
 
-router.get('/cron/sync', async (req, res) => {
+router.get("/cron/sync", async (req, res) => {
   const authHeader = req.headers.authorization;
   if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-    return res.status(401).json({ error: 'Unauthorized' });
+    return res.status(401).json({ error: "Unauthorized" });
   }
 
   try {

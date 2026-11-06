@@ -1,4 +1,5 @@
 import { Router, Request, Response } from "express";
+import { verifyToken } from "../middleware/auth.js";
 import { upload, handleMulterError } from "../middleware/upload.js";
 import { storageService } from "../services/storageService.js";
 import { asyncHandler } from "../lib/asyncHandler.js";
@@ -7,10 +8,11 @@ const router = Router();
 
 /**
  * POST /api/upload
- * Upload a single file to local storage via storageService
+ * Upload a single file to local storage via storageService (Authenticated)
  */
 router.post(
   "/",
+  verifyToken,
   upload.single("file"),
   handleMulterError,
   asyncHandler(async (req: Request, res: Response) => {
@@ -37,10 +39,11 @@ router.post(
 
 /**
  * POST /api/upload/multiple
- * Upload multiple files to local storage via storageService
+ * Upload multiple files to local storage via storageService (Authenticated)
  */
 router.post(
   "/multiple",
+  verifyToken,
   upload.array("files", 10),
   handleMulterError,
   asyncHandler(async (req: Request, res: Response) => {

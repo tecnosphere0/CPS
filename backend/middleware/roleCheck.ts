@@ -24,8 +24,8 @@ export const normalizeRole = (role?: string): string[] => {
   return [r];
 };
 
-export const allowRoles = (...roles: string[]) =>
-  (req: RoleRequest, res: Response, next: NextFunction) => {
+export const allowRoles = (...roles: string[]) => {
+  const middleware = (req: RoleRequest, res: Response, next: NextFunction) => {
     const userRoles = normalizeRole(req.user?.role);
     const normalizedTargetRoles = roles.flatMap(normalizeRole);
     const hasRole = userRoles.some((r) => normalizedTargetRoles.includes(r));
@@ -37,13 +37,16 @@ export const allowRoles = (...roles: string[]) =>
     }
     next();
   };
+  (middleware as any).allowedRoles = roles;
+  return middleware;
+};
 
 /**
  * CASL Permission Middleware
  * Checks whether the current user has the ability to perform `action` on `subject`
  */
-export const checkPermission = (action: Actions, subject: Subjects) =>
-  (req: RoleRequest, res: Response, next: NextFunction) => {
+export const checkPermission = (action: Actions, subject: Subjects) => {
+  const middleware = (req: RoleRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
       return res.status(401).json({ code: "UNAUTHORIZED", message: "Not authenticated" });
     }
@@ -51,14 +54,17 @@ export const checkPermission = (action: Actions, subject: Subjects) =>
     if (!ability.can(action, subject)) {
       return res.status(403).json({
         code: "FORBIDDEN",
-        message: `Forbidden: You do not have permission to ${action} ${subject}`,
+        message: `Forbidden: Cannot perform ${action} on ${subject}`,
       });
     }
     next();
   };
+  (middleware as any).permission = { action, subject };
+  return middleware;
+};
 
-export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[]) =>
-  async (req: RoleRequest, res: Response, next: NextFunction) => {
+export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[]) => {
+  const middleware = async (req: RoleRequest, res: Response, next: NextFunction) => {
     try {
       const userRoles = normalizeRole(req.user?.role);
       const normalizedTargetRoles = roles.flatMap(normalizeRole);
@@ -85,6 +91,10 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
       return next(err);
     }
   };
+  (middleware as any).allowedRoles = roles;
+  (middleware as any).clinicianScoped = true;
+  return middleware;
+};
 
 export const blockClinicianOnRota = (req: RoleRequest, res: Response, next: NextFunction) => {
   if (req.user?.role === "clinician") {
