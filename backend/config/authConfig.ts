@@ -28,11 +28,11 @@ export const authConfig = {
   features: {
     // TODO: [CPS to confirm] Confirm if refresh tokens should be supported alongside short-lived access tokens.
     // Default: true (allows seamless token renewal without re-entering credentials).
-    enableRefreshTokens: process.env.ENABLE_REFRESH_TOKENS !== "false", // default: true
+    enableRefreshTokens: process.env.ENABLE_REFRESH_TOKENS === "true", // default: false (spec: stateless JWT baseline)
 
     // TODO: [CPS to confirm] Confirm if logout must actively blacklist tokens before JWT expiration.
     // Default: true (in-memory / store token revocation list).
-    enableTokenBlacklist: process.env.ENABLE_TOKEN_BLACKLIST !== "false", // default: true
+    enableTokenBlacklist: process.env.ENABLE_TOKEN_BLACKLIST === "true", // default: false (spec: stateless token verification)
 
     // TODO: [CPS to confirm] Confirm maximum allowed concurrent active sessions / devices per user account.
     // Default: false (unlimited concurrent sessions unless enabled; capped at maxConcurrentSessions if true).
@@ -45,11 +45,11 @@ export const authConfig = {
 
     // TODO: [CPS to confirm] Confirm whether cookie-based authentication is preferred over Bearer Authorization headers.
     // Default: true (supports httpOnly Secure cookies).
-    enableCookieAuth: process.env.ENABLE_COOKIE_AUTH !== "false", // default: true
+    enableCookieAuth: process.env.ENABLE_COOKIE_AUTH === "true", // default: false (frontend uses Bearer token in Authorization header; open point 10)
 
     // TODO: [CPS to confirm] Confirm Double-Submit CSRF requirement for web clients using cookies.
     // Default: true when cookie auth is used.
-    enableCsrfValidation: process.env.CSRF_ENABLED !== "false", // default: true (ON by default whenever cookies are enabled)
+    enableCsrfValidation: process.env.CSRF_ENABLED === "true", // default: false (only required when cookie auth is enabled; open point 10)
   },
 
   // ─── 2. COOKIE & CSRF SECURITY (AUTH 01, AUTH 04) ──────────────────────────
@@ -124,10 +124,16 @@ export const authConfig = {
     "jwt",
     "authorization",
     "cookie",
+    "email",
+    "emailHash",
+    "email_hash",
+    "emailEncrypted",
+    "email_encrypted",
     "req.headers.authorization",
     "req.headers.cookie",
     "*.password",
     "*.passwordHash",
+    "*.email",
   ],
 
   // ─── 8. FINANCE DASHBOARD CONFIGURATION (AUTH 08) ──────────────────────────
