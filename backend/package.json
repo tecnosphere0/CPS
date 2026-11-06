@@ -10,7 +10,8 @@
     "test": "node --experimental-vm-modules ../node_modules/jest/bin/jest.js --runInBand --forceExit",
     "seed:clinician-rota": "tsx scripts/seed-clinician-rota-test.ts",
     "backfill:email-hashes": "tsx scripts/backfill-email-hashes.ts",
-    "routes:matrix": "tsx scripts/route-matrix.ts"
+    "routes:matrix": "tsx scripts/route-matrix.ts",
+    "gdpr:anonymise": "tsx scripts/gdpr-anonymise.ts"
   },
   "dependencies": {
     "@casl/ability": "^7.1.1",

@@ -215,7 +215,7 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     expect(res.status).toHaveBeenCalledWith(500);
   });
 
-  it("deleteUser: lines 484-488 soft deletes when hard delete fails on foreign key", async () => {
+  it("deleteUser: soft-deactivates user to preserve foreign keys (AUTH 11)", async () => {
     const testUser = await prisma.user.create({
       data: {
         fullName: "Delete Test",
@@ -226,7 +226,6 @@ describe("authController Defense-in-Depth Unit Tests", () => {
       },
     });
 
-    jest.spyOn(prisma.user, "delete").mockRejectedValueOnce(new Error("Foreign key violation"));
     const req: any = { params: { id: testUser.id }, headers: {}, socket: { remoteAddress: "127.0.0.1" } };
     const res = mockRes();
 
@@ -235,6 +234,7 @@ describe("authController Defense-in-Depth Unit Tests", () => {
 
     const updated = await prisma.user.findUnique({ where: { id: testUser.id } });
     expect(updated?.isActive).toBe(false);
+    expect(updated?.deactivatedAt).not.toBeNull();
 
     // Clean up
     await prisma.user.delete({ where: { id: testUser.id } });

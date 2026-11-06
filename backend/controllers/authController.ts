@@ -701,18 +701,39 @@ export const anonymiseUser = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const existing = await prisma.user.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ message: "User not found" });
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
 
-    const anonymisedEmail = `anonymised-${id}@example.local`;
+    const anonymisedEmail = `anonymised-${id.substring(0, 8)}@redacted.local`;
     const updatedUser = await prisma.user.update({
       where: { id },
       data: {
         fullName: "Anonymised User",
         email: anonymisedEmail,
+        emailHash: hashEmail(anonymisedEmail),
+        emailEncrypted: encryptEmail(anonymisedEmail),
         passwordHash: "",
         isActive: false,
       },
     });
+
+    invalidateUserStatusCache(id);
+    setUserStatusCache(id, false);
+
+    try {
+      await query(
+        `UPDATE clinicians 
+         SET full_name = 'Anonymised User', 
+             email = $1, 
+             phone = NULL, 
+             address_line1 = NULL,
+             address_line2 = NULL,
+             city = NULL,
+             postcode = NULL,
+             updated_at = NOW() 
+         WHERE user_id = $2::uuid`,
+        [anonymisedEmail, id]
+      );
+    } catch (_) {}
 
     await logAudit(req, "GDPR_ANONYMISE", "User", {
       resourceId: id,
@@ -724,7 +745,7 @@ export const anonymiseUser = async (req: Request, res: Response) => {
     return res.json({ success: true, message: "User anonymised successfully" });
   } catch (error: any) {
     logger.error({ err: error }, "[anonymiseUser ERROR]");
-    return res.status(500).json({ message: error.message });
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 

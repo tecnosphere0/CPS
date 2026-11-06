@@ -188,6 +188,17 @@ export const authConfig = {
     // Provisional default: null (retain indefinitely / keep forever until CPS confirms policy).
     retentionDays: process.env.AUDIT_RETENTION_DAYS ? parseInt(process.env.AUDIT_RETENTION_DAYS, 10) : null,
   },
+
+  // ─── 10. GDPR & DATA RETENTION (AUTH 12) ──────────────────────────────────
+  // TODO: [CPS to confirm] Specification leaves retention period open.
+  // NHS / Employment Law legal retention: rotas, shifts, compliance and payroll records must be retained for 7 years (2555 days).
+  // Leavers deactivated longer than retentionDays are eligible for anonymisation.
+  // Provisional default: 2555 days (7 years, CPS to confirm).
+  gdpr: {
+    retentionDays: parseInt(process.env.GDPR_RETENTION_DAYS || "2555", 10),
+    anonymisedName: "Anonymised User",
+    anonymisedEmailDomain: "redacted.local",
+  },
   horizontalScaling: {
     stateStore: process.env.STATE_STORE || "in-memory", // "in-memory" | "redis"
     redisUrl: process.env.REDIS_URL || undefined,

@@ -274,6 +274,7 @@ router.post  ("/users",               verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
+router.post  ("/users/:id/anonymise", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
 router.post  ("/roles",               verifyToken, allowRoles("super_admin"), validateBody(createRoleSchema), postRole);
 router.post  ("/permissions/seed",    verifyToken, allowRoles("super_admin"), seedPermissions);
 
