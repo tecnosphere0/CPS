@@ -8,7 +8,8 @@
 
 import { Request } from "express";
 import { query } from "../config/db.js";
-import { prisma } from "../lib/prisma.js";
+import { prisma, sanitizeAuditPayload } from "../lib/prisma.js";
+import { logger } from "../lib/logger.js";
 import { v4 as uuidv4 } from "uuid";
 
 const AUDIT_MODEL = "audit_log";
@@ -63,7 +64,7 @@ export const logAudit = async (
     const ip = opts.ip ?? getRequestIp(req);
     const userAgent = (req.headers?.["user-agent"] as string) || "";
 
-    // 1. Write to Module 01 Prisma audit_logs table
+    // 1. Write to Module 01 Prisma audit_logs table (sanitized)
     try {
       await prisma.auditLog.create({
         data: {
@@ -73,21 +74,25 @@ export const logAudit = async (
           entity: resource,
           entityId: opts.resourceId != null ? String(opts.resourceId) : null,
           ipAddress: ip,
-          before: opts.before ? opts.before : undefined,
-          after: opts.after ? opts.after : undefined,
+          before: opts.before ? sanitizeAuditPayload(opts.before) : undefined,
+          after: opts.after ? sanitizeAuditPayload(opts.after) : undefined,
           createdAt: new Date(),
         },
       });
     } catch (prismaErr: any) {
-      console.warn("[logAudit Prisma ERROR]", prismaErr.message);
+      logger.warn({ err: prismaErr }, "[logAudit Prisma WARNING]");
     }
 
-    // 2. Write to app_records for backward compatibility
+    // 2. Write to app_records for backward compatibility (sanitized)
+    const sanitizedDetail = opts.detail
+      ? String(opts.detail).replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+      : "";
+
     const legacyData = {
       action,
       resource,
       resourceId: opts.resourceId != null ? String(opts.resourceId) : null,
-      detail: opts.detail ?? "",
+      detail: sanitizedDetail,
       status: opts.status ?? "success",
 
       // Who
@@ -97,8 +102,8 @@ export const logAudit = async (
       userRole: req.user?.role || "system",
 
       // Diff
-      before: opts.before ?? null,
-      after: opts.after ?? null,
+      before: opts.before ? sanitizeAuditPayload(opts.before) : null,
+      after: opts.after ? sanitizeAuditPayload(opts.after) : null,
 
       // Context
       ip,
@@ -113,6 +118,6 @@ export const logAudit = async (
     );
   } catch (err: any) {
     // Never throw — audit must not crash the main request
-    console.error("[logAudit ERROR]", err.message);
+    logger.error({ err }, "[logAudit ERROR]");
   }
 };

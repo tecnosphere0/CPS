@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { hashEmail, encryptEmail, decryptEmail } from "../lib/crypto.js";
 import { Request, Response, NextFunction } from "express";
+import { logger } from "../lib/logger.js";
 /**
  * authController.ts - Module 01 Authentication & User Management
  *
@@ -59,20 +60,20 @@ async function verifyRecaptcha(token?: string, expectedAction = "login"): Promis
     const data = await res.json();
 
     if (!data.success) {
-      console.warn("[reCAPTCHA] Verification failed:", data["error-codes"]);
+      logger.warn({ errorCodes: data["error-codes"] }, "[reCAPTCHA] Verification failed");
       return false;
     }
     if (expectedAction && data.action && data.action !== expectedAction) {
-      console.warn(`[reCAPTCHA] Action mismatch: expected "${expectedAction}", got "${data.action}"`);
+      logger.warn({ expectedAction, action: data.action }, "[reCAPTCHA] Action mismatch");
       return false;
     }
     if (typeof data.score === "number" && data.score < RECAPTCHA_SCORE_THRESHOLD) {
-      console.warn(`[reCAPTCHA] Score too low: ${data.score} (threshold ${RECAPTCHA_SCORE_THRESHOLD})`);
+      logger.warn({ score: data.score, threshold: RECAPTCHA_SCORE_THRESHOLD }, "[reCAPTCHA] Score too low");
       return false;
     }
     return true;
   } catch (err: any) {
-    console.error("[reCAPTCHA] Network error during verification:", err.message);
+    logger.error({ err }, "[reCAPTCHA] Network error during verification");
     return false;
   }
 }
@@ -252,7 +253,7 @@ export const login = async (req: Request, res: Response) => {
       user: authUser,
     });
   } catch (error: any) {
-    console.error("[login ERROR]", error.message);
+    logger.error({ err: error }, "[login ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -308,7 +309,7 @@ export const getAllUsers = async (req: Request, res: Response) => {
 
     return res.json({ success: true, users: formattedUsers });
   } catch (error: any) {
-    console.error("[getAllUsers ERROR]", error.message);
+    logger.error({ err: error }, "[getAllUsers ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -328,7 +329,7 @@ export const getUserById = async (req: Request, res: Response) => {
     }
     return res.json({ success: true, user: safe });
   } catch (error: any) {
-    console.error("[getUserById ERROR]", error.message);
+    logger.error({ err: error }, "[getUserById ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -382,7 +383,7 @@ export const createUser = async (req: Request, res: Response) => {
         await sendWelcomeEmail({ name: user.fullName, email: user.email, password, role: user.role });
       }
     } catch (emailError: any) {
-      console.warn("[createUser EMAIL WARNING]", emailError.message);
+      logger.warn({ err: emailError }, "[createUser EMAIL WARNING]");
     }
 
     const linkedClinicianId =
@@ -403,7 +404,7 @@ export const createUser = async (req: Request, res: Response) => {
     }
     return res.status(201).json({ success: true, user: safe });
   } catch (error: any) {
-    console.error("[createUser ERROR]", error.message);
+    logger.error({ err: error }, "[createUser ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -491,7 +492,7 @@ export const updateUser = async (req: Request, res: Response) => {
     }
     return res.json({ success: true, user: safe });
   } catch (error: any) {
-    console.error("[updateUser ERROR]", error.message);
+    logger.error({ err: error }, "[updateUser ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -521,7 +522,7 @@ export const deleteUser = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "User deleted" });
   } catch (error: any) {
-    console.error("[deleteUser ERROR]", error.message);
+    logger.error({ err: error }, "[deleteUser ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -553,7 +554,7 @@ export const anonymiseUser = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "User anonymised successfully" });
   } catch (error: any) {
-    console.error("[anonymiseUser ERROR]", error.message);
+    logger.error({ err: error }, "[anonymiseUser ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -594,7 +595,7 @@ export const changePassword = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "Password changed successfully" });
   } catch (error: any) {
-    console.error("[changePassword ERROR]", error.message);
+    logger.error({ err: error }, "[changePassword ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };
@@ -625,7 +626,7 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "Password updated successfully" });
   } catch (error: any) {
-    console.error("[adminChangeUserPassword ERROR]", error.message);
+    logger.error({ err: error }, "[adminChangeUserPassword ERROR]");
     return res.status(500).json({ message: error.message });
   }
 };

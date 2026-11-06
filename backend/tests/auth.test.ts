@@ -517,6 +517,93 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         }
       }
     });
+
+    it("Pino logger redacts password, email, and tokens; stdout/stderr captures contain 0 credentials (AUTH 02)", async () => {
+      const logs: string[] = [];
+      const { default: pino } = await import("pino");
+      const testPino = pino(
+        {
+          redact: {
+            paths: authConfig.redactKeys,
+            censor: "[REDACTED]",
+          },
+        },
+        {
+          write: (msg: string) => {
+            logs.push(msg);
+          },
+        }
+      );
+
+      testPino.info(
+        {
+          email: "superadmin@coreprescribing.co.uk",
+          password: "SuperAdmin@123",
+          token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.dummy",
+          user: {
+            email: "superadmin@coreprescribing.co.uk",
+            passwordHash: "$2a$12$dummyhashforredactiontest12345678901234567890",
+          },
+        },
+        "User authentication attempted"
+      );
+
+      const combinedLogs = logs.join("\n");
+      expect(combinedLogs).not.toContain("SuperAdmin@123");
+      expect(combinedLogs).not.toContain("superadmin@coreprescribing.co.uk");
+      expect(combinedLogs).not.toContain("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9");
+      expect(combinedLogs).toContain("[REDACTED]");
+    });
+
+    it("login execution does not leak email, password, or token into stdout/stderr (AUTH 02)", async () => {
+      const stdoutSpy = jest.spyOn(process.stdout, "write").mockImplementation(() => true as any);
+      const stderrSpy = jest.spyOn(process.stderr, "write").mockImplementation(() => true as any);
+
+      try {
+        const res = await request(app)
+          .post("/api/auth/login")
+          .send({
+            email: "superadmin@coreprescribing.co.uk",
+            password: testPassword,
+          });
+
+        expect(res.status).toBe(200);
+        expect(res.body.token).toBeDefined();
+
+        const calls = [
+          ...stdoutSpy.mock.calls.map((c) => String(c[0])),
+          ...stderrSpy.mock.calls.map((c) => String(c[0])),
+        ].join("\n");
+
+        expect(calls).not.toContain(testPassword);
+        expect(calls).not.toContain("superadmin@coreprescribing.co.uk");
+        expect(calls).not.toContain(res.body.token);
+      } finally {
+        stdoutSpy.mockRestore();
+        stderrSpy.mockRestore();
+      }
+    });
+
+    it("audit_logs rows must contain 0 plain emails and 0 password hashes (AUTH 02)", async () => {
+      const allAuditLogs = await prisma.auditLog.findMany({
+        take: 50,
+        orderBy: { createdAt: "desc" },
+      });
+
+      for (const entry of allAuditLogs) {
+        const rawEntry = JSON.stringify(entry);
+        expect(rawEntry).not.toContain("SuperAdmin@123");
+        expect(rawEntry).not.toMatch(/\$2[aby]\$\d+\$[./A-Za-z0-9]{53}/); // bcrypt pattern
+        if (entry.before && typeof entry.before === "object") {
+          expect((entry.before as any).passwordHash).not.toMatch(/\$2[aby]\$/);
+          expect((entry.before as any).email).not.toContain("@coreprescribing.co.uk");
+        }
+        if (entry.after && typeof entry.after === "object") {
+          expect((entry.after as any).passwordHash).not.toMatch(/\$2[aby]\$/);
+          expect((entry.after as any).email).not.toContain("@coreprescribing.co.uk");
+        }
+      }
+    });
   });
 
   describe("8. Automatic Audit Trail (Prisma Client Extension)", () => {

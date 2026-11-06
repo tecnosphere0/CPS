@@ -5,6 +5,7 @@ import { prisma } from "../lib/prisma.js";
 import { attachClinicianIdToUser } from "../lib/clinicianLink.js";
 import { defineAbilityFor, AppAbility } from "../lib/permissions.js";
 import authConfig from "../config/authConfig.js";
+import { logger } from "../lib/logger.js";
 
 export interface AuthRequest extends Request {
   user?: any;
@@ -119,7 +120,7 @@ export const optionalAuth = async (req: AuthRequest, res: Response, next: NextFu
       req.ability = defineAbilityFor(linkedUser as any);
     }
   } catch (error: any) {
-    console.warn("[optionalAuth] Token validation failed:", error.message);
+    logger.warn({ err: error }, "[optionalAuth] Token validation failed");
   }
   return next();
 };
