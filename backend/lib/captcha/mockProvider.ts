@@ -20,6 +20,9 @@ export class MockCaptchaProvider implements CaptchaProvider {
         "CRITICAL SECURITY ERROR: MockCaptchaProvider cannot run in NODE_ENV=production. Configure a real provider (google_recaptcha_v3, cloudflare_turnstile, or hcaptcha)."
       );
     }
+    if (token === "invalid-captcha-token") {
+      return { success: false, errorCodes: ["invalid-mock-token"] };
+    }
     return { success: true, score: 0.9 };
   }
 }

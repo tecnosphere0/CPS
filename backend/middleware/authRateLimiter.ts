@@ -140,6 +140,21 @@ export function clearFailedLogin(ip: string): void {
   failedAttempts.delete(ip);
 }
 
+export function getActiveLockedIps(): string[] {
+  const now = Date.now();
+  const locked: string[] = [];
+  for (const [ip, record] of failedAttempts.entries()) {
+    if (record.blockedUntil && record.blockedUntil > now) {
+      locked.push(ip);
+    }
+  }
+  return locked;
+}
+
+export function resetAllFailedLogins(): void {
+  failedAttempts.clear();
+}
+
 /**
  * Express middleware to enforce IP block on sensitive auth routes.
  * Returns 429 with standard Retry-After header and detailed lockout response.

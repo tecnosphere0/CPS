@@ -22,18 +22,33 @@ export const authConfig = {
   // In production behind AWS ALB (Application Load Balancer), trust proxy should be set to 1
   // (or specific VPC subnet CIDR) so Express safely extracts the real client IP into req.ip
   // from the rightmost untrusted hop in X-Forwarded-For, preventing client IP header spoofing.
-  trustProxy: process.env.TRUST_PROXY
-    ? isNaN(Number(process.env.TRUST_PROXY))
-      ? process.env.TRUST_PROXY
-      : Number(process.env.TRUST_PROXY)
-    : 1,
+  // Reverse proxy trust setting (environment driven).
+  // Default is 0 (or false) — trust NO reverse proxy headers (direct connections / safe dev).
+  // When running directly (e.g. npm run dev on port 5000), trustProxy = 0 ensures clients
+  // cannot spoof X-Forwarded-For headers to bypass IP rate limits (req.ip uses direct socket remoteAddress).
+  // When running behind Docker Nginx (1 hop), TRUST_PROXY must be set to 1 in deployment/docker/docker-compose.yml.
+  //
+  // TODO: [CPS / AWS Deployment]
+  // In AWS behind an Application Load Balancer (ALB) or CloudFront + ALB:
+  // - Set TRUST_PROXY=1 if Node runs directly behind AWS ALB (1 hop).
+  // - Set TRUST_PROXY=2 (or specific VPC CIDR e.g. "10.0.0.0/16") if CloudFront fronts the ALB.
+  // - Express extracts real client IP from rightmost untrusted hop, preventing client spoofing.
+  trustProxy: process.env.TRUST_PROXY !== undefined
+    ? (process.env.TRUST_PROXY === "true"
+        ? true
+        : process.env.TRUST_PROXY === "false"
+        ? false
+        : isNaN(Number(process.env.TRUST_PROXY))
+        ? process.env.TRUST_PROXY
+        : Number(process.env.TRUST_PROXY))
+    : 0,
 
   // ─── 1. SESSION MANAGEMENT & EXTENSIONS (AUTH 04) ──────────────────────────
   // TODO: [CPS to confirm] Confirm final session length, idle timeout, and session extension features.
   // Appendix A Section 04 specifies stateless JWT; SOW 4.1 specifies session management.
   session: {
-    jwtExpiresIn: process.env.JWT_EXPIRES_IN || "8h",
-    refreshTokenExpiresIn: "7d",
+    jwtExpiresIn: process.env.JWT_EXPIRES_IN || "8h", // provisional, CPS to confirm (Open Point 3)
+    refreshTokenExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN || "7d",
   },
 
   // Switchable features added beyond the baseline spec (AUTH 04 extensions)
@@ -84,10 +99,10 @@ export const authConfig = {
   // the user must complete a CAPTCHA and the IP is temporarily blocked."
   // CPS confirmed 5 attempts on 18 October 2026.
   rateLimiting: {
-    windowMs: 15 * 60 * 1000, // 15 minutes
+    windowMs: (parseInt(process.env.LOGIN_WINDOW_MINUTES || "15", 10)) * 60 * 1000, // 15 minutes (in spec)
     maxFailedAttempts: 5,     // 5 failed attempts per IP
     // TODO: [CPS to confirm] Confirm temporary block duration after 5 failed attempts (defaulting to 15m window).
-    blockDurationMs: 15 * 60 * 1000, // 15 minutes lockout
+    blockDurationMs: (parseInt(process.env.LOGIN_BLOCK_MINUTES || "15", 10)) * 60 * 1000, // provisional, CPS to confirm (Open Point 4)
     standardEndpointLimit: 100, // General requests per minute per IP
   },
 
@@ -112,16 +127,19 @@ export const authConfig = {
   ],
 
   // ─── 6. PASSWORD RULES (AUTH 02, AUTH 03) ──────────────────────────────────
-  // TODO: [CPS to confirm] Confirm password complexity policy and reset link expiry.
-  // SOW 4.1 names Password Management but does not describe password policy.
+  // TODO: [CPS to confirm - Open Point 1] Password complexity policy is NOT specified in Module 01 spec.
+  // Values below are provisional (CPS to confirm). Configurable via environment variables.
+  // Enforced at: createUser (admin), changePassword (user), adminChangeUserPassword (admin).
+  // Existing users: grandfathered in; existing password hashes are not evaluated until password change.
+
   passwordPolicy: {
-    minLength: 8,
-    requireUppercase: true,
-    requireLowercase: true,
-    requireNumber: true,
-    requireSpecialChar: true,
-    bcryptRounds: 12,
-    resetTokenExpiresInHours: 24, // Reset token expiry
+    minLength: parseInt(process.env.PASSWORD_MIN_LENGTH || "8", 10),
+    requireUppercase: process.env.PASSWORD_REQUIRE_UPPERCASE !== "false",
+    requireLowercase: process.env.PASSWORD_REQUIRE_LOWERCASE !== "false",
+    requireNumber: process.env.PASSWORD_REQUIRE_NUMBER !== "false",
+    requireSpecialChar: process.env.PASSWORD_REQUIRE_SPECIAL !== "false",
+    bcryptRounds: parseInt(process.env.BCRYPT_ROUNDS || "12", 10),
+    resetTokenExpiresInHours: parseInt(process.env.PASSWORD_RESET_TOKEN_EXPIRES_HOURS || "24", 10), // Reset token expiry
   },
 
   // ─── 7. LOG REDACTION (AUTH 02, AUTH 14) ───────────────────────────────────
