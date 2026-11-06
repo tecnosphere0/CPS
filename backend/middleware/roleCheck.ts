@@ -100,7 +100,7 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
 
       if (String(clinician.user || "") !== String(req.user?._id || req.user?.id || "")) {
         logAudit(req, "ACCESS_DENIED", "ClinicianScope", {
-          resourceId: clinicianId,
+          resourceId: String(clinicianId),
           detail: `Access denied: attempt to access another clinician record`,
           status: "forbidden",
           before: { user: req.user?._id || req.user?.id, requestedClinician: clinicianId },
