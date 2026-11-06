@@ -183,24 +183,18 @@ export async function seedDefaultRolesAndPermissions(): Promise<void> {
       },
     });
 
+    // Ensure canonical role permissions are cleanly reset to defaults
+    await prisma.rolePermission.deleteMany({
+      where: { roleId: role.id },
+    });
+
     for (const p of roleDef.permissions) {
-      await prisma.rolePermission.upsert({
-        where: {
-          roleId_action_subject_inverted: {
-            roleId: role.id,
-            action: p.action,
-            subject: p.subject,
-            inverted: Boolean(p.inverted),
-          },
-        },
-        create: {
+      await prisma.rolePermission.create({
+        data: {
           roleId: role.id,
           action: p.action,
           subject: p.subject,
           inverted: Boolean(p.inverted),
-          conditions: p.conditions || {},
-        },
-        update: {
           conditions: p.conditions || {},
         },
       });
