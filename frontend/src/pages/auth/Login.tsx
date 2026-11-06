@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { GoogleReCaptchaProvider, useGoogleReCaptcha } from "react-google-recaptcha-v3";
 import { useAuth } from "../../context/AuthContext";
+import { authService } from "../../services/api";
 import ForceChangePassword from "./ForceChangePassword";
 
 const LoginForm: React.FC = () => {
@@ -24,14 +25,42 @@ const LoginForm: React.FC = () => {
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Poll server lock status (source of truth across tabs and page reloads)
+  const checkLockStatus = useCallback(async () => {
+    try {
+      const res = await authService.getLockStatus();
+      if (res.data?.locked) {
+        setIsRateLimited(true);
+        setCountdown(res.data.retryAfterSeconds);
+        setError("Too many failed login attempts. Your IP has been temporarily blocked for 15 minutes.");
+      } else if (isRateLimited) {
+        setIsRateLimited(false);
+        setCountdown(0);
+        setError("");
+      }
+    } catch {
+      // Non-blocking network check
+    }
+  }, [isRateLimited]);
+
+  // Check on mount and on window focus (syncs tabs)
+  useEffect(() => {
+    checkLockStatus();
+    const handleFocus = () => {
+      checkLockStatus();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, [checkLockStatus]);
+
   useEffect(() => {
     if (isRateLimited && countdown > 0) {
       timerRef.current = setInterval(() => {
         setCountdown(c => {
           if (c <= 1) {
             if (timerRef.current) clearInterval(timerRef.current);
-            setIsRateLimited(false);
-            setError("");
+            // Verify with server that lockout is actually released
+            checkLockStatus();
             return 0;
           }
           return c - 1;
@@ -41,7 +70,7 @@ const LoginForm: React.FC = () => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [isRateLimited, countdown]);
+  }, [isRateLimited, countdown, checkLockStatus]);
 
   const fmtCountdown = (secs: number) => {
     const m = Math.floor(secs / 60).toString().padStart(2, "0");
@@ -82,16 +111,14 @@ const LoginForm: React.FC = () => {
         navigate(result.redirectTo || "/dashboard");
       }
     } catch (err: any) {
-      // v3 has no widget/ref to reset — a fresh token is generated on every submit anyway
-
       const status  = err.response?.status;
       const message = err.response?.data?.message || err.message || "Invalid email or password";
 
-      toast.error(message);
-
+      // Show ONLY one error message (inline alert). No redundant toast.error on login failure.
       if (status === 429) {
+        const retrySecs = err.response?.data?.retryAfterSeconds || 900;
         setIsRateLimited(true);
-        setCountdown(15 * 60);
+        setCountdown(retrySecs);
         setError(message);
       } else {
         setError(message);
@@ -179,43 +206,52 @@ const LoginForm: React.FC = () => {
           </div>
         </div>
 
-        {/* RIGHT PANEL */}
-        <div className="flex-1 flex flex-col justify-center items-center px-5 sm:px-8 md:px-12 py-8 bg-white relative overflow-y-auto">
+        {/* RIGHT PANEL - BUG C FIX: Uses flex-col items-center without justify-center on the scroll wrapper, and my-auto on the card to prevent top clipping */}
+        <div className="flex-1 flex flex-col items-center px-5 sm:px-8 md:px-12 py-8 bg-white relative overflow-y-auto min-h-screen">
           <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(ellipse 80% 60% at 70% 10%,rgba(37,99,235,0.04) 0%,transparent 60%)" }} />
-          <div className="w-full max-w-md relative z-10">
+          <div className="w-full max-w-md relative z-10 my-auto py-6">
 
             <div className="flex items-center justify-center mb-8 lg:hidden">
-              <img src="https://coreprescribingsolutions.co.uk/wp-content/themes/core-prescribing/images/core-prescribing-logo.png" alt="CPS" className="h-14 w-auto object-contain" />
+              <img src="https://coreprescribing.co.uk/wp-content/themes/core-prescribing/images/core-prescribing-logo.png" alt="CPS" className="h-14 w-auto object-contain" />
             </div>
 
-            <div className="mb-8">
+            <div className="mb-6">
               <div className="w-12 h-1 rounded mb-3" style={{ background: "linear-gradient(90deg,#2563eb,#bfdbfe)" }} />
               <h2 className="fp text-3xl sm:text-4xl font-bold text-gray-900 mb-2 tracking-tight">Welcome back</h2>
               <p className="text-slate-500 text-sm sm:text-base">Sign in to your CPS Intranet account</p>
             </div>
 
-            {error && (
-              <div className={`mb-5 px-4 py-3 rounded-xl border shake ${isRateLimited ? "bg-orange-50 border-orange-200" : "bg-red-50 border-red-200"} flex items-start gap-3`}>
-                {isRateLimited ? (
-                  <svg className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                  </svg>
-                ) : (
-                  <svg className="w-4 h-4 text-red-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                )}
-                <div className="flex-1">
-                  <p className={`text-sm font-semibold ${isRateLimited ? "text-orange-700" : "text-red-700"}`}>{error}</p>
-                  {isRateLimited && countdown > 0 && (
-                    <div className="flex items-center gap-2 mt-2">
-                      <div className="w-2 h-2 rounded-full bg-orange-500 countdown-ring" />
-                      <p className="text-xs text-orange-600 font-mono font-bold">Try again in {fmtCountdown(countdown)}</p>
-                    </div>
+            {/* Stable Accessible Error Banner with role="alert" */}
+            <div className="min-h-[58px] mb-4 flex items-center">
+              {error ? (
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  className={`w-full px-4 py-3 rounded-xl border shake transition-all duration-200 ${
+                    isRateLimited ? "bg-orange-50 border-orange-200" : "bg-red-50 border-red-200"
+                  } flex items-start gap-3`}
+                >
+                  {isRateLimited ? (
+                    <svg className="w-4 h-4 text-orange-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                    </svg>
+                  ) : (
+                    <svg className="w-4 h-4 text-red-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
                   )}
+                  <div className="flex-1">
+                    <p className={`text-sm font-semibold ${isRateLimited ? "text-orange-700" : "text-red-700"}`}>{error}</p>
+                    {isRateLimited && countdown > 0 && (
+                      <div className="flex items-center gap-2 mt-2">
+                        <div className="w-2 h-2 rounded-full bg-orange-500 countdown-ring" />
+                        <p className="text-xs text-orange-600 font-mono font-bold">Try again in {fmtCountdown(countdown)}</p>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              ) : null}
+            </div>
 
             <form onSubmit={handleSubmit}>
               {/* Email */}
@@ -268,7 +304,8 @@ const LoginForm: React.FC = () => {
                 <a href="/forgot-password" className="text-sm text-blue-600 font-semibold hover:text-blue-800 hover:underline transition-colors">Forgot password?</a>
               </div>
 
-              {/* No visible reCAPTCHA widget in v3 — verification runs invisibly on submit */}
+              {/* CAPTCHA Widget Slot (AUTH 05) */}
+              <div id="captcha-container" className="my-2 empty:hidden" />
 
               {/* Submit */}
               <button
@@ -290,7 +327,7 @@ const LoginForm: React.FC = () => {
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                       </svg>
-                      <span>Locked — {fmtCountdown(countdown)}</span>
+                      <span>Locked ({fmtCountdown(countdown)})</span>
                     </>
                   ) : (
                     <>
@@ -344,5 +381,3 @@ const Login: React.FC = () => (
 );
 
 export default Login;
-
-

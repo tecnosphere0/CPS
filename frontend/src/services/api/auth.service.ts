@@ -6,6 +6,12 @@ export interface AuthLoginResponse {
   user: Record<string, unknown>;
 }
 
+export interface LockStatusResponse {
+  locked: boolean;
+  blockedUntil: string | null;
+  retryAfterSeconds: number;
+}
+
 export interface UserData {
   id?: string;
   email?: string;
@@ -15,6 +21,8 @@ export interface UserData {
 export const authService = {
   login: (email: string, password: string, recaptchaToken?: string): Promise<AxiosResponse<AuthLoginResponse>> =>
     apiClient.post("/auth/login", { email, password, recaptchaToken }),
+
+  getLockStatus: (): Promise<AxiosResponse<LockStatusResponse>> => apiClient.get("/auth/lock-status"),
 
   logout: (): Promise<AxiosResponse<void>> => apiClient.post("/auth/logout"),
 
