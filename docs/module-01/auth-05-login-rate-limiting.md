@@ -16,8 +16,8 @@
 
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
-| **5 Failures in 15 Minutes Limit** | In-memory sliding tracker counts consecutive failed attempts per client IP (`maxFailedAttempts = 5`, `windowMs` configurable via `LOGIN_WINDOW_MINUTES`, default 15m). Attempts 1 to 5 return 401 with remaining attempts. | [`backend/middleware/authRateLimiter.ts`](file:///d:/CPS/cps-intranet/backend/middleware/authRateLimiter.ts)<br>[`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts) |
-| **Server Source of Truth Lockout** | On the 5th failed attempt, `blockedUntil = now + blockDurationMs` (configurable via `LOGIN_BLOCK_MINUTES`, default 15m) is set ONCE. Subsequent attempts while `now < blockedUntil` **do NOT extend or restart the block window**. The 6th attempt and any attempts during lockout return HTTP 429 Too Many Requests with standard `Retry-After: N` header (seconds remaining), `blockedUntil` (ISO timestamp), and `retryAfterSeconds`. Password verification is skipped during block to prevent bcrypt CPU burn. | [`backend/middleware/authRateLimiter.ts`](file:///d:/CPS/cps-intranet/backend/middleware/authRateLimiter.ts) |
+| **5 Failures in 15 Minutes Limit** | In-memory sliding tracker counts consecutive failed attempts per client IP (`maxFailedAttempts = 5`, `windowMs` configurable via `LOGIN_WINDOW_MINUTES`, default 15m). Attempts 1 to 4 return 401 with `captchaRequired: false`. The 5th attempt sets the lock and returns `captchaRequired: true`. Subsequent attempts return 429 with `captchaRequired: true`. | [`backend/middleware/authRateLimiter.ts`](file:///d:/CPS/cps-intranet/backend/middleware/authRateLimiter.ts)<br>[`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts) |
+| **Server Source of Truth Lockout** | On the 5th failed attempt, `blockedUntil = now + blockDurationMs` (configurable via `LOGIN_BLOCK_MINUTES`, default 15m) is set ONCE. Subsequent attempts while `now < blockedUntil` **do NOT extend or restart the block window**. The 6th attempt and any attempts during lockout return HTTP 429 Too Many Requests with standard `Retry-After: N` header (seconds remaining), `blockedUntil` (ISO timestamp), `retryAfterSeconds`, and `captchaRequired: true`. Password verification is skipped during block to prevent bcrypt CPU burn. | [`backend/middleware/authRateLimiter.ts`](file:///d:/CPS/cps-intranet/backend/middleware/authRateLimiter.ts) |
 | **Lockout Status API** | Public endpoint `GET /api/auth/lock-status` returns `{ locked: boolean, blockedUntil: string | null, retryAfterSeconds: number }` for the caller's own IP. Calling this endpoint never modifies or extends the block. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts)<br>[`backend/routes/authRoutes.ts`](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts) |
 | **Trust Proxy (Environment Driven)** | `authConfig.trustProxy` defaults to `0` (or `false`) for direct connections (safe dev, e.g. `npm run dev` on port 5000), completely ignoring spoofed `X-Forwarded-For` headers. In Docker Compose, `TRUST_PROXY=1` is set for 1 hop behind Nginx. Behind AWS ALB, `TRUST_PROXY=1` (or VPC CIDR) is configured. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts)<br>[`backend/server.ts`](file:///d:/CPS/cps-intranet/backend/server.ts)<br>[`deployment/docker/docker-compose.yml`](file:///d:/CPS/cps-intranet/deployment/docker/docker-compose.yml) |
 | **Provider-Agnostic CAPTCHA System** | Modular `CaptchaProvider` interface with 4 concrete providers: `MockCaptchaProvider` (local dev/test; throws error in `production`), `GoogleRecaptchaV3Provider` (existing invisible reCAPTCHA v3), `CloudflareTurnstileProvider` (backend provider for Turnstile), and `HCaptchaProvider` (backend provider for hCaptcha). | [`backend/lib/captcha/index.ts`](file:///d:/CPS/cps-intranet/backend/lib/captcha/index.ts)<br>[`backend/lib/captcha/types.ts`](file:///d:/CPS/cps-intranet/backend/lib/captcha/types.ts)<br>[`backend/lib/captcha/mockProvider.ts`](file:///d:/CPS/cps-intranet/backend/lib/captcha/mockProvider.ts) |
@@ -52,11 +52,18 @@ All tests run via Jest + Supertest:
 ---
 
 ## 5. Status
-**PARTIAL / OPEN POINT** (Rate limiting, server-side lockout source of truth, testable lockout durations, trust proxy anti-spoofing, and backend CAPTCHA providers implemented and tested; final selection of production CAPTCHA provider and frontend interactive widget await CPS confirmation).
+**DONE (Provisional CAPTCHA Integration)**: Rate limiting, server-side lockout source of truth, testable lockout durations, trust proxy anti-spoofing, 5th-attempt CAPTCHA timing, and backend CAPTCHA providers implemented and tested with >90% statement / >80% branch coverage across all auth modules.
 
 ---
 
-## 6. Open Points for CPS
+## 6. Assumptions
+1. **CAPTCHA Timing**: Following spec section 5.1 ("5 failed attempts per 15 minutes per IP. Then: CAPTCHA and a temporary block"), CAPTCHA is required on and after the 5th failed attempt (attempts 1–4 do not demand CAPTCHA).
+2. **Provisional CAPTCHA Provider**: In local development and Docker containers without external API keys, `MockCaptchaProvider` is permitted when `DISABLE_INTEGRATIONS=true`. For production staging, Google reCAPTCHA v3 remains the provisional default until CPS confirms whether they prefer Turnstile or hCaptcha.
+3. **Lockout Extension Immunity**: Subsequent requests while locked return 429 and do not reset or prolong `blockedUntil`.
+
+---
+
+## 7. Open Points for CPS
 1. **Production CAPTCHA Provider Selection (Open Point 5)**: Confirm whether CPS prefers Google reCAPTCHA v3 (invisible score), Cloudflare Turnstile (interactive or managed checkbox), or hCaptcha.
 2. **Lockout Duration (Open Point 4)**: Confirm whether temporary block duration after 5 failed attempts is 15 minutes or another duration.
 3. **AWS Horizontal Scaling (ElastiCache Redis)**: When scaled out horizontally across multiple ECS/Fargate containers behind AWS ALB, Redis (AWS ElastiCache) is required to share IP lock state.

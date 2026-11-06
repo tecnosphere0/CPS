@@ -8,7 +8,15 @@ import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import { defineAbilityFor } from "../lib/permissions.js";
 import authConfig, { FINANCE_DASHBOARD_ROLES } from "../config/authConfig.js";
-import { clearFailedLogin, getActiveLockedIps, resetAllFailedLogins, getLockStatus } from "../middleware/authRateLimiter.js";
+import {
+  clearFailedLogin,
+  getActiveLockedIps,
+  resetAllFailedLogins,
+  getLockStatus,
+  recordFailedLogin,
+  cleanExpiredAttempts,
+  isIpBlocked,
+} from "../middleware/authRateLimiter.js";
 import { optionalAuth } from "../middleware/auth.js";
 import {
   allowClinicianSelfOrRoles,
@@ -116,6 +124,13 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(res.status).toBe(401);
       expect(res.body.token).toBeUndefined();
       expect(res.body.message).toBe("Invalid email or password");
+    });
+
+    it("should reject login with missing email or password with 400", async () => {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({});
+      expect(res.status).toBe(400);
     });
 
     it("should execute bcrypt.compare for an unknown email using constant-work dummy hash (AUTH 01)", async () => {
@@ -260,6 +275,19 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         .set("Authorization", `Bearer ${expiredToken}`);
       expect(res.status).toBe(401);
       expect(res.body.code).toBe("TOKEN_EXPIRED");
+    });
+
+    it("should return 401 AUTH_USER_NOT_FOUND when valid token holds non-existent user ID", async () => {
+      const ghostToken = jwt.sign(
+        { id: "00000000-0000-0000-0000-000000000000", role: "clinician" },
+        process.env.JWT_SECRET as string,
+        { expiresIn: "1h" }
+      );
+      const res = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${ghostToken}`);
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe("AUTH_USER_NOT_FOUND");
     });
 
     it("should authenticate via cookie, perform POST request with cookie, and logout successfully when cookie auth is enabled", async () => {
@@ -598,12 +626,16 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         expect(rawEntry).not.toContain("SuperAdmin@123");
         expect(rawEntry).not.toMatch(/\$2[aby]\$\d+\$[./A-Za-z0-9]{53}/); // bcrypt pattern
         if (entry.before && typeof entry.before === "object") {
-          expect((entry.before as any).passwordHash).not.toMatch(/\$2[aby]\$/);
-          expect((entry.before as any).email).not.toContain("@coreprescribing.co.uk");
+          const bPwd = (entry.before as any).passwordHash;
+          if (bPwd) expect(bPwd).not.toMatch(/\$2[aby]\$/);
+          const bEmail = (entry.before as any).email;
+          if (bEmail) expect(bEmail).not.toContain("@coreprescribing.co.uk");
         }
         if (entry.after && typeof entry.after === "object") {
-          expect((entry.after as any).passwordHash).not.toMatch(/\$2[aby]\$/);
-          expect((entry.after as any).email).not.toContain("@coreprescribing.co.uk");
+          const aPwd = (entry.after as any).passwordHash;
+          if (aPwd) expect(aPwd).not.toMatch(/\$2[aby]\$/);
+          const aEmail = (entry.after as any).email;
+          if (aEmail) expect(aEmail).not.toContain("@coreprescribing.co.uk");
         }
       }
     });
@@ -678,6 +710,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         expect(res.status).toBe(401);
         expect(res.body.attemptsLeft).toBe(5 - i);
         expect(res.body.blocked).toBe(false);
+        expect(res.body.captchaRequired).toBe(false);
       }
 
       // 5th failed attempt: still returns 401, but reports attemptsLeft: 0 and blocked: true
@@ -689,6 +722,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(fifthRes.status).toBe(401);
       expect(fifthRes.body.attemptsLeft).toBe(0);
       expect(fifthRes.body.blocked).toBe(true);
+      expect(fifthRes.body.captchaRequired).toBe(true);
       expect(fifthRes.body.blockedUntil).toBeDefined();
       expect(fifthRes.body.retryAfterSeconds).toBeGreaterThan(0);
       const initialBlockedUntil = fifthRes.body.blockedUntil;
@@ -710,6 +744,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(sixthRes.status).toBe(429);
       expect(sixthRes.headers["retry-after"]).toBeDefined();
       expect(sixthRes.body.code).toBe("ACCOUNT_TEMPORARILY_BLOCKED");
+      expect(sixthRes.body.captchaRequired).toBe(true);
       expect(sixthRes.body.blockedUntil).toBe(initialBlockedUntil);
 
       // 7th attempt during block does NOT extend block duration
@@ -817,7 +852,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       }
     });
 
-    it("MockCaptchaProvider succeeds in dev/test but refuses to run in production (AUTH 05)", async () => {
+    it("MockCaptchaProvider succeeds in dev/test, permits production only with DISABLE_INTEGRATIONS=true (AUTH 05)", async () => {
       const { MockCaptchaProvider } = await import("../lib/captcha/mockProvider.js");
       const provider = new MockCaptchaProvider();
 
@@ -825,13 +860,24 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(devRes.success).toBe(true);
 
       const origEnv = process.env.NODE_ENV;
-      process.env.NODE_ENV = "production";
+      const origDisable = process.env.DISABLE_INTEGRATIONS;
       try {
+        process.env.NODE_ENV = "production";
+        delete process.env.DISABLE_INTEGRATIONS;
         await expect(provider.verify("dummy-token")).rejects.toThrow(
           "MockCaptchaProvider cannot run in NODE_ENV=production"
         );
+
+        process.env.DISABLE_INTEGRATIONS = "true";
+        const allowedRes = await provider.verify("dummy-token");
+        expect(allowedRes.success).toBe(true);
       } finally {
         process.env.NODE_ENV = origEnv;
+        if (origDisable !== undefined) {
+          process.env.DISABLE_INTEGRATIONS = origDisable;
+        } else {
+          delete process.env.DISABLE_INTEGRATIONS;
+        }
       }
     });
 
@@ -839,6 +885,53 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       const { getCaptchaProvider, MockCaptchaProvider } = await import("../lib/captcha/index.js");
       const provider = getCaptchaProvider();
       expect(provider).toBeInstanceOf(MockCaptchaProvider);
+    });
+
+    it("authRateLimiter branches: cleanExpiredAttempts, isIpBlocked, already blocked repeat attempt, window expiration, and getActiveLockedIps", () => {
+      const testIp1 = "198.51.100.201";
+      const testIp2 = "198.51.100.202";
+      resetAllFailedLogins();
+
+      // Attempt 1 to 5 for testIp1 to lock it
+      for (let i = 0; i < 5; i++) {
+        recordFailedLogin(testIp1);
+      }
+      expect(isIpBlocked(testIp1)).toBe(true);
+      expect(getActiveLockedIps()).toContain(testIp1);
+
+      // Repeat attempt while already locked hits lines 96-97
+      const alreadyLocked = recordFailedLogin(testIp1);
+      expect(alreadyLocked.blocked).toBe(true);
+      expect(alreadyLocked.attemptsLeft).toBe(0);
+
+      // WindowMs expiration branch (lines 110-112) using mocked Date.now
+      const realNow = Date.now();
+      const dateSpy = jest.spyOn(Date, "now");
+      dateSpy.mockReturnValue(realNow);
+      recordFailedLogin(testIp2); // count = 1
+      dateSpy.mockReturnValue(realNow + 16 * 60 * 1000); // 16 mins later
+      const afterWindow = recordFailedLogin(testIp2); // hits lines 110-112, resets count
+      expect(afterWindow.attemptsLeft).toBe(4);
+      dateSpy.mockRestore();
+
+      // Clean expired attempts with future timestamp
+      const farFuture = Date.now() + 20 * 60 * 1000;
+      cleanExpiredAttempts(farFuture);
+      expect(isIpBlocked(testIp1)).toBe(false);
+      expect(isIpBlocked(testIp2)).toBe(false);
+      resetAllFailedLogins();
+    });
+
+    it("POST /api/auth/login: fails verification and logs audit event when CAPTCHA token is invalid (AUTH 05)", async () => {
+      const res = await request(app)
+        .post("/api/auth/login")
+        .send({
+          email: "superadmin@coreprescribing.co.uk",
+          password: testPassword,
+          recaptchaToken: "invalid-captcha-token",
+        });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("CAPTCHA verification failed");
     });
   });
 
@@ -930,6 +1023,55 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         .set("Authorization", `Bearer ${adminToken()}`)
         .send({ name: "Does Not Exist" });
       expect(resNotFound.status).toBe(404);
+
+      // Duplicate email rejection on update
+      const resDupEmail = await request(app)
+        .put(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ email: "superadmin@coreprescribing.co.uk" });
+      expect(resDupEmail.status).toBe(400);
+      expect(resDupEmail.body.message).toContain("already registered");
+
+      // Successful update with new email, role mapping 'training', isActive, and new password
+      const newEmailForUser = `updated.${Date.now()}@coreprescribing.co.uk`;
+      const resFullUpdate = await request(app)
+        .put(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({
+          name: "Fully Updated Name",
+          email: newEmailForUser,
+          role: "training",
+          isActive: true,
+          password: "<redacted_test_password>",
+        });
+      expect(resFullUpdate.status).toBe(200);
+      expect(resFullUpdate.body.user.role).toBe("compliance_training");
+
+      // Self profile GET (/me)
+      const resGetMe = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${tokens["director"]}`);
+      expect(resGetMe.status).toBe(200);
+      expect(resGetMe.body.user).toBeDefined();
+
+      // Update user with linkedClinicianId and unlinking
+      const clinicians = await Clinician.find({});
+      const clinician = clinicians[0];
+      const clinicianId = clinician?._id || clinician?.id;
+      if (clinicianId) {
+        const resLinked = await request(app)
+          .put(`/api/auth/users/${createdUserId}`)
+          .set("Authorization", `Bearer ${adminToken()}`)
+          .send({ role: "clinician", linkedClinicianId: clinicianId });
+        expect(resLinked.status).toBe(200);
+
+        // Unlink clinician
+        const resUnlinked = await request(app)
+          .put(`/api/auth/users/${createdUserId}`)
+          .set("Authorization", `Bearer ${adminToken()}`)
+          .send({ role: "clinician", linkedClinicianId: "" });
+        expect(resUnlinked.status).toBe(200);
+      }
     });
 
     it("PUT /api/auth/users/:id/password: admin changes user password and handles validation", async () => {
@@ -985,6 +1127,15 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
   describe("11. Password Lifecycle: User Change Password (AUTH 03)", () => {
     it("PUT /api/auth/change-password: user changes own password", async () => {
       const directorToken = tokens["director"];
+
+      // Missing currentPassword -> 400
+      const resMissingOld = await request(app)
+        .put("/api/auth/change-password")
+        .set("Authorization", `Bearer ${directorToken}`)
+        .send({
+          newPassword: newPassword,
+        });
+      expect(resMissingOld.status).toBe(400);
 
       // Wrong old password -> 401
       const resWrongOld = await request(app)

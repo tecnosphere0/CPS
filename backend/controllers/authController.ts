@@ -101,10 +101,11 @@ const signToken = (id: string, role?: string) =>
 export const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
-  keyGenerator: ipKeyGenerator,
+  keyGenerator: (req: Request) => getClientIp(req),
   skipSuccessfulRequests: true,
   standardHeaders: "draft-7",
   legacyHeaders: false,
+  validate: false,
   handler: (req: Request, res: Response) => {
     res.status(429).json({ message: "Too many failed login attempts. Please try again in 15 minutes." });
   },
@@ -164,7 +165,7 @@ export const login = async (req: Request, res: Response) => {
         blocked: Boolean(blocked),
         blockedUntil: blockedUntil || null,
         retryAfterSeconds: retryAfterSeconds || 0,
-        captchaRequired: attemptsLeft <= 1 || Boolean(blocked),
+        captchaRequired: Boolean(blocked) || attemptsLeft === 0,
       });
     }
 

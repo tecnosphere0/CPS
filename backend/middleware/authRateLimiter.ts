@@ -25,9 +25,7 @@ export interface LockStatus {
 
 const failedAttempts = new Map<string, AttemptRecord>();
 
-// Periodic cleanup of expired entries
-const cleanupTimer = setInterval(() => {
-  const now = Date.now();
+export function cleanExpiredAttempts(now: number = Date.now()): void {
   for (const [ip, record] of failedAttempts.entries()) {
     if (record.blockedUntil && record.blockedUntil <= now) {
       failedAttempts.delete(ip);
@@ -35,6 +33,11 @@ const cleanupTimer = setInterval(() => {
       failedAttempts.delete(ip);
     }
   }
+}
+
+// Periodic cleanup of expired entries
+const cleanupTimer = setInterval(() => {
+  cleanExpiredAttempts();
 }, 5 * 60 * 1000);
 
 if (cleanupTimer.unref) {
@@ -172,6 +175,7 @@ export const authRateLimiter = (req: Request, res: Response, next: NextFunction)
       message: "Too many failed login attempts. Your IP has been temporarily blocked for 15 minutes.",
       blockedUntil: status.blockedUntil,
       retryAfterSeconds: status.retryAfterSeconds,
+      captchaRequired: true,
       requiresCaptcha: true,
     });
   }

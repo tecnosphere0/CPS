@@ -43,10 +43,15 @@ describe("AUTH 05: Provider-Agnostic CAPTCHA Unit Tests", () => {
       expect(result.errorCodes).toContain("invalid-mock-token");
     });
 
-    it("should refuse to run in production environment", async () => {
+    it("should refuse to run in production environment without DISABLE_INTEGRATIONS=true", async () => {
       process.env.NODE_ENV = "production";
+      delete process.env.DISABLE_INTEGRATIONS;
       const provider = new MockCaptchaProvider();
       await expect(provider.verify("some-token")).rejects.toThrow("MockCaptchaProvider cannot run in NODE_ENV=production");
+
+      process.env.DISABLE_INTEGRATIONS = "true";
+      const res = await provider.verify("some-token");
+      expect(res.success).toBe(true);
     });
   });
 

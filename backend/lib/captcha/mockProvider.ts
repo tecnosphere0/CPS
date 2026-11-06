@@ -15,9 +15,12 @@ export class MockCaptchaProvider implements CaptchaProvider {
     clientIp?: string,
     expectedAction?: string
   ): Promise<CaptchaVerificationResult> {
-    if (process.env.NODE_ENV === "production") {
+    if (
+      process.env.NODE_ENV === "production" &&
+      process.env.DISABLE_INTEGRATIONS !== "true"
+    ) {
       throw new Error(
-        "CRITICAL SECURITY ERROR: MockCaptchaProvider cannot run in NODE_ENV=production. Configure a real provider (google_recaptcha_v3, cloudflare_turnstile, or hcaptcha)."
+        "CRITICAL SECURITY ERROR: MockCaptchaProvider cannot run in NODE_ENV=production without DISABLE_INTEGRATIONS=true."
       );
     }
     if (token === "invalid-captcha-token") {

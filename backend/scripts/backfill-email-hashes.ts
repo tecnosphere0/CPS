@@ -10,6 +10,7 @@
  */
 
 import dotenv from "dotenv";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import pg from "pg";
@@ -123,16 +124,27 @@ async function run() {
   }
 
   // 3. Docker PostgreSQL (cps-dev on port 5433)
-  targets.push({
-    name: "Docker PostgreSQL (port 5433, database cps-dev)",
-    config: {
-      host: "localhost",
-      port: 5433,
-      user: "postgres",
-      password: process.env.POSTGRES_PASSWORD || "postgres",
-      database: "cps-dev",
-    },
-  });
+  let dockerPassword = process.env.POSTGRES_PASSWORD;
+  if (!dockerPassword) {
+    const dockerEnvPath = path.resolve(__dirname, "../../deployment/docker/.env.docker");
+    if (fs.existsSync(dockerEnvPath)) {
+      const parsed = dotenv.parse(fs.readFileSync(dockerEnvPath));
+      dockerPassword = parsed.POSTGRES_PASSWORD;
+    }
+  }
+
+  if (dockerPassword) {
+    targets.push({
+      name: "Docker PostgreSQL (port 5433, database cps-dev)",
+      config: {
+        host: "localhost",
+        port: 5433,
+        user: "postgres",
+        password: dockerPassword,
+        database: "cps-dev",
+      },
+    });
+  }
 
   for (const t of targets) {
     await backfillDatabase(t);
