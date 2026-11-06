@@ -1,4 +1,4 @@
-import { hashEmail, decryptEmail } from "../lib/crypto.js";
+import { hashEmail, encryptEmail, decryptEmail } from "../lib/crypto.js";
 // @ts-nocheck
 import { prisma } from "../lib/prisma.js";
 
