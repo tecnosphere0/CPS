@@ -31,7 +31,12 @@ export const allowRoles = (...roles: string[]) => {
     const normalizedTargetRoles = roles.flatMap(normalizeRole);
     const hasRole = userRoles.some((r) => normalizedTargetRoles.includes(r));
     if (!hasRole) {
-      logAudit(req, "ACCESS_DENIED", "RoleCheck", {
+      const targetClinicianId = req.params?.id || req.params?.clinicianId || req.params?.clinician_id;
+      const isClinicianIdor = req.user?.role === "clinician" && Boolean(targetClinicianId);
+      const action = isClinicianIdor ? "CLINICIAN_IDOR_ATTEMPT" : "ACCESS_DENIED";
+      logAudit(req, action, "RoleCheck", {
+        resourceId: targetClinicianId ? String(targetClinicianId) : undefined,
+        clinician_id: req.user?.id || req.user?._id,
         detail: `Access denied to ${req.method} ${req.originalUrl || req.url}: role '${req.user?.role}' not allowed`,
         status: "forbidden",
         before: { role: req.user?.role, allowedRoles: roles },
@@ -99,8 +104,9 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
       if (!clinician) return res.status(404).json({ message: "Clinician not found" });
 
       if (String(clinician.user || "") !== String(req.user?._id || req.user?.id || "")) {
-        logAudit(req, "ACCESS_DENIED", "ClinicianScope", {
+        logAudit(req, "CLINICIAN_IDOR_ATTEMPT", "ClinicianScope", {
           resourceId: String(clinicianId),
+          clinician_id: req.user?._id || req.user?.id,
           detail: `Access denied: attempt to access another clinician record`,
           status: "forbidden",
           before: { user: req.user?._id || req.user?.id, requestedClinician: clinicianId },

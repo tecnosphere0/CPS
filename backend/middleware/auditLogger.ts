@@ -54,6 +54,7 @@ export interface AuditLogOptions {
   after?: any;
   ip?: string;
   correlationId?: string;
+  clinician_id?: string | number | null;
 }
 
 /**
@@ -87,6 +88,7 @@ export const logAudit = async (
       correlationId,
       status: opts.status ?? "success",
       detail: sanitizedDetail || undefined,
+      clinician_id: opts.clinician_id ? String(opts.clinician_id) : undefined,
     };
 
     // 1. Write to Module 01 Prisma audit_logs table (sanitized)

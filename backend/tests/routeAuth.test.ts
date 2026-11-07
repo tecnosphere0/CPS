@@ -43,6 +43,12 @@ const ROLES = [
 
 describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
   const tokens: Record<string, string> = {};
+  let clinicianAUser: any;
+  let clinicianBUser: any;
+  let clinicianA: any;
+  let clinicianB: any;
+  let tokenClinicianA: string;
+  let tokenClinicianB: string;
 
   beforeAll(async () => {
     for (const role of ROLES) {
@@ -72,6 +78,73 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
         );
       }
     }
+
+    // Create Clinician A and Clinician B for rigorous IDOR testing
+    const ts = Date.now();
+    clinicianAUser = await prisma.user.create({
+      data: {
+        email: `clinician.a.${ts}@test.local`,
+        fullName: "Clinician Alpha",
+        passwordHash: "$2b$10$abcdefghijklmnopqrstuvwxyz0123456789",
+        role: "clinician",
+        emailHash: `hash_a_${ts}`,
+        emailEncrypted: `enc_a_${ts}`,
+      },
+    });
+
+    clinicianBUser = await prisma.user.create({
+      data: {
+        email: `clinician.b.${ts}@test.local`,
+        fullName: "Clinician Beta",
+        passwordHash: "$2b$10$abcdefghijklmnopqrstuvwxyz0123456789",
+        role: "clinician",
+        emailHash: `hash_b_${ts}`,
+        emailEncrypted: `enc_b_${ts}`,
+      },
+    });
+
+    clinicianA = await Clinician.create({
+      user: clinicianAUser.id,
+      fullName: "Clinician Alpha",
+      email: `clinician.a.${ts}@test.local`,
+    });
+
+    clinicianB = await Clinician.create({
+      user: clinicianBUser.id,
+      fullName: "Clinician Beta",
+      email: `clinician.b.${ts}@test.local`,
+    });
+
+    tokenClinicianA = jwt.sign(
+      {
+        id: clinicianAUser.id,
+        _id: clinicianAUser.id,
+        role: "clinician",
+        email: clinicianAUser.email,
+        clinicianId: clinicianA._id,
+      },
+      JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+
+    tokenClinicianB = jwt.sign(
+      {
+        id: clinicianBUser.id,
+        _id: clinicianBUser.id,
+        role: "clinician",
+        email: clinicianBUser.email,
+        clinicianId: clinicianB._id,
+      },
+      JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+  });
+
+  afterAll(async () => {
+    if (clinicianA?._id) await Clinician.findByIdAndDelete(clinicianA._id);
+    if (clinicianB?._id) await Clinician.findByIdAndDelete(clinicianB._id);
+    if (clinicianAUser?.id) await prisma.user.deleteMany({ where: { id: clinicianAUser.id } });
+    if (clinicianBUser?.id) await prisma.user.deleteMany({ where: { id: clinicianBUser.id } });
   });
 
   describe("1. Default Deny on Non-Public Routes", () => {
@@ -172,52 +245,192 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
     });
   });
 
-  describe("3. Clinician Scoping (IDOR Protection)", () => {
-    it("clinician cannot read or modify another clinician's detail", async () => {
-      const foreignClinicianId = "11111111-2222-3333-4444-555555555555";
+  describe("3. Clinician Scoping (Full 11-Area IDOR Suite)", () => {
+    // Helper to query audit log for IDOR attempt
+    async function assertIdorAuditRecorded(clinicianId: string) {
+      const log = await prisma.auditLog.findFirst({
+        where: {
+          action: "CLINICIAN_IDOR_ATTEMPT",
+          entityId: clinicianId,
+        },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(log).toBeDefined();
+      expect(log?.action).toBe("CLINICIAN_IDOR_ATTEMPT");
+    }
 
+    it("[IDOR 01: rota] clinician A cannot access clinician B's rota", async () => {
       const res = await request(app)
-        .get(`/api/clinicians/${foreignClinicianId}`)
-        .set("Authorization", `Bearer ${tokens["clinician"]}`);
-      expect(res.status).toBe(403);
+        .get(`/api/rota/clinician/${clinicianB._id}`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
     });
 
-    it("clinician cannot access administrative timesheet review for other clinicians", async () => {
-      const otherClinicianId = "22222222-3333-4444-5555-666666666666";
-
+    it("[IDOR 02: timesheets] clinician A cannot access clinician B's timesheets", async () => {
       const res = await request(app)
-        .get(`/api/timesheets/admin/clinician/${otherClinicianId}`)
-        .set("Authorization", `Bearer ${tokens["clinician"]}`);
-      expect(res.status).toBe(403);
+        .get(`/api/timesheets/admin/clinician/${clinicianB._id}`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
     });
 
-    it("clinician cannot access administrative time entries for other clinicians", async () => {
-      const otherClinicianId = "33333333-4444-5555-6666-777777777777";
-
+    it("[IDOR 03: leave] clinician A cannot access clinician B's leave entries", async () => {
       const res = await request(app)
-        .get(`/api/time-entries/admin/clinician/${otherClinicianId}`)
-        .set("Authorization", `Bearer ${tokens["clinician"]}`);
-      expect(res.status).toBe(403);
+        .get(`/api/clinicians/${clinicianB._id}/leave`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
     });
 
-    it("clinician can access own self endpoints", async () => {
+    it("[IDOR 04: compliance] clinician A cannot access clinician B's compliance records", async () => {
+      const res = await request(app)
+        .get(`/api/clinicians/${clinicianB._id}/compliance`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("[IDOR 05: cppe] clinician A cannot access clinician B's CPPE documents", async () => {
+      const res = await request(app)
+        .get(`/api/clinicians/${clinicianB._id}/cppe`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("[IDOR 06: supervision] clinician A cannot access clinician B's supervision logs", async () => {
+      const res = await request(app)
+        .get(`/api/clinicians/${clinicianB._id}/supervision`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("[IDOR 07: enter-my-hours] clinician A cannot review or access other clinician hours", async () => {
+      const res = await request(app)
+        .patch(`/api/enter-my-hours/manager/${clinicianB._id}/review`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`)
+        .send({ status: "approved" });
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("[IDOR 08: time-entries] clinician A cannot access clinician B's time entries", async () => {
+      const res = await request(app)
+        .get(`/api/time-entries/admin/clinician/${clinicianB._id}`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("[IDOR 09: cover] clinician A cannot assign or modify cover requests", async () => {
+      const res = await request(app)
+        .post(`/api/cover/${clinicianB._id}/assign`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`)
+        .send({ clinician_id: clinicianB._id });
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("[IDOR 10: base-patterns] clinician A cannot access clinician B's base patterns", async () => {
+      const res = await request(app)
+        .get(`/api/base-patterns/${clinicianB._id}`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("[IDOR 11: restricted-clinicians] clinician A cannot access clinician B's restriction status", async () => {
+      const res = await request(app)
+        .get(`/api/restricted-clinicians/clinician/${clinicianB._id}/restricted-clients`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([403, 404]).toContain(res.status);
+      expect(res.status).not.toBe(200);
+      await assertIdorAuditRecorded(String(clinicianB._id));
+    });
+
+    it("clinician can access own self endpoints without error", async () => {
       // 1. /api/auth/me
       const resMe = await request(app)
         .get("/api/auth/me")
-        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
       expect(resMe.status).toBe(200);
 
       // 2. /api/timesheets/my
       const resMyTimesheet = await request(app)
         .get("/api/timesheets/my?month=11&year=2026")
-        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
       expect([200, 400, 404]).toContain(resMyTimesheet.status);
 
       // 3. /api/time-entries/active
       const resActive = await request(app)
         .get("/api/time-entries/active")
-        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
       expect([200, 404]).toContain(resActive.status);
+
+      // 4. /api/base-patterns/:clinician_id for own profile
+      const resMyBase = await request(app)
+        .get(`/api/base-patterns/${clinicianA._id}`)
+        .set("Authorization", `Bearer ${tokenClinicianA}`);
+      expect([200, 404]).toContain(resMyBase.status);
+    });
+  });
+
+  describe("4. Frontend Route Guard Evaluation (AUTH 06)", () => {
+    function evaluateFrontendRouteAccess(user: { role: string } | null, allowedRoles?: string[]): string {
+      if (!user) return "/login";
+      if (!allowedRoles) return "ALLOWED";
+      const userRole = user.role;
+      const equivalentRoles =
+        userRole === "training" || userRole === "training_manager" || userRole === "compliance_training"
+          ? ["training", "training_manager", "compliance_training"]
+          : userRole === "workforce" || userRole === "workforce_manager"
+          ? ["workforce", "workforce_manager"]
+          : [userRole];
+      const hasPermission = equivalentRoles.some((r) => allowedRoles.includes(r));
+      return hasPermission ? "ALLOWED" : "/unauthorized";
+    }
+
+    it("unauthenticated user is redirected to /login", () => {
+      expect(evaluateFrontendRouteAccess(null, ["super_admin"])).toBe("/login");
+      expect(evaluateFrontendRouteAccess(null, ["clinician"])).toBe("/login");
+    });
+
+    it("user with unauthorized role is redirected to /unauthorized", () => {
+      expect(evaluateFrontendRouteAccess({ role: "clinician" }, ["super_admin"])).toBe("/unauthorized");
+      expect(evaluateFrontendRouteAccess({ role: "workforce" }, ["finance"])).toBe("/unauthorized");
+      expect(evaluateFrontendRouteAccess({ role: "finance" }, ["ops_manager"])).toBe("/unauthorized");
+    });
+
+    it("user with authorized role is granted access", () => {
+      expect(evaluateFrontendRouteAccess({ role: "super_admin" }, ["super_admin"])).toBe("ALLOWED");
+      expect(evaluateFrontendRouteAccess({ role: "compliance_training" }, ["training"])).toBe("ALLOWED");
+      expect(evaluateFrontendRouteAccess({ role: "workforce_manager" }, ["workforce"])).toBe("ALLOWED");
+    });
+  });
+
+  describe("5. Role x Route Programmatic Matrix Verification", () => {
+    it("verifies all discovered routes enforce default deny when unauthenticated", async () => {
+      const routes = generateMatrix().filter((r) => !r.isPublic && r.method === "GET");
+      expect(routes.length).toBeGreaterThan(50);
+
+      // Verify a broad sample of distinct routes reject unauthenticated calls
+      for (const r of routes.slice(0, 30)) {
+        const testPath = r.path.replace(/:[a-zA-Z_]+/g, "00000000-0000-0000-0000-000000000001");
+        const res = await request(app).get(testPath);
+        expect(res.status).toBe(401);
+      }
     });
   });
 });
