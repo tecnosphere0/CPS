@@ -71,14 +71,18 @@ export async function postRole(req: Request, res: Response) {
 
 /**
  * POST /api/auth/permissions/seed
- * Idempotently seed or reset default canonical permissions (Super Admin only)
+ * Idempotently seed canonical permissions without overwriting customizations (Super Admin only).
+ * Pass { "force": true } to reset to factory defaults.
  */
 export async function seedPermissions(req: Request, res: Response) {
   try {
-    await seedDefaultRolesAndPermissions();
+    const force = Boolean(req.body?.force);
+    await seedDefaultRolesAndPermissions({ force });
     return res.status(200).json({
       success: true,
-      message: "Canonical roles and permissions seeded successfully",
+      message: force
+        ? "Canonical roles and permissions reset to factory defaults"
+        : "Canonical roles and permissions seeded successfully (customizations preserved)",
     });
   } catch (error: any) {
     logger.error({ err: error }, "[seedPermissions ERROR]");

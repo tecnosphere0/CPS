@@ -21,7 +21,7 @@
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
 | **Database Schema & Migration** | Tables `roles` (`RoleDefinition`) and `role_permissions` (`RolePermission`) created via Prisma migration `20261106120000_roles_and_permissions`. Uses cascade deletion and compound uniqueness on `[role_id, action, subject, inverted]`. | [`backend/prisma/schema.prisma`](file:///d:/CPS/cps-intranet/backend/prisma/schema.prisma#L586-L614)<br>[`backend/prisma/migrations/20261106120000_roles_and_permissions/migration.sql`](file:///d:/CPS/cps-intranet/backend/prisma/migrations/20261106120000_roles_and_permissions/migration.sql) |
-| **Idempotent Seeder** | `seedDefaultRolesAndPermissions()` idempotently resets the 7 canonical roles (`super_admin`, `director`, `ops_manager`, `finance`, `compliance_training`, `workforce`, `clinician`) and their granular CASL permissions by deleting previous canonical assignments and re-creating them fresh. Also enhances clinician linking to support both PostgreSQL native user accounts and legacy records. | [`backend/services/rolePermissionService.ts`](file:///d:/CPS/cps-intranet/backend/services/rolePermissionService.ts#L170-L215)<br>[`backend/lib/clinicianLink.ts`](file:///d:/CPS/cps-intranet/backend/lib/clinicianLink.ts#L120-L195) |
+| **Idempotent Non-Overwriting Seeder** | `seedDefaultRolesAndPermissions()` idempotently checks the 7 canonical roles (`super_admin`, `director`, `ops_manager`, `finance`, `compliance_training`, `workforce`, `clinician`). If a role has no permissions configured yet (`existing.length === 0`), it populates the canonical default CASL permissions. If permissions already exist, it leaves any changed/custom permissions alone, ensuring administrator customizations are never wiped or reverted. An optional `{ force: true }` parameter allows explicit factory resets. | [`backend/services/rolePermissionService.ts`](file:///d:/CPS/cps-intranet/backend/services/rolePermissionService.ts#L170-L245)<br>[`backend/lib/clinicianLink.ts`](file:///d:/CPS/cps-intranet/backend/lib/clinicianLink.ts#L120-L195) |
 | **In-Memory Cache & Invalidation** | Fast in-memory cache with 5-minute TTL. Any permission update immediately invalidates the cache via `invalidatePermissionsCache(roleKey)` for real-time policy enforcement without server restarts. | [`backend/services/rolePermissionService.ts`](file:///d:/CPS/cps-intranet/backend/services/rolePermissionService.ts#L155-L168) |
 | **Dynamic Ability Builder & In-Code Fallback** | `getPermissionsForRole()` queries the cached DB rules. If the database is unreachable or during bootstrap, seamlessly falls back to canonical in-code rules. `buildAbilityFromRules()` constructs the CASL `MongoAbility`. | [`backend/services/rolePermissionService.ts`](file:///d:/CPS/cps-intranet/backend/services/rolePermissionService.ts#L220-L280) |
 | **Super Admin Permissions API** | `GET /api/auth/permissions` lists all roles with permissions; `PUT /api/auth/permissions/:roleKey` atomically replaces rules and logs audit trail. | [`backend/controllers/rolePermissionController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/rolePermissionController.ts)<br>[`backend/routes/authRoutes.ts`](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts) |
@@ -30,7 +30,43 @@
 
 ---
 
-## 3. Design Proposal for Custom Role Assignment (Module 14)
+## 3. Production Execution Model & Migration Proof
+
+### What Runs the Seeder in Production?
+- **Server Startup (`server.ts`)**: Does **not** run the seeder on startup. This prevents server reboot loops from contending on database writes or touching custom permissions.
+- **Docker Entrypoint (`docker-entrypoint.sh`)**: Runs `npx prisma migrate deploy` on startup to guarantee the schema and all tables/indexes are present before starting `dist/server.js`. It does not seed application permission rows.
+- **Manual / Setup Endpoint**: Super Admin triggers `POST /api/auth/permissions/seed` on demand. Because the seeder checks `existing.length === 0`, it safely populates unseeded roles while leaving customized roles intact. Passing `{ "force": true }` performs an intentional reset.
+- **Fallback Guarantee**: In production, if the database is unseeded or temporarily unreachable, `getPermissionsForRole()` immediately falls back to canonical in-code definitions in `CANONICAL_ROLES`, ensuring zero downtime or lockouts during initial rollout.
+
+### Migration Proof on Scratch Database (`cps_migcheck_scratch`)
+To verify that all committed migrations can build the database cleanly from zero and match `schema.prisma` with zero drift:
+1. Created scratch database `cps_migcheck_scratch` on PostgreSQL.
+2. Executed:
+   ```bash
+   npx prisma migrate deploy
+   ```
+   **Output**:
+   ```text
+   4 migrations found in prisma/migrations
+   Applying migration `20261105000000_init`
+   Applying migration `20261106000000_add_email_hash_and_encrypted`
+   Applying migration `20261106120000_roles_and_permissions`
+   Applying migration `20261106140000_deactivated_leavers`
+   All migrations have been successfully applied.
+   ```
+3. Executed schema diff against live migrated scratch database:
+   ```bash
+   npx prisma migrate diff --from-schema-datamodel prisma/schema.prisma --to-schema-datasource prisma/schema.prisma
+   ```
+   **Output**:
+   ```text
+   No difference detected.
+   ```
+4. Dropped scratch database `cps_migcheck_scratch`.
+
+---
+
+## 4. Design Proposal for Custom Role Assignment (Module 14)
 
 ### Context & Objective
 In Module 01, users have a single canonical `role` enum stored on the `users` table. Module 14 requires flexible enterprise role assignment, including custom roles, multiple role assignments, and department/PCN-scoped roles.

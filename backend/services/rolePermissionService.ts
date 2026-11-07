@@ -164,9 +164,11 @@ export function invalidatePermissionsCache(roleKey?: string): void {
 }
 
 /**
- * Seed canonical roles and permissions idempotently into DB
+ * Seed canonical roles and permissions idempotently into DB.
+ * Preserves administrator customizations: missing rows are inserted on initial seed,
+ * but existing permissions are never overwritten or deleted unless options.force = true.
  */
-export async function seedDefaultRolesAndPermissions(): Promise<void> {
+export async function seedDefaultRolesAndPermissions(options: { force?: boolean } = {}): Promise<void> {
   for (const roleDef of CANONICAL_ROLES) {
     const role = await prisma.roleDefinition.upsert({
       where: { key: roleDef.key },
@@ -183,21 +185,43 @@ export async function seedDefaultRolesAndPermissions(): Promise<void> {
       },
     });
 
-    // Ensure canonical role permissions are cleanly reset to defaults
-    await prisma.rolePermission.deleteMany({
-      where: { roleId: role.id },
-    });
-
-    for (const p of roleDef.permissions) {
-      await prisma.rolePermission.create({
-        data: {
-          roleId: role.id,
-          action: p.action,
-          subject: p.subject,
-          inverted: Boolean(p.inverted),
-          conditions: p.conditions || {},
-        },
+    if (options.force) {
+      // Explicit force reset back to canonical factory defaults
+      await prisma.rolePermission.deleteMany({
+        where: { roleId: role.id },
       });
+
+      for (const p of roleDef.permissions) {
+        await prisma.rolePermission.create({
+          data: {
+            roleId: role.id,
+            action: p.action,
+            subject: p.subject,
+            inverted: Boolean(p.inverted),
+            conditions: p.conditions || {},
+          },
+        });
+      }
+    } else {
+      const existing = await prisma.rolePermission.findMany({
+        where: { roleId: role.id },
+      });
+
+      // If no permissions exist for this role (fresh install or new role), seed defaults.
+      // If permissions already exist, leave any changed / custom permissions alone.
+      if (existing.length === 0) {
+        for (const p of roleDef.permissions) {
+          await prisma.rolePermission.create({
+            data: {
+              roleId: role.id,
+              action: p.action,
+              subject: p.subject,
+              inverted: Boolean(p.inverted),
+              conditions: p.conditions || {},
+            },
+          });
+        }
+      }
     }
   }
   invalidatePermissionsCache();

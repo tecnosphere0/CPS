@@ -152,9 +152,32 @@ describe("AUTH 07: Configurable Permissions & Dynamic Roles", () => {
       const updatedAbility = await defineAbilityForUserAsync({ role: "workforce" });
       expect(updatedAbility.can("read", "FinanceDashboard")).toBe(true);
 
-      // 4. Revert back to canonical
+      // 4. AUTH 07 Seeder non-overwrite: re-running seeder does NOT revert custom additions
       await seedDefaultRolesAndPermissions();
+      const abilityAfterSeed = await defineAbilityForUserAsync({ role: "workforce" });
+      expect(abilityAfterSeed.can("read", "FinanceDashboard")).toBe(true);
+
+      // 5. AUTH 07 Seeder non-overwrite: remove a permission from workforce via API
+      const workforceRules = await getPermissionsForRole("workforce");
+      const withoutClinician = workforceRules.filter((r) => r.subject !== "Clinician");
+      const removeRes = await request(app)
+        .put("/api/auth/permissions/workforce")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({ permissions: withoutClinician });
+
+      expect(removeRes.status).toBe(200);
+      const abilityWithoutClinician = await defineAbilityForUserAsync({ role: "workforce" });
+      expect(abilityWithoutClinician.can("manage", "Clinician")).toBe(false);
+
+      // Re-run seeder: canonical defaults must NOT overwrite or revert the removal
+      await seedDefaultRolesAndPermissions();
+      const abilityAfterSecondSeed = await defineAbilityForUserAsync({ role: "workforce" });
+      expect(abilityAfterSecondSeed.can("manage", "Clinician")).toBe(false);
+
+      // 6. Explicit force reset reverts to canonical defaults
+      await seedDefaultRolesAndPermissions({ force: true });
       const revertedAbility = await defineAbilityForUserAsync({ role: "workforce" });
+      expect(revertedAbility.can("manage", "Clinician")).toBe(true);
       expect(revertedAbility.can("read", "FinanceDashboard")).toBe(false);
     });
 
