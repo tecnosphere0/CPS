@@ -6,7 +6,9 @@
  * Verifies:
  * 1. Central Leave Balance Serializer: Deep recursive key scan strips entitlement,
  *    balance, remaining, and taken days/hours for clinicians while preserving data for managers.
- * 2. Shared Finance Dashboard & KPI permission: Director, Finance, Super Admin allowed; others 403.
+ *    Clinicians NEVER see leave balances on any page or in any API response, including their own.
+ * 2. Unified Finance Dashboard: Director, Finance, Super Admin (provisional) allowed; others 403.
+ *    Confirms /api/finance/kpi was removed and only /api/finance/dashboard remains.
  * 3. Administrative Segregation: Audit, user management, Xero, and HubSpot restricted to super_admin.
  */
 
@@ -52,27 +54,42 @@ describe("AUTH 08: Specific Access Restrictions", () => {
   });
 
   describe("1. Central Leave Balance Serializer & Deep Scan", () => {
-    it("shouldIdentify all prohibited keys matching pattern", () => {
+    it("should identify all prohibited keys matching pattern", () => {
       expect(shouldRedactKey("balance")).toBe(true);
       expect(shouldRedactKey("balances")).toBe(true);
       expect(shouldRedactKey("leaveBalance")).toBe(true);
+      expect(shouldRedactKey("leaveBalances")).toBe(true);
+      expect(shouldRedactKey("alBalance")).toBe(true);
+      expect(shouldRedactKey("al_balance")).toBe(true);
       expect(shouldRedactKey("annual_leave_balance")).toBe(true);
       expect(shouldRedactKey("entitlement")).toBe(true);
+      expect(shouldRedactKey("entitlements")).toBe(true);
       expect(shouldRedactKey("annualEntitlement")).toBe(true);
       expect(shouldRedactKey("total_entitlement")).toBe(true);
+      expect(shouldRedactKey("entitlementDays")).toBe(true);
       expect(shouldRedactKey("remaining")).toBe(true);
       expect(shouldRedactKey("remainingDays")).toBe(true);
+      expect(shouldRedactKey("daysRemaining")).toBe(true);
       expect(shouldRedactKey("remaining_hours")).toBe(true);
+      expect(shouldRedactKey("taken")).toBe(true);
       expect(shouldRedactKey("takenDays")).toBe(true);
+      expect(shouldRedactKey("daysTaken")).toBe(true);
       expect(shouldRedactKey("totalTaken")).toBe(true);
+      expect(shouldRedactKey("allowance")).toBe(true);
+      expect(shouldRedactKey("annualLeaveAllowance")).toBe(true);
       expect(shouldRedactKey("accrued")).toBe(true);
+      expect(shouldRedactKey("accruedDays")).toBe(true);
       expect(shouldRedactKey("carryOver")).toBe(true);
+      expect(shouldRedactKey("broughtForward")).toBe(true);
 
       // Non-sensitive fields should NOT be redacted
       expect(shouldRedactKey("clinicianId")).toBe(false);
       expect(shouldRedactKey("startDate")).toBe(false);
       expect(shouldRedactKey("endDate")).toBe(false);
       expect(shouldRedactKey("status")).toBe(false);
+      expect(shouldRedactKey("leaveType")).toBe(false);
+      expect(shouldRedactKey("fullName")).toBe(false);
+      expect(shouldRedactKey("shiftCount")).toBe(false);
     });
 
     it("should deeply scan and redact nested balances for clinician role", () => {
@@ -136,10 +153,62 @@ describe("AUTH 08: Specific Access Restrictions", () => {
         expect(result.summary.remainingDays).toBe(20);
       }
     });
+
+    it("clinician querying GET /api/clinicians is denied (403), while managers receive data with balances", async () => {
+      // Clinician denied 403
+      const clinRes = await request(app)
+        .get("/api/clinicians")
+        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+      expect(clinRes.status).toBe(403);
+
+      // Ops Manager allowed 200
+      const opsRes = await request(app)
+        .get("/api/clinicians")
+        .set("Authorization", `Bearer ${tokens["ops_manager"]}`);
+      expect(opsRes.status).toBe(200);
+      expect(opsRes.body.clinicians).toBeDefined();
+    });
+
+    it("clinician querying own leave receives entries without balance/entitlement fields", async () => {
+      const res = await request(app)
+        .get("/api/clinicians/me/leave")
+        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+      
+      // Either 200 with entries or 404 if clinician profile not linked to test user
+      expect([200, 404]).toContain(res.status);
+      if (res.status === 200) {
+        expect(res.body.balances).toBeUndefined();
+        expect(res.body.other).toBeUndefined();
+        const raw = JSON.stringify(res.body);
+        expect(raw).not.toContain('"balances"');
+        expect(raw).not.toContain('"entitlement"');
+        expect(raw).not.toContain('"remaining"');
+      }
+    });
+
+    it("clinician querying another clinician's leave is blocked (403 Forbidden)", async () => {
+      const foreignId = "99999999-9999-9999-9999-999999999999";
+      const res = await request(app)
+        .get(`/api/clinicians/${foreignId}/leave`)
+        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+      expect(res.status).toBe(403);
+    });
+
+    it("clinician is strictly blocked (403) from accessing admin leave routes (/api/leaves)", async () => {
+      const resAdmin = await request(app)
+        .get("/api/leaves")
+        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+      expect(resAdmin.status).toBe(403);
+
+      const resReport = await request(app)
+        .get("/api/leaves/report")
+        .set("Authorization", `Bearer ${tokens["clinician"]}`);
+      expect(resReport.status).toBe(403);
+    });
   });
 
-  describe("2. Single Finance Dashboard & KPI Reporting Permission", () => {
-    it("should allow director, finance, and super_admin to access /api/finance/dashboard and /api/finance/kpi", async () => {
+  describe("2. Unified Finance Dashboard Permission", () => {
+    it("should allow director, finance, and super_admin to access /api/finance/dashboard", async () => {
       const allowedRoles = ["director", "finance", "super_admin"];
 
       for (const role of allowedRoles) {
@@ -148,12 +217,7 @@ describe("AUTH 08: Specific Access Restrictions", () => {
           .set("Authorization", `Bearer ${tokens[role]}`);
         expect(resDash.status).toBe(200);
         expect(resDash.body.status).toBe("ok");
-
-        const resKpi = await request(app)
-          .get("/api/finance/kpi")
-          .set("Authorization", `Bearer ${tokens[role]}`);
-        expect(resKpi.status).toBe(200);
-        expect(resKpi.body.kpis).toBeDefined();
+        expect(resDash.body.dashboard).toBe("Finance & KPI Reporting");
       }
     });
 
@@ -166,13 +230,14 @@ describe("AUTH 08: Specific Access Restrictions", () => {
           .set("Authorization", `Bearer ${tokens[role]}`);
         expect(resDash.status).toBe(403);
         expect(resDash.body.code).toBe("FORBIDDEN");
-
-        const resKpi = await request(app)
-          .get("/api/finance/kpi")
-          .set("Authorization", `Bearer ${tokens[role]}`);
-        expect(resKpi.status).toBe(403);
-        expect(resKpi.body.code).toBe("FORBIDDEN");
       }
+    });
+
+    it("confirms /api/finance/kpi has been removed (returns 404)", async () => {
+      const resKpi = await request(app)
+        .get("/api/finance/kpi")
+        .set("Authorization", `Bearer ${tokens["director"]}`);
+      expect(resKpi.status).toBe(404);
     });
   });
 

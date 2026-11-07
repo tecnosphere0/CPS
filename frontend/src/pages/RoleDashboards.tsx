@@ -60,7 +60,7 @@ export const WorkforceDashboard: React.FC = () => (
 export const ClinicianDashboard: React.FC = () => (
   <DashShell role="My Portal" colorClass="bg-blue-600" stats={[
     { icon: Calendar,      label: "Next Shift",        value: "Today",sub: "09:00 – 17:00" },
-    { icon: Clock,         label: "Leave Remaining",   value: "12d",  sub: "ARRS balance" },
+    { icon: Clock,         label: "Submitted Requests", value: "Active", sub: "Leave Portal" },
     { icon: CalendarCheck, label: "Next Supervision",  value: "28 Mar",sub: "With Stacey" },
     { icon: ClipboardCheck,label: "Compliance",        value: "94%",  sub: "1 doc missing" },
   ]} />

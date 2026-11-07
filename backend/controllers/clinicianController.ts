@@ -206,8 +206,7 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
         opsLeadName:       userMap.get(String(d.opsLead))?.fullName || userMap.get(String(d.opsLead))?.name || "",
         // @ts-ignore
         supervisorName:    userMap.get(String(d.supervisor))?.fullName || userMap.get(String(d.supervisor))?.name || "",
-        alBalance:         primaryBalance,
-        leaveBalances:     balances,
+        ...((req as any).user?.role === "clinician" ? {} : { alBalance: primaryBalance, leaveBalances: balances }),
         shiftCount,
         complianceSummary, // ← NEW: null if no groups assigned, object otherwise
       };
@@ -331,7 +330,8 @@ export const getClinicianById = async (req: Request, res: Response, next: NextFu
 
     // CPS Module 01 Requirement: Clinicians must NEVER see leave balances
     if ((req as any).user?.role === "clinician") {
-      return res.json({ clinician });
+      const { leave_balances, leaveBalances, alBalance, ...safeClinician } = clinician as any;
+      return res.json({ clinician: safeClinician });
     }
 
     const leaveEntries  = await ClinicianLeaveEntry.find({ clinician: id }).lean();

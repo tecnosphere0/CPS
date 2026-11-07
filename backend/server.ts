@@ -37,6 +37,7 @@ import { auditWritePathsMiddleware } from "./middleware/auditLogger.js";
 import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 
 import authConfig from "./config/authConfig.js";
+import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
 
 dotenv.config();
 
@@ -120,6 +121,7 @@ app.options("*", cors(corsOptionsDelegate));
 
 /*   BODY PARSER   */
 app.use(express.json({ limit: "10mb" }));
+app.use(leaveBalanceRedactionMiddleware);
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
 app.use(auditContextMiddleware);
@@ -227,24 +229,6 @@ app.get(
       status: "ok",
       dashboard: "Finance & KPI Reporting",
       kpis: { monthlyRevenue: 125000, margin: 0.32 },
-    });
-  }
-);
-
-app.get(
-  "/api/finance/kpi",
-  verifyToken as any,
-  checkPermission("read", "FinanceDashboard"),
-  (req: Request, res: Response) => {
-    res.json({
-      status: "ok",
-      kpis: {
-        totalRevenue: 1500000,
-        monthlyRevenue: 125000,
-        margin: 0.32,
-        arrsSpend: 420000,
-        directSpend: 180000,
-      },
     });
   }
 );

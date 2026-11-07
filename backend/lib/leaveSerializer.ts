@@ -7,7 +7,7 @@
 
 import { Request, Response, NextFunction } from "express";
 
-const REDACTED_KEY_PATTERN = /^(balances?|leavebalances?|annualleavebalance|entitlements?|annualentitlement|totalentitlement|entitlementdays|entitlementhours|remaining|remainingdays|remaininghours|remainingleave|takendays|takenhours|totaltaken|allowances?|accrued|carryover|broughtforward)$/i;
+const REDACTED_KEY_PATTERN = /^(balances?|leavebalances?|albalances?|annualleavebalances?|entitlements?|annualentitlements?|totalentitlements?|entitlementdays|daysentitlement|entitlementhours|hoursentitlement|remaining|remainingdays|daysremaining|remaininghours|hoursremaining|remainingleave|takendays|daystaken|takenhours|hourstaken|totaltaken|taken|allowances?|annualleaveallowance|accrued|accrueddays|daysaccrued|accruedhours|hoursaccrued|carryover|broughtforward)$/i;
 
 export function shouldRedactKey(key: string): boolean {
   return REDACTED_KEY_PATTERN.test(key.replace(/[-_]/g, ""));

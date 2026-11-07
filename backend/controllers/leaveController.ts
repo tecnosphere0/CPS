@@ -324,7 +324,7 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
           message: block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
-          remainingDays: block.remainingDays,
+          ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),
         });
       }
     }
@@ -434,7 +434,7 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
           message: block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
-          remainingDays: block.remainingDays,
+          ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),
         });
       }
     }
