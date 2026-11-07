@@ -1111,16 +1111,20 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(resNotFound.status).toBe(404);
     });
 
-    it("DELETE /api/auth/users/:id: deletes user or handles not found", async () => {
+    it("DELETE /api/auth/users/:id: route removed per AUTH 11 (returns 404); deactivation uses PATCH /deactivate", async () => {
+      // 1. DELETE route is strictly removed to prevent permanent deletion of leavers
       const resDelete = await request(app)
         .delete(`/api/auth/users/${createdUserId}`)
         .set("Authorization", `Bearer ${adminToken()}`);
-      expect(resDelete.status).toBe(200);
+      expect(resDelete.status).toBe(404);
 
-      const resNotFound = await request(app)
-        .delete("/api/auth/users/00000000-0000-0000-0000-000000000000")
-        .set("Authorization", `Bearer ${adminToken()}`);
-      expect(resNotFound.status).toBe(404);
+      // 2. Leaver deactivation uses audited PATCH /api/auth/users/:id/deactivate
+      const resDeactivate = await request(app)
+        .patch(`/api/auth/users/${createdUserId}/deactivate`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ reason: "Employee departure" });
+      expect(resDeactivate.status).toBe(200);
+      expect(resDeactivate.body.success).toBe(true);
     });
   });
 
