@@ -17,6 +17,8 @@ export const authAPI = {
   createUser:      authService.createUser,
   updateUser:      authService.updateUser,
   deleteUser:      authService.deleteUser,
+  deactivateUser:  authService.deactivateUser,
+  reactivateUser:  authService.reactivateUser,
   anonymiseUser:   authService.anonymiseUser,
 };
 

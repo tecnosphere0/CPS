@@ -36,7 +36,7 @@ import {
   getLockStatusHandler,
   getAllUsers,
   getUserById,
-  createUser, updateUser, deleteUser,
+  createUser, updateUser,
   deactivateUser,
   reactivateUser,
   exportUserData,
@@ -432,7 +432,6 @@ router.put   ("/permissions/:roleKey", verifyToken, allowRoles("super_admin"), v
  *       404:
  *         description: User not found
  */
-router.delete("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), deleteUser);
 
 /* ===========================================================
  *  PATCH ROUTES

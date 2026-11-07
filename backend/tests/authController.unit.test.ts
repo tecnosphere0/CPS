@@ -14,7 +14,8 @@ import {
   loginLimiter,
   createUser,
   updateUser,
-  deleteUser,
+  deactivateUser,
+  reactivateUser,
   getUserById,
   getAllUsers,
   anonymiseUser,
@@ -215,11 +216,11 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     expect(res.status).toHaveBeenCalledWith(500);
   });
 
-  it("deleteUser: soft-deactivates user to preserve foreign keys (AUTH 11)", async () => {
+  it("deactivateUser: soft-deactivates user to preserve foreign keys (AUTH 11)", async () => {
     const testUser = await prisma.user.create({
       data: {
-        fullName: "Delete Test",
-        email: `del.${Date.now()}@test.com`,
+        fullName: "Deactivate Test",
+        email: `deact.${Date.now()}@test.com`,
         passwordHash: "$2a$10$dummy",
         role: "clinician",
         isActive: true,
@@ -229,8 +230,9 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     const req: any = { params: { id: testUser.id }, headers: {}, socket: { remoteAddress: "127.0.0.1" } };
     const res = mockRes();
 
-    await deleteUser(req, res);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: "User deleted" }));
+    await deactivateUser(req, res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, message: "User deactivated successfully" }));
 
     const updated = await prisma.user.findUnique({ where: { id: testUser.id } });
     expect(updated?.isActive).toBe(false);
@@ -240,12 +242,12 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     await prisma.user.delete({ where: { id: testUser.id } });
   });
 
-  it("deleteUser: lines 498-499 catch block handles error", async () => {
-    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Delete lookup failure"));
+  it("deactivateUser: catch block handles error", async () => {
+    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Deactivate lookup failure"));
     const req: any = { params: { id: "some-id" }, headers: {}, socket: { remoteAddress: "127.0.0.1" } };
     const res = mockRes();
 
-    await deleteUser(req, res);
+    await deactivateUser(req, res);
     expect(res.status).toHaveBeenCalledWith(500);
   });
 

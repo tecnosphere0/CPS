@@ -91,6 +91,13 @@ describe("AUTH 11: Leavers Deactivation & Soft-Delete", () => {
   });
 
   describe("1. Authorization on Deactivate/Reactivate Endpoints", () => {
+    it("confirms DELETE /api/auth/users/:id is removed and returns 404", async () => {
+      const res = await request(app)
+        .delete(`/api/auth/users/${testUser.id}`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+      expect(res.status).toBe(404);
+    });
+
     it("should refuse non-super_admin users (403)", async () => {
       const clinicianToken = makeToken("clinician", testUser.id);
 

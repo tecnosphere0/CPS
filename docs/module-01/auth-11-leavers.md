@@ -6,12 +6,16 @@ When a staff member leaves CPS:
    - Account deactivated (`is_active = false`, `deactivated_at = NOW()`, `deactivated_by = actor_id`).
    - Active JWT sessions terminated and immediately rejected.
    - User cannot log in (`403 ACCOUNT_DEACTIVATED`).
-2. **Data Retention:**
-   - Historical rotas, timesheets, compliance records, and audit records remain intact and linked to user ID.
-3. **Soft Delete / Invariant:**
-   - User marked inactive; hard deletion is prohibited across administrative deletion endpoints to preserve database foreign key integrity and audit trails.
+2. **Explicit Deactivation Operations (No Misleading DELETE Route):**
+   - Soft-deactivation is performed via `PATCH /api/auth/users/:id/deactivate`.
+   - The misleading `DELETE /api/auth/users/:id` route is completely removed (returns 404).
+   - Hard deletion of user rows is prohibited across application endpoints to preserve foreign key constraints (rotas, timesheets, compliance docs, audit records).
+3. **Token Revocation Architecture:**
+   - In-memory status cache (`userStatusCache`, TTL 60 seconds) in `backend/middleware/auth.ts`.
+   - Token revocation is **immediate (0 ms)** in the current server process via synchronous cache population (`setUserStatusCache(id, false)`).
+   - In distributed/multi-process environments (e.g. behind AWS ALB), revocation is guaranteed within **at most 60 seconds** across all processes as the 60s TTL expires and falls back to the database.
 4. **Reactivation Support:**
-   - Immediate reactivation path (`PATCH /api/auth/users/:id/reactivate`) clearing deactivation timestamps and restoring active access.
+   - Dedicated reactivation endpoint (`PATCH /api/auth/users/:id/reactivate`) clearing deactivation timestamps and restoring active access.
 
 ---
 
@@ -20,18 +24,19 @@ When a staff member leaves CPS:
 | Spec Requirement | Implementation File & Line | Description |
 | :--- | :--- | :--- |
 | **Schema Migration** | [schema.prisma](file:///d:/CPS/cps-intranet/backend/prisma/schema.prisma#L30-L32) <br> [migration.sql](file:///d:/CPS/cps-intranet/backend/prisma/migrations/20261106140000_deactivated_leavers/migration.sql) | Added `deactivatedAt DateTime? @map("deactivated_at")` and `deactivatedBy String? @map("deactivated_by") @db.Uuid` to `users` model. |
-| **Immediate Token Rejection** | [auth.ts](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L17-L58) | High-performance in-memory cache `userStatusCache` (TTL 60s) with instantaneous cache population on deactivation (`setUserStatusCache(id, false)`), returning `403 AUTH_ACCOUNT_DEACTIVATED` upon incoming requests. |
-| **Login Rejection** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L225-L232) | Login endpoint checks `user.isActive === false` and returns `403` with code `ACCOUNT_DEACTIVATED`. |
-| **Deactivate Endpoint** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L515-L557) <br> [authRoutes.ts](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts#L439) | `PATCH /api/auth/users/:id/deactivate`: Super Admin only; updates `isActive: false`, `deactivatedAt: new Date()`, `deactivatedBy: actorId`; deactivates linked `clinicians` record; evicts and populates cache; writes audit log. |
-| **Reactivate Endpoint** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L559-L601) <br> [authRoutes.ts](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts#L440) | `PATCH /api/auth/users/:id/reactivate`: Super Admin only; restores `isActive: true`, clears `deactivatedAt` and `deactivatedBy`; re-enables linked clinician record; invalidates cache; writes audit log. |
-| **Soft Delete Enforcement** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L480-L512) | `DELETE /api/auth/users/:id` executes soft-deactivation instead of raw database deletion, preventing cascading delete failures or historical data loss. |
+| **Token Revocation Cache** | [auth.ts](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L16-L65) | In-memory cache `userStatusCache` with 60-second TTL (`USER_STATUS_TTL_MS = 60 * 1000`). Revocation occurs immediately in the local process via `setUserStatusCache(id, false)` and within 60 seconds across distributed processes upon TTL expiry. |
+| **Deactivate Endpoint** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L470-L515) <br> [authRoutes.ts](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts#L435) | `PATCH /api/auth/users/:id/deactivate`: Super Admin only, validated with Zod (`idParamSchema`). Updates `isActive: false`, `deactivatedAt: new Date()`, `deactivatedBy: actorId`; synchronizes linked clinician record; evicts and populates cache; logs audit event `DEACTIVATE_USER`. |
+| **Reactivate Endpoint** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L517-L560) <br> [authRoutes.ts](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts#L436) | `PATCH /api/auth/users/:id/reactivate`: Super Admin only, validated with Zod. Restores `isActive: true`, clears timestamps; re-activates linked clinician record; sets cache to active; logs audit event `REACTIVATE_USER`. |
+| **DELETE Route Removal** | [authRoutes.ts](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts) | Removed `DELETE /api/auth/users/:id` route completely. Frontend callers moved to `PATCH /api/auth/users/:id/deactivate`. |
+| **Frontend Callers** | [auth.service.ts](file:///d:/CPS/cps-intranet/frontend/src/services/api/auth.service.ts#L42-L46) <br> [ManageUsers.tsx](file:///d:/CPS/cps-intranet/frontend/src/pages/super-admin/ManageUsers.tsx#L132-L137) | `authService.deleteUser` and `authService.deactivateUser` invoke `apiClient.patch('/auth/users/${id}/deactivate')`. UI prompt updated to "Deactivate this user?". |
 
 ---
 
 ## 3. Automated Test Suite
 
-Suite: [backend/tests/leavers.test.ts](file:///d:/CPS/cps-intranet/backend/tests/leavers.test.ts) (8 passing tests):
+Suite: [backend/tests/leavers.test.ts](file:///d:/CPS/cps-intranet/backend/tests/leavers.test.ts) & [backend/tests/authController.unit.test.ts](file:///d:/CPS/cps-intranet/backend/tests/authController.unit.test.ts):
 - `1. Authorization on Deactivate/Reactivate Endpoints`
+  - `confirms DELETE /api/auth/users/:id is removed and returns 404`
   - `should refuse non-super_admin users (403)`
 - `2. Deactivation Flow`
   - `should allow active user to query /api/auth/me before deactivation`
@@ -42,12 +47,13 @@ Suite: [backend/tests/leavers.test.ts](file:///d:/CPS/cps-intranet/backend/tests
 - `3. Reactivation Flow`
   - `should reactivate user via PATCH /api/auth/users/:id/reactivate`
   - `should allow user to log in again after reactivation`
+- Unit tests:
+  - `deactivateUser: soft-deactivates user to preserve foreign keys (AUTH 11)`
+  - `deactivateUser: catch block handles error`
 
 ---
 
 ## 4. Status & Assumptions
 
 - **Status:** DONE
-- **Assumptions & Open Points for CPS:**
-  - In-memory status cache TTL is provisionally set to 60 seconds (`USER_STATUS_TTL_MS = 60 * 1000`). Immediate deactivation via the API actively seeds the cache with `isActive = false`, making token rejection instantaneous for the current server process. For multi-node load balanced setups (future AWS deployment), a Redis pub/sub invalidation channel is recommended.
-  - Linked clinician profiles in `clinicians` have their `is_active` synchronized upon user deactivation/reactivation.
+- **Token Revocation Invariant:** Local process token revocation is instantaneous (0s); across distributed nodes without shared state, token verification rejects leavers within at most 60 seconds (matching spec prompt requirement).

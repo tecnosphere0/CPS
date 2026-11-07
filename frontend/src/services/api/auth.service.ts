@@ -39,7 +39,11 @@ export const authService = {
 
   updateUser: (id: string | number, data: Partial<UserData>): Promise<AxiosResponse<UserData>> => apiClient.put(`/auth/users/${id}`, data),
 
-  deleteUser: (id: string | number): Promise<AxiosResponse<void>> => apiClient.delete(`/auth/users/${id}`),
+  deactivateUser: (id: string | number): Promise<AxiosResponse<any>> => apiClient.patch(`/auth/users/${id}/deactivate`),
+
+  reactivateUser: (id: string | number): Promise<AxiosResponse<any>> => apiClient.patch(`/auth/users/${id}/reactivate`),
+
+  deleteUser: (id: string | number): Promise<AxiosResponse<any>> => apiClient.patch(`/auth/users/${id}/deactivate`),
 
   anonymiseUser: (id: string | number): Promise<AxiosResponse<void>> => apiClient.post(`/auth/users/${id}/gdpr`),
 

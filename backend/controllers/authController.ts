@@ -474,45 +474,6 @@ export const updateUser = async (req: Request, res: Response) => {
   }
 };
 
-/* ── DELETE /api/auth/users/:id ───────────────────────────────────── */
-export const deleteUser = async (req: Request, res: Response) => {
-  try {
-    const { id } = req.params;
-    const actorId = (req as any).user?.id || (req as any).user?._id || null;
-    const existing = await prisma.user.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ message: "User not found" });
-
-    // Invariant: Soft-deactivate leaver to preserve foreign key constraints, rotas, leaves, timesheets, compliance, and audit trail
-    const updated = await prisma.user.update({
-      where: { id },
-      data: {
-        isActive: false,
-        deactivatedAt: new Date(),
-        deactivatedBy: actorId,
-      },
-    });
-
-    invalidateUserStatusCache(id);
-    setUserStatusCache(id, false);
-
-    try {
-      await query(`UPDATE clinicians SET is_active = false, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
-    } catch (_) {}
-
-    await logAudit(req, "DELETE_USER", "User", {
-      resourceId: id,
-      detail: `Soft-deleted user ${existing.fullName} (${existing.role})`,
-      before: { name: existing.fullName, email: existing.email, role: existing.role, isActive: existing.isActive },
-      after: { isActive: false, deactivatedAt: updated.deactivatedAt, deactivatedBy: actorId },
-    });
-
-    return res.json({ success: true, message: "User deleted" });
-  } catch (error: any) {
-    logger.error({ err: error }, "[deleteUser ERROR]");
-    return res.status(500).json({ message: error.message });
-  }
-};
-
 /* ── PATCH /api/auth/users/:id/deactivate ─────────────────────────── */
 export const deactivateUser = async (req: Request, res: Response) => {
   try {
