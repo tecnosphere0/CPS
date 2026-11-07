@@ -55,6 +55,9 @@ Suite: [backend/tests/gdpr.test.ts](file:///d:/CPS/cps-intranet/backend/tests/gd
 - `4. DSAR Data Export Endpoint (GET /api/auth/users/:id/export)`
   - `should refuse non-super_admin roles with 403`
   - `should return complete personal data bundle for super_admin`
+  - `should return complete personal data bundle for super_admin including linked clinician profile and compliance documents`
+  - `exportUserData: catch block handles unexpected error (lines 655-656)`
+  - `reactivateUser: catch block handles unexpected database error (lines 558-559)`
 - `5. Direct Anonymisation Endpoint (POST /api/auth/users/:id/anonymise)`
   - `should refuse non-super_admin with 403`
   - `should anonymise targeted user when called by super_admin`

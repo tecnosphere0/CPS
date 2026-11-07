@@ -348,6 +348,16 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       expect(res.body.data.profile.id).toBe(activeUser.id);
       expect(res.body.data.profile.fullName).toBe("Active Current Clinician");
       expect(res.body.data.exportMetadata.exportedAt).toBeDefined();
+
+      // Also verify DSAR export for user with linked clinician profile
+      const resClin = await request(app)
+        .get(`/api/auth/users/${oldLeaverUser.id}/export`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(resClin.status).toBe(200);
+      expect(resClin.body.data.clinicianProfile).toBeDefined();
+      expect(resClin.body.data.clinicianProfile.id).toBe(oldLeaverClinicianId);
+      expect(resClin.body.data.complianceDocuments.length).toBeGreaterThanOrEqual(1);
     });
   });
 

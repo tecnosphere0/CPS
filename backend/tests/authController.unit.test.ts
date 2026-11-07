@@ -22,6 +22,7 @@ import {
   changePassword,
   adminChangeUserPassword,
   getMe,
+  exportUserData,
 } from "../controllers/authController.js";
 import Clinician from "../models/Clinician.js";
 import { prisma } from "../lib/prisma.js";
@@ -347,5 +348,25 @@ describe("authController Defense-in-Depth Unit Tests", () => {
         user: expect.objectContaining({ email: "plain@coreprescribing.co.uk" }),
       })
     );
+  });
+
+  it("reactivateUser: catch block handles unexpected database error (lines 558-559)", async () => {
+    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Reactivate DB error"));
+    const req: any = { params: { id: "mock-id" }, headers: {}, socket: { remoteAddress: "127.0.0.1" } };
+    const res = mockRes();
+
+    await reactivateUser(req, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: "Reactivate DB error" }));
+  });
+
+  it("exportUserData: catch block handles unexpected error (lines 655-656)", async () => {
+    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Export DB error"));
+    const req: any = { params: { id: "mock-id" }, headers: {}, socket: { remoteAddress: "127.0.0.1" } };
+    const res = mockRes();
+
+    await exportUserData(req, res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: "Export DB error" }));
   });
 });
