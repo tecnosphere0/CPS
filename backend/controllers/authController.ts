@@ -110,7 +110,7 @@ export const loginLimiter = rateLimit({
   legacyHeaders: false,
   validate: false,
   handler: (req: Request, res: Response) => {
-    res.status(429).json({ message: "Too many failed login attempts. Please try again in 15 minutes." });
+    res.status(429).json({ message: "Too many failed login attempts." });
   },
 });
 

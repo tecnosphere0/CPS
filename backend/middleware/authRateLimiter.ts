@@ -172,7 +172,7 @@ export const authRateLimiter = (req: Request, res: Response, next: NextFunction)
       success: false,
       status: "error",
       code: "ACCOUNT_TEMPORARILY_BLOCKED",
-      message: "Too many failed login attempts. Your IP has been temporarily blocked for 15 minutes.",
+      message: "Too many failed login attempts.",
       blockedUntil: status.blockedUntil,
       retryAfterSeconds: status.retryAfterSeconds,
       captchaRequired: true,

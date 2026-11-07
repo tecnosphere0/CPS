@@ -32,7 +32,7 @@ const LoginForm: React.FC = () => {
       if (res.data?.locked) {
         setIsRateLimited(true);
         setCountdown(res.data.retryAfterSeconds);
-        setError("Too many failed login attempts. Your IP has been temporarily blocked for 15 minutes.");
+        setError("Too many failed login attempts.");
       } else if (isRateLimited) {
         setIsRateLimited(false);
         setCountdown(0);
