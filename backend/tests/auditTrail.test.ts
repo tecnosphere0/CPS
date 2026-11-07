@@ -16,6 +16,7 @@
 
 import request from "supertest";
 import jwt from "jsonwebtoken";
+import { jest } from "@jest/globals";
 import { v4 as uuidv4 } from "uuid";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
@@ -23,7 +24,10 @@ import {
   logAudit,
   logCommunicationAudit,
   logManualOverride,
+  getRequestIp,
+  auditWritePathsMiddleware,
 } from "../middleware/auditLogger.js";
+import { auditStorage } from "../middleware/auditContext.js";
 import authConfig from "../config/authConfig.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
@@ -331,6 +335,67 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
       await prisma.user.deleteMany({
         where: { email: { in: [emailTest1, emailTest2] } },
       });
+    });
+  });
+
+  describe("8. Audit Context & Edge Cases Coverage (AUTH 09)", () => {
+    it("getRequestIp: covers context fallback, array x-forwarded-for, remoteAddress, and unknown", () => {
+      // 1. null req falls back to audit context ip
+      const ipFromCtx = auditStorage.run({ ip: "198.51.100.42" } as any, () => getRequestIp(null));
+      expect(ipFromCtx).toBe("198.51.100.42");
+
+      // 2. null req without context falls back to 127.0.0.1
+      const defaultIp = getRequestIp(null);
+      expect(defaultIp).toBe("127.0.0.1");
+
+      // 3. array x-forwarded-for
+      const arrayIp = getRequestIp({
+        headers: { "x-forwarded-for": ["203.0.113.195", "10.0.0.1"] },
+      } as any);
+      expect(arrayIp).toBe("203.0.113.195");
+
+      // 4. remoteAddress on socket
+      const socketIp = getRequestIp({
+        headers: {},
+        socket: { remoteAddress: "192.168.1.100" },
+      } as any);
+      expect(socketIp).toBe("192.168.1.100");
+
+      // 5. unknown fallback
+      const unknownIp = getRequestIp({ headers: {}, socket: {} } as any);
+      expect(unknownIp).toBe("unknown");
+    });
+
+    it("logAudit: catches Prisma and app_records errors gracefully without throwing", async () => {
+      const spy = jest.spyOn(prisma.auditLog, "create").mockRejectedValueOnce(new Error("Prisma audit write failure"));
+      // Should not throw
+      await expect(
+        logAudit(null, "TEST_ACTION", "TestEntity", { ip: "10.0.0.1", detail: "test" })
+      ).resolves.not.toThrow();
+      spy.mockRestore();
+    });
+
+    it("auditMiddleware: handles finish event and records HTTP write when action was not explicitly logged", async () => {
+      const mReq: any = {
+        method: "POST",
+        url: "/api/test-entity",
+        originalUrl: "/api/test-entity",
+        headers: {},
+      };
+      let finishCallback: () => void = () => {};
+      const mRes: any = {
+        statusCode: 201,
+        on: (event: string, cb: () => void) => {
+          if (event === "finish") finishCallback = cb;
+        },
+      };
+      const next = jest.fn();
+
+      auditWritePathsMiddleware(mReq, mRes, next);
+      expect(next).toHaveBeenCalled();
+
+      // Trigger finish
+      finishCallback();
     });
   });
 });

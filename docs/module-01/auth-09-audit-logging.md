@@ -57,6 +57,9 @@ Suite: [`backend/tests/auditTrail.test.ts`](file:///d:/CPS/cps-intranet/backend/
 13. `running application strictly contains zero purge or delete functions for audit_logs`
 14. `records MANUAL_OVERRIDE when supervision RAG status is modified`
 15. `Prisma client extension automatically audits createMany mutations`
+16. `getRequestIp: covers context fallback, array x-forwarded-for, remoteAddress, and unknown`
+17. `logAudit: catches Prisma and app_records errors gracefully without throwing`
+18. `auditMiddleware: handles finish event and records HTTP write when action was not explicitly logged`
 
 ---
 
