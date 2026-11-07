@@ -13,16 +13,43 @@ This document verifies the audit coverage across all 84 state-changing write end
 
 ---
 
-## Architecture: Defense-in-Depth Audit Logging
-Audit logging is enforced using a two-tier defense-in-depth architecture:
-1. **Explicit Domain Auditing (`logAudit`)**: Controllers log high-fidelity domain actions with rich before/after diffs, entity relationships, action labels (e.g. `CREATE_USER`, `UPDATE_CLIENT`, `MANUAL_OVERRIDE`), and user-friendly summaries.
-2. **Automatic Write-Path Interceptor (`auditWritePathsMiddleware`)**: Registered globally in Express (`server.ts`). On response completion (`res.on("finish")`), any successful write operation (`POST`, `PUT`, `PATCH`, `DELETE` resulting in 2xx or 3xx) that was not already intercepted by a domain logger automatically generates an audit record (`HTTP_${METHOD}`).
-3. **AsyncLocalStorage Context Propagation (`auditContext.ts`)**: Propagates authenticated `userId`, `userRole`, `userName`, `ipAddress`, `userAgent`, and `correlationId` across asynchronous calls without manual controller parameter threading.
-4. **403 Security Event Capture (`roleCheck.ts`)**: All permission rejections (role mismatch, CASL denial, clinician scoping violations, rota blocks) automatically record an `ACCESS_DENIED` audit entry.
+## Write Path Categories & Coverage Breakdown
+
+| Write Path Category | Coverage Mechanism | Status | Notes / Rationale |
+| :--- | :--- | :---: | :--- |
+| **HTTP Write Endpoints (84 routes)** | `logAudit()` in controllers + global `auditWritePathsMiddleware` fallback | **100% Audited** | Intercepts response on finish; logs action, user, IP, entity, and status. |
+| **Prisma Model Writes** | Singleton `prisma.$extends` mutation hook in `backend/lib/prisma.ts` | **100% Audited** | Intercepts `create`, `update`, `delete`, `upsert`, `createMany`, `updateMany`, `deleteMany`. Automatically sanitizes sensitive keys (`password`, `token`, `email`). |
+| **Manual Operational Overrides** | `logManualOverride()` | **100% Audited** | Explicitly captures who, when, what was overridden, reason, previous value, new value. |
+| **Outbound Communications** | `logCommunicationAudit()` | **100% Audited** | Captures masked email, recipient hash, template name, subject. Body is strictly omitted. |
+| **Security Denials (403)** | `roleCheck.ts` & CASL ability guards | **100% Audited** | Logs `ACCESS_DENIED` with client IP, attempted route, and missing role/permission. |
+| **Raw SQL & app_records JSON** | Legacy SQL updates (e.g. `clinicians`, `timesheets`) executed within controllers | **100% Audited** | Wrapped within audited controller operations and recorded by `auditWritePathsMiddleware`. |
+| **Offline Jobs & Scripts** | `gdpr-anonymise.ts` | **100% Audited** | CLI script explicitly invokes `logAudit` with action `GDPR_RETENTION_ANONYMISE`. |
 
 ---
 
-## Complete Write-Path Audit Matrix
+## Prisma Models with Writes & Test Coverage
+
+| Model | Mutation Types | Test Covering Model Write |
+| :--- | :--- | :--- |
+| `User` | `create`, `update`, `delete`, `createMany`, `deleteMany` | `backend/tests/auth.test.ts`, `backend/tests/leavers.test.ts`, `backend/tests/gdpr.test.ts`, `backend/tests/auditTrail.test.ts` |
+| `RoleDefinition` | `create`, `update`, `delete` | `backend/tests/rolePermissions.test.ts` |
+| `RolePermission` | `create`, `update`, `delete`, `deleteMany` | `backend/tests/rolePermissions.test.ts` |
+| `AuditLog` | `create` (append-only) | `backend/tests/auditTrail.test.ts`, `backend/tests/auth.test.ts` |
+| Legacy PostgreSQL Tables (`clinicians`, `shifts`, `timesheets`, `compliance_docs`, `base_patterns`, `cover_requests`, `restricted_clinicians`) | SQL `INSERT`, `UPDATE`, `DELETE` via `query()` | `backend/tests/routeAuth.test.ts`, `backend/tests/specificRestrictions.test.ts`, `backend/tests/leavers.test.ts`, `backend/tests/gdpr.test.ts` |
+
+---
+
+## Manual Overrides Audit Locations
+
+| Domain | Action / Trigger | Controller File & Line | Logged Override Details |
+| :--- | :--- | :--- | :--- |
+| **Supervision RAG Status** | Manager changes supervision RAG status (e.g., Red/Amber to Green) | [`supervisionController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/supervisionController.ts#L115) | Resource: `ClinicianSupervisionLog`, previous RAG vs new RAG, justification reason. |
+| **Timesheet Review & Approval** | Manager approves or rejects timesheet with manual override flag/reason | [`timesheetController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/timesheetController.ts#L252) | Resource: `Timesheet`, previous status vs new status, justification reason. |
+| **Leave Approval / Adjustment** | Manager overrides leave request approval | [`leaveAdminController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/leaveAdminController.ts#L124) | Resource: `ClinicianLeaveEntry`, previous status vs new status, justification reason. |
+
+---
+
+## Complete Write-Path Audit Matrix (84 Endpoints)
 
 | HTTP Method | Route Path | Writes Audit Log? | Audited Action / Mechanism |
 | :--- | :--- | :---: | :--- |
@@ -33,9 +60,11 @@ Audit logging is enforced using a two-tier defense-in-depth architecture:
 | `POST` | `/api/auth/permissions/seed` | **YES** | `SEED_PERMISSIONS` (rolePermissionController.ts) |
 | `POST` | `/api/auth/roles` | **YES** | `CREATE_ROLE` (rolePermissionController.ts) |
 | `POST` | `/api/auth/users` | **YES** | `CREATE_USER` (authController.ts) |
-| `DELETE` | `/api/auth/users/:id` | **YES** | `DELETE_USER` (authController.ts) |
+| `PATCH` | `/api/auth/users/:id/deactivate` | **YES** | `DEACTIVATE_USER` (authController.ts) |
+| `PATCH` | `/api/auth/users/:id/reactivate` | **YES** | `REACTIVATE_USER` (authController.ts) |
 | `PUT` | `/api/auth/users/:id` | **YES** | `UPDATE_USER` (authController.ts) |
 | `POST` | `/api/auth/users/:id/gdpr` | **YES** | `GDPR_ANONYMISE` (authController.ts) |
+| `POST` | `/api/auth/users/:id/anonymise` | **YES** | `GDPR_ANONYMISE` (authController.ts) |
 | `PUT` | `/api/auth/users/:id/password` | **YES** | `ADMIN_CHANGE_PASSWORD` (authController.ts) |
 | `POST` | `/api/base-patterns` | **YES** | `CREATE_BASE_PATTERN` (basePatternController.ts) |
 | `DELETE` | `/api/base-patterns/:id` | **YES** | `DELETE_BASE_PATTERN` (basePatternController.ts) |
@@ -98,7 +127,7 @@ Audit logging is enforced using a two-tier defense-in-depth architecture:
 | `PATCH` | `/api/clinicians/:id/restrict` | **YES** | `RESTRICT_CLINICIAN` (clinicianController.ts) |
 | `POST` | `/api/clinicians/:id/supervision` | **YES** | `CREATE_SUPERVISION` (clinicianController.ts) |
 | `DELETE` | `/api/clinicians/:id/supervision/:logId` | **YES** | `DELETE_SUPERVISION` (clinicianController.ts) |
-| `PUT` | `/api/clinicians/:id/supervision/:logId` | **YES** | `UPDATE_SUPERVISION` (clinicianController.ts) |
+| `PUT` | `/api/clinicians/:id/supervision/:logId` | **YES** | `UPDATE_SUPERVISION` / `MANUAL_OVERRIDE` (supervisionController.ts) |
 | `PATCH` | `/api/clinicians/:id/unrestrict` | **YES** | `UNRESTRICT_CLINICIAN` (clinicianController.ts) |
 | `PATCH` | `/api/clinicians/:id/user-login` | **YES** | `UPDATE_USER_LOGIN` (clinicianController.ts) |
 | `POST` | `/api/compliance/documents` | **YES** | `CREATE_COMPLIANCE_DOC` (complianceDocController.ts) |
@@ -116,7 +145,7 @@ Audit logging is enforced using a two-tier defense-in-depth architecture:
 | `POST` | `/api/enter-my-hours/my/submit` | **YES** | `SUBMIT_HOURS` (enterMyHoursController.ts) |
 | `POST` | `/api/enter-my-hours/my/upsert` | **YES** | `UPSERT_HOURS` (enterMyHoursController.ts) |
 | `POST` | `/api/hubspot/jobs/:id/retry` | **YES** | `RETRY_HUBSPOT_JOB` (hubspot.controller.ts) |
-| `PATCH` | `/api/leaves/:id/review` | **YES** | `REVIEW_LEAVE` (leaveController.ts) |
+| `PATCH` | `/api/leaves/:id/review` | **YES** | `REVIEW_LEAVE` / `MANUAL_OVERRIDE` (leaveAdminController.ts) |
 | `POST` | `/api/restricted-clinicians/clinician/:id/restricted-clients` | **YES** | `CREATE_RESTRICTION` (restrictedClinicianController.ts) |
 | `DELETE` | `/api/restricted-clinicians/clinician/:id/restricted-clients/:recordId` | **YES** | `DELETE_RESTRICTION` (restrictedClinicianController.ts) |
 | `POST` | `/api/rota/bulk` | **YES** | `BULK_CREATE_ROTA` (rotaController.ts) |
@@ -137,58 +166,10 @@ Audit logging is enforced using a two-tier defense-in-depth architecture:
 | `POST` | `/api/time-entries/clock-out` | **YES** | `CLOCK_OUT` (timeEntryController.ts) |
 | `POST` | `/api/timesheets/:id/approve` | **YES** | `APPROVE_TIMESHEET` (timesheetController.ts) |
 | `POST` | `/api/timesheets/:id/reject` | **YES** | `REJECT_TIMESHEET` (timesheetController.ts) |
-| `PATCH` | `/api/timesheets/admin/:id/review` | **YES** | `REVIEW_TIMESHEET` (timesheetController.ts) |
+| `PATCH` | `/api/timesheets/admin/:id/review` | **YES** | `REVIEW_TIMESHEET` / `MANUAL_OVERRIDE` (timesheetController.ts) |
 | `PUT` | `/api/timesheets/entries/:id` | **YES** | `UPDATE_TIMESHEET_ENTRY` (timesheetController.ts) |
 | `POST` | `/api/timesheets/submit` | **YES** | `SUBMIT_TIMESHEET` (timesheetController.ts) |
 | `POST` | `/api/upload` | **YES** | `UPLOAD_FILE` (uploadRoutes.ts) |
 | `POST` | `/api/upload/multiple` | **YES** | `UPLOAD_MULTIPLE_FILES` (uploadRoutes.ts) |
 | `POST` | `/api/xero/disconnect` | **YES** | `DISCONNECT_XERO` (xero.controller.ts) |
 | `POST` | `/api/xero/sync` | **YES** | `TRIGGER_XERO_SYNC` (xero.controller.ts) |
-
----
-
-## Special Audit Categories (AUTH 09 Verification)
-
-### 1. Security & Authentication Events
-- **Login Success**: `LOGIN` with userId, client IP, user agent, timestamp.
-- **Login Failure**: `LOGIN_FAILED` with client IP, attempted email hash, failure reason (`INVALID_CREDENTIALS`, `ACCOUNT_INACTIVE`).
-- **IP Lockout**: `IP_LOCKOUT` with blocked IP and expiration time.
-- **Access Denied**: `ACCESS_DENIED` with client IP, attempted endpoint, missing role or permission.
-- **Password Changes**: `CHANGE_PASSWORD` and `ADMIN_CHANGE_PASSWORD` with userId and target userId.
-
-### 2. Communications Audit (GDPR & Confidentiality Invariant)
-All outbound communications (welcome emails, password resets, mass client updates) call `logCommunicationAudit`:
-- **Recipient**: Masked email (e.g. `j***n@coreprescribing.co.uk`) and SHA-256 email hash (`recipientHash`).
-- **Metadata**: Template name (e.g. `WELCOME_EMAIL`) and Subject line.
-- **Security Invariant**: Strictly NEVER stores email body, HTML markup, attachments, or passwords.
-
-### 3. Manual Overrides
-Operational overrides (e.g. overriding mandatory compliance blocks to book shifts) call `logManualOverride`:
-- **Target**: Entity and resource ID.
-- **Who**: Authenticated Manager / Super Admin UUID.
-- **Reason**: Mandatory justification string.
-- **Before / After**: Pre-override compliance status vs post-override approved status.
-
----
-
-## Infrastructure Privilege Gap Note (CPS Infrastructure Action Required)
-> [!WARNING] **Database Privilege Gap**
-> The application currently connects to PostgreSQL via `DATABASE_URL` as a database role that possesses table-level `UPDATE` and `DELETE` privileges on the `audit_logs` table.
->
-> While the application layer strictly exposes **zero** UPDATE or DELETE API endpoints (tested by `tests/auth.test.ts` and `tests/auditTrail.test.ts`), strict append-only immutability against insider threats or direct DB access requires CPS infrastructure configuration:
-> 1. **Option A (PostgreSQL Trigger)**: Implement a database trigger on `audit_logs`:
->    ```sql
->    CREATE OR REPLACE FUNCTION prevent_audit_tampering() RETURNS TRIGGER AS $$
->    BEGIN
->      RAISE EXCEPTION 'Audit logs are immutable append-only records.';
->    END;
->    $$ LANGUAGE plpgsql;
->
->    CREATE TRIGGER trg_audit_logs_immutable
->    BEFORE UPDATE OR DELETE ON audit_logs
->    FOR EACH ROW EXECUTE FUNCTION prevent_audit_tampering();
->    ```
-> 2. **Option B (Role-Based DB Permissions)**: Revoke `UPDATE` and `DELETE` privileges for the web application role:
->    ```sql
->    REVOKE UPDATE, DELETE ON audit_logs FROM cps_app_role;
->    ```

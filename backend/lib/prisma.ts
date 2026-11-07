@@ -164,6 +164,94 @@ export const prisma = basePrisma.$extends({
         }
         return result;
       },
+
+      async upsert({ model, query, args }) {
+        let beforeVal: any = null;
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs" && (args as any)?.where) {
+          try {
+            beforeVal = await (basePrisma as any)[model].findUnique({
+              where: (args as any).where,
+            });
+          } catch (e) {}
+        }
+        const result = await query(args);
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs") {
+          try {
+            await (basePrisma as any).auditLog.create({
+              data: {
+                id: uuidv4(),
+                action: `${model.toUpperCase()}_UPSERT`,
+                entity: model,
+                entityId: result?.id ? String(result.id) : null,
+                before: sanitizeAuditPayload(beforeVal),
+                after: sanitizeAuditPayload(result),
+                createdAt: new Date(),
+              },
+            });
+          } catch (e) {}
+        }
+        return result;
+      },
+
+      async createMany({ model, query, args }) {
+        const result = await query(args);
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs") {
+          try {
+            await (basePrisma as any).auditLog.create({
+              data: {
+                id: uuidv4(),
+                action: `${model.toUpperCase()}_CREATE_MANY`,
+                entity: model,
+                entityId: null,
+                before: null,
+                after: { count: result?.count },
+                createdAt: new Date(),
+              },
+            });
+          } catch (e) {}
+        }
+        return result;
+      },
+
+      async updateMany({ model, query, args }) {
+        const result = await query(args);
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs") {
+          try {
+            await (basePrisma as any).auditLog.create({
+              data: {
+                id: uuidv4(),
+                action: `${model.toUpperCase()}_UPDATE_MANY`,
+                entity: model,
+                entityId: null,
+                before: sanitizeAuditPayload((args as any)?.where),
+                after: { count: result?.count, data: sanitizeAuditPayload((args as any)?.data) },
+                createdAt: new Date(),
+              },
+            });
+          } catch (e) {}
+        }
+        return result;
+      },
+
+      async deleteMany({ model, query, args }) {
+        const result = await query(args);
+        if (String(model) !== "AuditLog" && String(model) !== "audit_logs") {
+          try {
+            await (basePrisma as any).auditLog.create({
+              data: {
+                id: uuidv4(),
+                action: `${model.toUpperCase()}_DELETE_MANY`,
+                entity: model,
+                entityId: null,
+                before: sanitizeAuditPayload((args as any)?.where),
+                after: { count: result?.count },
+                createdAt: new Date(),
+              },
+            });
+          } catch (e) {}
+        }
+        return result;
+      },
     },
   },
 });

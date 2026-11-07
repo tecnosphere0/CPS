@@ -260,24 +260,8 @@ export function auditWritePathsMiddleware(req: Request, res: Response, next: Nex
 }
 
 /**
- * Audit Retention Purge Job (AUTH 09):
- * Purges audit records older than AUDIT_RETENTION_DAYS.
- * If retentionDays is null/undefined, keeps records indefinitely (provisional default).
+ * Audit Retention Purge (AUTH 09):
+ * TODO: [Open Point 8 - CPS to confirm] The running application must NEVER delete audit_logs rows.
+ * Any future long-term purge must be an offline script, disabled by default, requiring both
+ * AUDIT_RETENTION_DAYS and an explicit --execute flag. In-application purge is permanently disabled.
  */
-export async function purgeExpiredAuditLogs(): Promise<{ purgedCount: number; status: string }> {
-  const retentionDays = authConfig.auditRetention?.retentionDays;
-  if (!retentionDays || retentionDays <= 0) {
-    return { purgedCount: 0, status: "INDEFINITE_RETENTION_ACTIVE" };
-  }
-
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
-
-  const res = await prisma.auditLog.deleteMany({
-    where: {
-      createdAt: { lt: cutoffDate },
-    },
-  });
-
-  return { purgedCount: res.count, status: `PURGED_OLDER_THAN_${retentionDays}_DAYS` };
-}

@@ -12,7 +12,7 @@ import { Request, Response, NextFunction } from "express";
 import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
 import Clinician               from "../models/Clinician.js";
 import User                    from "../models/User.js";
-import { logAudit }            from "../middleware/auditLogger.js";
+import { logAudit, logManualOverride } from "../middleware/auditLogger.js";
 import { normalizeId }         from "../lib/ids.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
 
@@ -110,6 +110,17 @@ export const updateLog = async (req: Request, res: Response, next: NextFunction)
         reflectionSubmittedAt: body.reflectionSubmittedAt || new Date().toISOString(),
         type: before.type || body.type || "remote",
       };
+    }
+
+    if (body.ragStatus && before.ragStatus && body.ragStatus !== before.ragStatus) {
+      await logManualOverride({
+        resource: "ClinicianSupervisionLog",
+        resourceId: String(logId),
+        reason: body.overrideReason || `Manager changed supervision RAG status from ${before.ragStatus} to ${body.ragStatus}`,
+        before: { ragStatus: before.ragStatus },
+        after: { ragStatus: body.ragStatus },
+        req: req as any,
+      });
     }
 
     const updated = await ClinicianSupervisionLog.findByIdAndUpdate(logId, body, { new: true });
