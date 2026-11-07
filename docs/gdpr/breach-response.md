@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> **DRAFT FOR CPS REVIEW - NOT FORMALLY ADOPTED**
+> This document is a draft prepared for CPS organizational review and legal confirmation. It does not constitute formal compliance sign-off or legal certification.
+
 # Core Prescribing Solutions (CPS) - Data Breach Response Procedure
 
 ## 1. Purpose & Scope

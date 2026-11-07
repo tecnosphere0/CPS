@@ -1,14 +1,17 @@
 # AUTH 12: GDPR Compliance, Anonymisation & DSAR Export
 
 ## 1. Spec Requirements (Section 5.4: Leavers & GDPR)
-1. **Right to Erasure vs. Statutory Retention:**
-   - Under UK GDPR Art. 17(3)(b) & (e), right to erasure is qualified by statutory retention requirements (NHS England Information Governance, HMRC payroll retention requiring records to be held for 7 years / 2555 days).
-   - Provisional retention period defined in `authConfig.ts` (`gdpr.retentionDays: 2555`).
+1. **7-Year Retention & Anonymisation:**
+   - Specification directive: **"data of leavers is anonymised after 7 years"**.
+   - Retention is measured in **calendar years** via `GDPR_ANONYMISE_AFTER_YEARS=7` (default 7).
+   - `GDPR_RETENTION_DAYS` has been removed.
 2. **Automated Anonymisation CLI Tool:**
    - Command: `npm run gdpr:anonymise`
    - Default mode: `--dry-run` (safe, read-only inspection of candidate leavers).
-   - Execution mode: `--execute` (mutates records for leavers deactivated beyond the retention window).
-   - Replaces personal identifiers (`fullName` -> `"Anonymised User"`, `email` -> `anonymised_<hash>@redacted.local`, `emailHash` and `emailEncrypted` re-computed, `passwordHash` cleared, linked clinician phone/address wiped).
+   - Execution mode: `--execute` (mutates records for leavers deactivated beyond the 7-year retention window).
+   - Replaces personal identifiers:
+     - **Columns anonymised on `users`**: `fullName`, `email`, `emailEncrypted`, `emailHash`, `passwordHash`.
+     - **Columns anonymised on `clinicians`**: `full_name`, `email`, `phone`, `address_line1`, `address_line2`, `city`, `postcode`.
    - Invariant: Historical shifts, rotas, timesheets, compliance metadata, and audit log foreign keys remain intact.
 3. **Data Subject Access Request (DSAR) Export:**
    - Endpoint: `GET /api/auth/users/:id/export`
@@ -18,11 +21,8 @@
 4. **Direct User Anonymisation Endpoint:**
    - Endpoint: `POST /api/auth/users/:id/anonymise` (also mirrored at `/users/:id/gdpr`).
    - Role: `super_admin` only.
-5. **Compliance Documentation Drafted:**
-   - `docs/gdpr/dsar-process.md`: Operational DSAR protocol, 1-month statutory timeline, identity verification, export endpoint.
-   - `docs/gdpr/breach-response.md`: Incident response plan, 72h ICO notification, credential revocation, risk assessment.
-   - `docs/gdpr/dpia.md`: Data Protection Impact Assessment for CPS CRM & Intranet platform.
-   - `docs/gdpr/data-inventory.md`: UK GDPR Article 30 Record of Processing Activities (ROPA).
+5. **GDPR Documentation Status:**
+   - The files in `docs/gdpr/` (`dsar-process.md`, `breach-response.md`, `dpia.md`, `data-inventory.md`) are **DRAFTS for CPS review and legal confirmation**. They do NOT claim formal compliance sign-off or certification.
 
 ---
 
@@ -30,40 +30,36 @@
 
 | Component | File & Lines | Description |
 | :--- | :--- | :--- |
-| **Config & Open Points** | [authConfig.ts](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L187-L198) | Added `gdpr` configuration with provisional 7-year default (`retentionDays: 2555`). |
-| **Anonymisation CLI** | [gdpr-anonymise.ts](file:///d:/CPS/cps-intranet/backend/scripts/gdpr-anonymise.ts#L1-L180) <br> [package.json](file:///d:/CPS/cps-intranet/backend/package.json#L14) | CLI script supporting `--dry-run` (default) and `--execute`, safe pseudonymisation, and `npm run gdpr:anonymise`. |
-| **DSAR Export Controller** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L603-L697) | Aggregates user profile, linked clinician profile, shifts, timesheets, leaves, compliance docs, and audit logs into a unified Article 15 JSON bundle. |
-| **User Anonymise Controller** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L699-L745) | Wipes PII, updates blind hash and AES-256 encrypted email, clears passwords, updates clinician profile, invalidates cache, and writes audit record. |
+| **Config** | [authConfig.ts](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L187-L198) | Added `gdpr.anonymiseAfterYears: parseInt(process.env.GDPR_ANONYMISE_AFTER_YEARS || "7", 10)` in calendar years. |
+| **Anonymisation CLI** | [gdpr-anonymise.ts](file:///d:/CPS/cps-intranet/backend/scripts/gdpr-anonymise.ts#L1-L180) <br> [package.json](file:///d:/CPS/cps-intranet/backend/package.json#L14) | CLI script supporting `--dry-run` (default), `--execute`, `--years=7`, and `npm run gdpr:anonymise`. |
+| **DSAR Export Controller** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L564-L658) | Aggregates user profile, linked clinician profile, shifts, timesheets, leaves, compliance docs, and audit logs into a unified Article 15 JSON bundle. |
+| **User Anonymise Controller** | [authController.ts](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L660-L710) | Wipes PII on users and clinicians, updates blind hash and AES-256 encrypted email, clears passwords, invalidates cache, and writes audit record. |
 | **Route Protection** | [authRoutes.ts](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts#L150) <br> [authRoutes.ts](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts#L276-L278) | Restricted strictly to `super_admin` via `verifyToken, allowRoles("super_admin")`. |
-| **DSAR Procedure** | [dsar-process.md](file:///d:/CPS/cps-intranet/docs/gdpr/dsar-process.md) | Standard Operating Procedure for handling DSARs within statutory deadlines. |
-| **Breach Response** | [breach-response.md](file:///d:/CPS/cps-intranet/docs/gdpr/breach-response.md) | 72-hour ICO notification and containment workflow. |
-| **DPIA** | [dpia.md](file:///d:/CPS/cps-intranet/docs/gdpr/dpia.md) | Comprehensive Data Protection Impact Assessment evaluating Module 01 controls. |
-| **Article 30 ROPA** | [data-inventory.md](file:///d:/CPS/cps-intranet/docs/gdpr/data-inventory.md) | Comprehensive Personal Data Inventory and processing register. |
+| **Draft Compliance Policies** | `docs/gdpr/*.md` | Draft procedures for DSARs, data breach response, DPIA, and Article 30 data inventory marked with draft review banners. |
 
 ---
 
 ## 3. Automated Test Suite
 
-Suite: [backend/tests/gdpr.test.ts](file:///d:/CPS/cps-intranet/backend/tests/gdpr.test.ts) (9 passing tests):
-- `1. CLI Dry-Run Mode`
+Suite: [backend/tests/gdpr.test.ts](file:///d:/CPS/cps-intranet/backend/tests/gdpr.test.ts) (11 passing tests):
+- `1. Strict 7-Year Retention Boundary Verification`
+  - `7 years and 1 day is anonymised`
+  - `6 years 364 days is untouched`
+  - `running twice changes nothing more`
+- `2. CLI Dry-Run Mode`
   - `should identify old leavers past retention period without modifying database`
   - `should NOT identify recent leavers or active users as eligible`
-- `2. CLI Execute Mode`
+- `3. CLI Execute Mode`
   - `should anonymise old leaver past retention and wipe personal identifiers`
   - `should leave active staff and recent leavers completely untouched`
-- `3. DSAR Data Export Endpoint (GET /api/auth/users/:id/export)`
+- `4. DSAR Data Export Endpoint (GET /api/auth/users/:id/export)`
   - `should refuse non-super_admin roles with 403`
   - `should return complete personal data bundle for super_admin`
-  - `should return 404 for non-existent user id`
-- `4. Direct User Anonymise Endpoint (POST /api/auth/users/:id/anonymise)`
+- `5. Direct Anonymisation Endpoint (POST /api/auth/users/:id/anonymise)`
   - `should refuse non-super_admin with 403`
-  - `should allow super_admin to manually anonymise a leaver`
+  - `should anonymise targeted user when called by super_admin`
 
 ---
 
-## 4. Status & Assumptions
-
-- **Status:** DONE
-- **Assumptions & Open Points for CPS:**
-  - Retention threshold is provisionally configured to 2555 days (7 years) based on NHS England Information Governance and HMRC statutory payroll rules. CPS management and Caldicott Guardian can override this via `GDPR_RETENTION_DAYS` in environment variables.
-  - Anonymised emails use the internal pseudonymous format `anonymised_<shortId>@redacted.local` with updated HMAC-SHA256 blind indexing to ensure uniqueness constraints in PostgreSQL while wiping personal email traces.
+## 4. Status
+**DONE**: Anonymisation job updated to 7 calendar years via `GDPR_ANONYMISE_AFTER_YEARS=7`, boundary tests added, and all GDPR documentation explicitly marked as review drafts without compliance claims.

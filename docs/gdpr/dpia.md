@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> **DRAFT FOR CPS REVIEW - NOT FORMALLY ADOPTED**
+> This document is a draft prepared for CPS organizational review and legal confirmation. It does not constitute formal compliance sign-off or legal certification.
+
 # Data Protection Impact Assessment (DPIA): CPS CRM & Intranet Platform
 
 ## 1. Context & Purpose
@@ -26,7 +30,7 @@ This DPIA evaluates personal data processing within the platform pursuant to UK 
 ## 3. Necessity & Proportionality Assessment
 - **Lawful Bases (UK GDPR Article 6):**
   - **Article 6(1)(b) Contract:** Necessary for employment contracts, shift scheduling, and contractor remuneration.
-  - **Article 6(1)(c) Legal Obligation:** Statutory clinical compliance reporting (NHS England, CQC guidelines, HMRC tax records).
+  - **Article 6(1)(c) Legal Obligation:** Compliance reporting and statutory records.
   - **Article 6(1)(f) Legitimate Interests:** Platform security, fraud prevention, access auditing, and system stability.
 - **Special Category Data (UK GDPR Article 9):**
   - Criminal background check metadata (DBS status) processed under Article 10 / Data Protection Act 2018 Schedule 1 (safeguarding vulnerable patients in NHS primary care settings).
@@ -46,5 +50,5 @@ This DPIA evaluates personal data processing within the platform pursuant to UK 
 
 ---
 
-## 5. DPO Conclusion & Sign-Off
-The security safeguards implemented in Module 01 meet or exceed standard NHS digital information governance baselines and UK GDPR requirements. Data subject privacy is safeguarded through encryption at rest, blind indexing, robust role separation, and lifecycle management.
+## 5. Technical Safeguards Summary (Pending CPS Review)
+The technical safeguards implemented in Module 01 provide encryption at rest, blind indexing, granular role separation, immediate token revocation, and automated 7-year anonymisation. Formal adoption and compliance sign-off remain subject to review by CPS management and designated governance officers.

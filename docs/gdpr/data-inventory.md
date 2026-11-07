@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> **DRAFT FOR CPS REVIEW - NOT FORMALLY ADOPTED**
+> This document is a draft prepared for CPS organizational review and legal confirmation. It does not constitute formal compliance sign-off or legal certification.
+
 # Article 30 Record of Processing Activities (ROPA): Data Inventory
 
 This register catalogues all personal data processed within the CPS CRM & Intranet platform in compliance with Article 30 of the UK GDPR.
@@ -19,8 +23,8 @@ This register catalogues all personal data processed within the CPS CRM & Intran
 | **`clinicians`** | `address`, `postcode` | Travel distance calculation, shift proximity matching. | Art. 6(1)(b) Contract | 7 years post-deactivation (cleared on anonymisation) | No | No |
 | **`clinicians`** | `gphc_number`, `gmc_number` | Statutory clinical validation and credential verification. | Art. 6(1)(c) Legal Obligation | 7 years post-deactivation | No | No |
 | **`clinician_compliance_docs`** | `file_url`, `storage_path`, `file_name` | Verification of DBS, indemnity, safeguarding training. | Art. 6(1)(c) Legal Obligation & Art. 9 / DPA 2018 | 7 years post-deactivation | S3 Server-Side Encryption (KMS) | No |
-| **`shifts`** | `clinician_id`, `start_time`, `end_time` | Clinical shift scheduling, NHS primary care staffing. | Art. 6(1)(b) Contract & Art. 6(1)(c) Legal Obligation | 7 years (NHS clinical governance) | No | No |
-| **`timesheets`** | `clinician_id`, `hours_worked`, `rate` | Payroll calculation, client invoicing, tax reporting. | Art. 6(1)(c) Legal Obligation (HMRC) | 7 years (statutory financial retention) | No | No |
+| **`shifts`** | `clinician_id`, `start_time`, `end_time` | Clinical shift scheduling, NHS primary care staffing. | Art. 6(1)(b) Contract & Art. 6(1)(c) Legal Obligation | 7 years (organizational clinical retention) | No | No |
+| **`timesheets`** | `clinician_id`, `hours_worked`, `rate` | Payroll calculation, client invoicing, tax reporting. | Art. 6(1)(c) Legal Obligation (Financial & Payroll) | 7 years (statutory financial retention) | No | No |
 | **`clinician_leave_entries`** | `clinician_id`, `start_date`, `end_date`, `reason` | Workforce planning, statutory leave entitlements. | Art. 6(1)(b) Contract | 7 years (statutory employment record) | No | No |
 | **`audit_logs`** | `userId`, `ipAddress`, `userAgent`, `metadata` | Security auditing, access verification, forensic review. | Art. 6(1)(f) Legitimate Interest & Art. 6(1)(c) Legal Obligation | Indefinite / 7 years (provisional default) | No (PII fields masked/redacted before storage) | Masked |
 

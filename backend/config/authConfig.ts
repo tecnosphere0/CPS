@@ -183,19 +183,16 @@ export const authConfig = {
   //    When scaled out across multiple instances, intervals fire concurrently on every container.
   //    Needs distributed locking (e.g. Redlock) or dedicated AWS worker / EventBridge scheduled tasks.
   auditRetention: {
-    // TODO: [CPS to confirm] Specification leaves retention period open.
-    // Recommended NHS England / GDPR standard is 7 years (2555 days) or 10 years (3650 days).
-    // Provisional default: null (retain indefinitely / keep forever until CPS confirms policy).
-    retentionDays: process.env.AUDIT_RETENTION_DAYS ? parseInt(process.env.AUDIT_RETENTION_DAYS, 10) : null,
+    // Audit logs are immutable and never deleted by the running application.
+    // Open point 8: any long-term purge is strictly an offline procedure.
+    retentionDays: null,
   },
 
   // ─── 10. GDPR & DATA RETENTION (AUTH 12) ──────────────────────────────────
-  // TODO: [CPS to confirm] Specification leaves retention period open.
-  // NHS / Employment Law legal retention: rotas, shifts, compliance and payroll records must be retained for 7 years (2555 days).
-  // Leavers deactivated longer than retentionDays are eligible for anonymisation.
-  // Provisional default: 2555 days (7 years, CPS to confirm).
+  // Specification states: "data of leavers is anonymised after 7 years".
+  // Data of leavers deactivated longer than anonymiseAfterYears (calendar years) is eligible for anonymisation.
   gdpr: {
-    retentionDays: parseInt(process.env.GDPR_RETENTION_DAYS || "2555", 10),
+    anonymiseAfterYears: parseInt(process.env.GDPR_ANONYMISE_AFTER_YEARS || "7", 10),
     anonymisedName: "Anonymised User",
     anonymisedEmailDomain: "redacted.local",
   },

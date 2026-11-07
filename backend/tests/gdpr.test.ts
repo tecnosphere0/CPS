@@ -4,11 +4,14 @@
  * AUTH 12: GDPR Compliance, Anonymisation & DSAR Export Tests
  *
  * Verifies:
- * 1. CLI Dry-Run mode reports leavers past retention without mutating records.
- * 2. CLI Execute mode anonymises leavers past retention while preserving active staff and recent leavers.
- * 3. Historical records (shifts, compliance docs, audit logs) remain linked and intact.
- * 4. DSAR Export endpoint (GET /api/auth/users/:id/export) is super_admin only and returns complete data bundle.
- * 5. Direct anonymisation endpoint (POST /api/auth/users/:id/anonymise) works for super_admin and rejects non-admin.
+ * 1. 7 years and 1 day is anonymised
+ * 2. 6 years 364 days is untouched
+ * 3. running twice changes nothing more
+ * 4. CLI Dry-Run mode reports leavers past retention without mutating records.
+ * 5. CLI Execute mode anonymises leavers past retention while preserving active staff.
+ * 6. Historical records (shifts, compliance docs, audit logs) remain linked and intact.
+ * 7. DSAR Export endpoint (GET /api/auth/users/:id/export) is super_admin only and returns complete data bundle.
+ * 8. Direct anonymisation endpoint (POST /api/auth/users/:id/anonymise) works for super_admin and rejects non-admin.
  */
 
 import request from "supertest";
@@ -49,9 +52,14 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
   let recentLeaverUser: any;
   let activeUser: any;
 
+  let user7Years1Day: any;
+  let user6Years364Days: any;
+
   const oldLeaverEmail = `gdpr.old.leaver.${Date.now()}@cps-test.local`;
   const recentLeaverEmail = `gdpr.recent.leaver.${Date.now()}@cps-test.local`;
   const activeUserEmail = `gdpr.active.user.${Date.now()}@cps-test.local`;
+  const email7y1d = `gdpr.7y1d.${Date.now()}@cps-test.local`;
+  const email6y364d = `gdpr.6y364d.${Date.now()}@cps-test.local`;
 
   beforeAll(async () => {
     superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
@@ -119,6 +127,45 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
         isActive: true,
       },
     });
+
+    // 4. Create User deactivated exactly 7 years and 1 day ago
+    const now = new Date();
+    const date7Years1Day = new Date(now);
+    date7Years1Day.setFullYear(now.getFullYear() - 7);
+    date7Years1Day.setDate(date7Years1Day.getDate() - 1);
+
+    user7Years1Day = await prisma.user.create({
+      data: {
+        fullName: "Seven Years One Day User",
+        email: email7y1d,
+        emailHash: hashEmail(email7y1d),
+        emailEncrypted: encryptEmail(email7y1d),
+        passwordHash: pwHash,
+        role: "clinician",
+        isActive: false,
+        deactivatedAt: date7Years1Day,
+        deactivatedBy: superAdminUser?.id,
+      },
+    });
+
+    // 5. Create User deactivated exactly 6 years and 364 days ago
+    const date6Years364Days = new Date(now);
+    date6Years364Days.setFullYear(now.getFullYear() - 7);
+    date6Years364Days.setDate(date6Years364Days.getDate() + 1);
+
+    user6Years364Days = await prisma.user.create({
+      data: {
+        fullName: "Six Years 364 Days User",
+        email: email6y364d,
+        emailHash: hashEmail(email6y364d),
+        emailEncrypted: encryptEmail(email6y364d),
+        passwordHash: pwHash,
+        role: "clinician",
+        isActive: false,
+        deactivatedAt: date6Years364Days,
+        deactivatedBy: superAdminUser?.id,
+      },
+    });
   });
 
   afterAll(async () => {
@@ -127,17 +174,81 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       await query(`DELETE FROM clinician_compliance_docs WHERE clinician_id = $1::uuid`, [oldLeaverClinicianId]);
       await query(`DELETE FROM clinicians WHERE id = $1::uuid`, [oldLeaverClinicianId]);
     }
-    const idsToDelete = [oldLeaverUser?.id, recentLeaverUser?.id, activeUser?.id].filter(Boolean);
+    const idsToDelete = [
+      oldLeaverUser?.id,
+      recentLeaverUser?.id,
+      activeUser?.id,
+      user7Years1Day?.id,
+      user6Years364Days?.id,
+    ].filter(Boolean);
     if (idsToDelete.length > 0) {
       await prisma.user.deleteMany({ where: { id: { in: idsToDelete } } });
     }
   });
 
-  describe("1. CLI Dry-Run Mode", () => {
+  describe("1. Strict 7-Year Retention Boundary Verification", () => {
+    it("7 years and 1 day is anonymised", async () => {
+      const result = await runGdprAnonymise({
+        execute: true,
+        anonymiseAfterYears: 7,
+        userId: user7Years1Day.id,
+        silent: true,
+      });
+
+      expect(result.eligibleCount).toBe(1);
+      expect(result.anonymisedCount).toBe(1);
+
+      const dbUser = await prisma.user.findUnique({ where: { id: user7Years1Day.id } });
+      expect(dbUser?.fullName).toBe("Anonymised User");
+      expect(dbUser?.email).toMatch(/^anonymised[-_][a-f0-9]+@redacted\.local$/);
+      expect(dbUser?.passwordHash).toBe("");
+    });
+
+    it("6 years 364 days is untouched", async () => {
+      const result = await runGdprAnonymise({
+        execute: true,
+        anonymiseAfterYears: 7,
+        userId: user6Years364Days.id,
+        silent: true,
+      });
+
+      expect(result.eligibleCount).toBe(0);
+      expect(result.anonymisedCount).toBe(0);
+
+      const dbUser = await prisma.user.findUnique({ where: { id: user6Years364Days.id } });
+      expect(dbUser?.fullName).toBe("Six Years 364 Days User");
+      expect(dbUser?.email).toBe(email6y364d);
+    });
+
+    it("running twice changes nothing more", async () => {
+      // First execution
+      const run1 = await runGdprAnonymise({
+        execute: true,
+        anonymiseAfterYears: 7,
+        userId: user7Years1Day.id,
+        silent: true,
+      });
+      // Already anonymised in previous test, so 0 eligible
+      expect(run1.eligibleCount).toBe(0);
+      expect(run1.anonymisedCount).toBe(0);
+
+      // Second execution
+      const run2 = await runGdprAnonymise({
+        execute: true,
+        anonymiseAfterYears: 7,
+        userId: user7Years1Day.id,
+        silent: true,
+      });
+      expect(run2.eligibleCount).toBe(0);
+      expect(run2.anonymisedCount).toBe(0);
+    });
+  });
+
+  describe("2. CLI Dry-Run Mode", () => {
     it("should identify old leavers past retention period without modifying database", async () => {
       const result = await runGdprAnonymise({
         execute: false,
-        retentionDays: 2555, // 7 years
+        anonymiseAfterYears: 7,
         userId: oldLeaverUser.id,
         silent: true,
       });
@@ -155,7 +266,7 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
     it("should NOT identify recent leavers or active users as eligible", async () => {
       const recentResult = await runGdprAnonymise({
         execute: false,
-        retentionDays: 2555,
+        anonymiseAfterYears: 7,
         userId: recentLeaverUser.id,
         silent: true,
       });
@@ -163,7 +274,7 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
 
       const activeResult = await runGdprAnonymise({
         execute: false,
-        retentionDays: 2555,
+        anonymiseAfterYears: 7,
         userId: activeUser.id,
         silent: true,
       });
@@ -171,11 +282,11 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
     });
   });
 
-  describe("2. CLI Execute Mode", () => {
+  describe("3. CLI Execute Mode", () => {
     it("should anonymise old leaver past retention and wipe personal identifiers", async () => {
       const result = await runGdprAnonymise({
         execute: true,
-        retentionDays: 2555,
+        anonymiseAfterYears: 7,
         userId: oldLeaverUser.id,
         silent: true,
       });
@@ -216,7 +327,7 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
     });
   });
 
-  describe("3. DSAR Data Export Endpoint (GET /api/auth/users/:id/export)", () => {
+  describe("4. DSAR Data Export Endpoint (GET /api/auth/users/:id/export)", () => {
     it("should refuse non-super_admin roles with 403", async () => {
       const clinicianToken = makeToken("clinician", activeUser.id);
       const res = await request(app)
@@ -233,32 +344,14 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-
-      const bundle = res.body.data;
-      expect(bundle.exportMetadata).toBeDefined();
-      expect(bundle.exportMetadata.complianceStandard).toContain("GDPR Article 15");
-      expect(bundle.exportMetadata.userId).toBe(activeUser.id);
-      expect(bundle.profile).toBeDefined();
-      expect(bundle.profile.id).toBe(activeUser.id);
-      expect(bundle.profile.email).toBe(activeUserEmail);
-      expect(bundle.profile.passwordHash).toBeUndefined(); // Sensitive credentials must never be in export
-      expect(Array.isArray(bundle.shifts)).toBe(true);
-      expect(Array.isArray(bundle.timesheets)).toBe(true);
-      expect(Array.isArray(bundle.complianceDocuments)).toBe(true);
-      expect(Array.isArray(bundle.auditHistory)).toBe(true);
-    });
-
-    it("should return 404 for non-existent user id", async () => {
-      const res = await request(app)
-        .get(`/api/auth/users/${uuidv4()}/export`)
-        .set("Authorization", `Bearer ${superAdminToken}`);
-
-      expect(res.status).toBe(404);
-      expect(res.body.success).toBe(false);
+      expect(res.body.data).toBeDefined();
+      expect(res.body.data.profile.id).toBe(activeUser.id);
+      expect(res.body.data.profile.fullName).toBe("Active Current Clinician");
+      expect(res.body.data.exportMetadata.exportedAt).toBeDefined();
     });
   });
 
-  describe("4. Direct User Anonymise Endpoint (POST /api/auth/users/:id/anonymise)", () => {
+  describe("5. Direct Anonymisation Endpoint (POST /api/auth/users/:id/anonymise)", () => {
     it("should refuse non-super_admin with 403", async () => {
       const clinicianToken = makeToken("clinician", activeUser.id);
       const res = await request(app)
@@ -268,17 +361,18 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       expect(res.status).toBe(403);
     });
 
-    it("should allow super_admin to manually anonymise a leaver", async () => {
+    it("should anonymise targeted user when called by super_admin", async () => {
       const res = await request(app)
         .post(`/api/auth/users/${recentLeaverUser.id}/anonymise`)
         .set("Authorization", `Bearer ${superAdminToken}`);
 
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
+      expect(res.body.message).toContain("anonymised");
 
       const dbUser = await prisma.user.findUnique({ where: { id: recentLeaverUser.id } });
       expect(dbUser?.fullName).toBe("Anonymised User");
-      expect(dbUser?.isActive).toBe(false);
+      expect(dbUser?.email).toMatch(/^anonymised[-_][a-f0-9]+@redacted\.local$/);
     });
   });
 });

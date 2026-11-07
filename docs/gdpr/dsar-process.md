@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> **DRAFT FOR CPS REVIEW - NOT FORMALLY ADOPTED**
+> This document is a draft prepared for CPS organizational review and legal confirmation. It does not constitute formal compliance sign-off or legal certification.
+
 # Core Prescribing Solutions (CPS) - Data Subject Access Request (DSAR) Procedure
 
 ## 1. Overview & Regulatory Framework
@@ -70,4 +74,4 @@ Execution of the export endpoint automatically logs an immutable audit event:
 ---
 
 ## 4. Interaction with the Right to Erasure
-Staff cannot request immediate erasure of records where statutory retention obligations apply (e.g., NHS shift logs and payroll records must be retained for 7 years under NHS England Information Governance and HMRC requirements). The DSAR process explains these retention justifications in the formal response letter.
+Staff cannot request immediate erasure of records where statutory retention obligations apply (e.g., shift logs and payroll records retained for 7 years under the CPS organizational retention policy). The DSAR process explains these retention justifications in the formal response letter.

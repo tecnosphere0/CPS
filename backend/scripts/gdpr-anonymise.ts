@@ -3,17 +3,17 @@
  *
  * AUTH 12: GDPR Anonymisation CLI Tool
  *
- * Implements GDPR Right to Erasure / Storage Limitation under UK GDPR Art. 17 & Art. 5(1)(e)
- * balancing employment/NHS statutory retention (e.g., 7 years / 2555 days) with data minimisation.
+ * Implements the CPS specification requirement: "data of leavers is anonymised after 7 years".
+ * Anonymisation operates on calendar years based on GDPR_ANONYMISE_AFTER_YEARS (default 7).
  *
- * Default mode: DRY-RUN (safe, non-destructive, outputs candidates).
+ * Default mode: DRY-RUN (safe, non-destructive, outputs candidate counts).
  * Pass --execute flag to apply anonymisation.
  *
  * Usage:
- *   npm run gdpr:anonymise                  # Dry-run with default retention (2555 days / 7 years)
+ *   npm run gdpr:anonymise                  # Dry-run with default 7 calendar years
  *   npm run gdpr:anonymise -- --execute     # Execute anonymisation on eligible leavers
- *   npm run gdpr:anonymise -- --days=30     # Dry-run with custom 30-day retention window
- *   npm run gdpr:anonymise -- --days=30 --execute
+ *   npm run gdpr:anonymise -- --years=7     # Dry-run specifying calendar years
+ *   npm run gdpr:anonymise -- --years=7 --execute
  */
 
 import { prisma } from "../lib/prisma.js";
@@ -25,7 +25,7 @@ import { logAudit } from "../middleware/auditLogger.js";
 
 export interface AnonymiseOptions {
   execute?: boolean;
-  retentionDays?: number;
+  anonymiseAfterYears?: number;
   userId?: string;
   silent?: boolean;
 }
@@ -33,7 +33,7 @@ export interface AnonymiseOptions {
 export interface AnonymiseResult {
   dryRun: boolean;
   cutoffDate: Date;
-  retentionDays: number;
+  anonymiseAfterYears: number;
   eligibleCount: number;
   anonymisedCount: number;
   users: Array<{
@@ -45,11 +45,13 @@ export interface AnonymiseResult {
 
 export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<AnonymiseResult> {
   const isExecute = Boolean(options.execute);
-  const retentionDays = options.retentionDays !== undefined
-    ? options.retentionDays
-    : authConfig.gdpr.retentionDays;
+  const anonymiseAfterYears = options.anonymiseAfterYears !== undefined
+    ? options.anonymiseAfterYears
+    : authConfig.gdpr.anonymiseAfterYears;
 
-  const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
+  const now = new Date();
+  const cutoffDate = new Date(now);
+  cutoffDate.setFullYear(now.getFullYear() - anonymiseAfterYears);
 
   const whereClause: any = {
     isActive: false,
@@ -66,7 +68,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
     whereClause.id = options.userId;
   }
 
-  // Find candidate leavers past retention period
+  // Find candidate leavers past retention period (7 calendar years)
   const eligibleUsers = await prisma.user.findMany({
     where: whereClause,
     select: {
@@ -80,7 +82,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
   const result: AnonymiseResult = {
     dryRun: !isExecute,
     cutoffDate,
-    retentionDays,
+    anonymiseAfterYears,
     eligibleCount: eligibleUsers.length,
     anonymisedCount: 0,
     users: eligibleUsers.map((u) => ({
@@ -93,7 +95,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
   if (!options.silent) {
     console.log("===============================================================");
     console.log(`[GDPR ANONYMISATION] Mode: ${isExecute ? "EXECUTE (MUTATING)" : "DRY-RUN (READ-ONLY)"}`);
-    console.log(`[GDPR ANONYMISATION] Retention Period: ${retentionDays} days`);
+    console.log(`[GDPR ANONYMISATION] Retention Period: ${anonymiseAfterYears} calendar years`);
     console.log(`[GDPR ANONYMISATION] Cutoff Date: ${cutoffDate.toISOString()}`);
     console.log(`[GDPR ANONYMISATION] Eligible Leavers Identified: ${eligibleUsers.length}`);
     console.log("===============================================================");
@@ -108,7 +110,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
         });
         console.log("\nNo changes made. To execute anonymisation, rerun with: npm run gdpr:anonymise -- --execute");
       } else {
-        console.log("No leavers found past the retention cutoff date.");
+        console.log("No leavers found past the 7-year retention cutoff date.");
       }
     }
     return result;
@@ -121,7 +123,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
     const encEmail = encryptEmail(anonymisedEmail);
     const hash = hashEmail(anonymisedEmail);
 
-    // 1. Update user record
+    // 1. Update user record (columns anonymised: fullName, email, emailEncrypted, emailHash, passwordHash)
     await prisma.user.update({
       where: { id: u.id },
       data: {
@@ -139,6 +141,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
     setUserStatusCache(u.id, false);
 
     // 3. Update linked clinician personal identifiers if exists
+    // (columns anonymised: full_name, email, phone, address_line1, address_line2, city, postcode)
     try {
       await query(
         `UPDATE clinicians
@@ -166,7 +169,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
         "User",
         {
           resourceId: u.id,
-          detail: `User anonymised following expiration of ${retentionDays}-day retention period`,
+          detail: `User anonymised following expiration of ${anonymiseAfterYears}-year retention period`,
           status: "success",
         }
       );
@@ -189,14 +192,14 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
 if (process.argv[1]?.endsWith("gdpr-anonymise.ts") || process.argv[1]?.endsWith("gdpr-anonymise.js")) {
   const args = process.argv.slice(2);
   const execute = args.includes("--execute");
-  const daysArg = args.find((a) => a.startsWith("--days="));
-  const days = daysArg ? parseInt(daysArg.split("=")[1], 10) : undefined;
+  const yearsArg = args.find((a) => a.startsWith("--years="));
+  const years = yearsArg ? parseInt(yearsArg.split("=")[1], 10) : undefined;
   const userArg = args.find((a) => a.startsWith("--user-id="));
   const userId = userArg ? userArg.split("=")[1] : undefined;
 
   runGdprAnonymise({
     execute,
-    retentionDays: days,
+    anonymiseAfterYears: years,
     userId,
     silent: false,
   })
