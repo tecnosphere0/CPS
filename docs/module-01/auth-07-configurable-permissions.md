@@ -110,6 +110,12 @@ All tests run via Jest + Supertest:
 - `should allow super_admin to create a custom role with permissions` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts#L189-L215))
 - `should reject duplicate role key (400)` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts#L217-L228))
 - `should reject invalid key format (uppercase, spaces) with 400 validation error` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts#L230-L242))
+- `defineAbilityForUserAsync: handles missing user or missing role safely` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts))
+- `getPermissionsForRole: normalizes legacy role key 'training' to 'compliance_training'` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts))
+- `getAllRolesWithPermissions: falls back to CANONICAL_ROLES when DB is empty` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts))
+- `updateRolePermissions: throws 404 when role does not exist` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts))
+- `updateRolePermissions: self-lockout allows super_admin if hasManageUser is preserved` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts))
+- `seedDefaultRolesAndPermissions: seeds empty role when force is false and existing.length === 0` ([`backend/tests/rolePermissions.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/rolePermissions.test.ts))
 
 ---
 

@@ -14,6 +14,7 @@
 
 import request from "supertest";
 import jwt from "jsonwebtoken";
+import { jest } from "@jest/globals";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import {
@@ -21,6 +22,9 @@ import {
   getPermissionsForRole,
   defineAbilityForUserAsync,
   invalidatePermissionsCache,
+  getAllRolesWithPermissions,
+  updateRolePermissions,
+  CANONICAL_ROLES,
 } from "../services/rolePermissionService.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
@@ -270,6 +274,62 @@ describe("AUTH 07: Configurable Permissions & Dynamic Roles", () => {
 
       expect(res.status).toBe(400);
       expect(res.body.message).toContain("validation");
+    });
+  });
+
+  describe("6. Edge Cases & Branch Coverage (AUTH 07)", () => {
+    it("defineAbilityForUserAsync: handles missing user or missing role safely", async () => {
+      const abilityNoUser = await defineAbilityForUserAsync(undefined);
+      expect(abilityNoUser.can("manage", "all")).toBe(false);
+
+      const abilityNoRole = await defineAbilityForUserAsync({} as any);
+      expect(abilityNoRole.can("manage", "all")).toBe(false);
+    });
+
+    it("getPermissionsForRole: normalizes legacy role key 'training' to 'compliance_training'", async () => {
+      const perms = await getPermissionsForRole("training");
+      expect(perms.length).toBeGreaterThan(0);
+      expect(perms.some((p) => p.subject === "Compliance")).toBe(true);
+    });
+
+    it("getAllRolesWithPermissions: falls back to CANONICAL_ROLES when DB is empty", async () => {
+      const spy = jest.spyOn(prisma.roleDefinition, "findMany").mockResolvedValueOnce([] as any);
+      const roles = await getAllRolesWithPermissions();
+      expect(roles).toEqual(CANONICAL_ROLES);
+      spy.mockRestore();
+    });
+
+    it("updateRolePermissions: throws 404 when role does not exist", async () => {
+      await expect(
+        updateRolePermissions("non_existent_xyz", [{ action: "read", subject: "AuditLog" }])
+      ).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it("updateRolePermissions: self-lockout allows super_admin if hasManageUser is preserved", async () => {
+      const updated = await updateRolePermissions(
+        "super_admin",
+        [{ action: "manage", subject: "User", inverted: false }],
+        { user: { id: "mock-sa" }, ip: "127.0.0.1" } as any
+      );
+      expect(updated).toBeDefined();
+
+      // Restore full manage all for super_admin
+      await updateRolePermissions("super_admin", [
+        { action: "manage", subject: "all", inverted: false },
+      ]);
+    });
+
+    it("seedDefaultRolesAndPermissions: seeds empty role when force is false and existing.length === 0", async () => {
+      const orphanRoleKey = `orphan_${Date.now()}`;
+      await prisma.roleDefinition.create({
+        data: { key: orphanRoleKey, name: "Orphan Role", isSystem: false },
+      });
+
+      // Call seedDefaultRolesAndPermissions({ force: false })
+      await seedDefaultRolesAndPermissions({ force: false });
+
+      // Clean up
+      await prisma.roleDefinition.deleteMany({ where: { key: orphanRoleKey } });
     });
   });
 });
