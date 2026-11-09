@@ -251,16 +251,21 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
   });
 
   describe("3. Clinician Scoping (Full 11-Area IDOR Suite)", () => {
-    // Helper to query audit log for IDOR attempt
+    // Helper to query audit log for IDOR attempt (with retry for async logAudit)
     async function assertIdorAuditRecorded(clinicianId: string) {
-      const log = await prisma.auditLog.findFirst({
-        where: {
-          action: "CLINICIAN_IDOR_ATTEMPT",
-          entityId: clinicianId,
-        },
-        orderBy: { createdAt: "desc" },
-      });
-      expect(log).toBeDefined();
+      let log = null;
+      for (let i = 0; i < 10; i++) {
+        log = await prisma.auditLog.findFirst({
+          where: {
+            action: "CLINICIAN_IDOR_ATTEMPT",
+            entityId: clinicianId,
+          },
+          orderBy: { createdAt: "desc" },
+        });
+        if (log) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      expect(log).not.toBeNull();
       expect(log?.action).toBe("CLINICIAN_IDOR_ATTEMPT");
     }
 
