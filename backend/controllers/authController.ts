@@ -529,7 +529,29 @@ export const updateUser = async (req: Request, res: Response) => {
 
     const actorId = (req as any).user?.id || (req as any).user?._id || null;
 
-    // Check for self-targeting if demoting or deactivating a super_admin (AUTH 11 / Review #11)
+    // Check for self-targeting: caller cannot deactivate or demote themselves (AUTH 11 / Review N6)
+    const isDemotingSelf =
+      actorId &&
+      actorId === id &&
+      dataToUpdate.role !== undefined &&
+      dataToUpdate.role !== existingUser.role;
+    const isDeactivatingSelf =
+      actorId &&
+      actorId === id &&
+      dataToUpdate.isActive === false &&
+      existingUser.isActive === true;
+
+    if (isDemotingSelf || isDeactivatingSelf) {
+      return res.status(400).json({
+        success: false,
+        message:
+          existingUser.role === "super_admin"
+            ? "Cannot demote or deactivate your own Super Administrator account."
+            : "Cannot demote or deactivate your own account.",
+      });
+    }
+
+    // Check if target user is a super_admin being demoted or deactivated (AUTH 11 / Review N6)
     const isDemotingSuperAdmin =
       existingUser.role === "super_admin" &&
       dataToUpdate.role !== undefined &&
@@ -538,13 +560,6 @@ export const updateUser = async (req: Request, res: Response) => {
       existingUser.role === "super_admin" &&
       dataToUpdate.isActive === false &&
       existingUser.isActive === true;
-
-    if (actorId && actorId === id && (isDemotingSuperAdmin || isDeactivatingSuperAdmin)) {
-      return res.status(400).json({
-        success: false,
-        message: "Cannot demote or deactivate your own Super Administrator account.",
-      });
-    }
 
     const updatedUser = await prisma.$transaction(async (tx) => {
       if (isDemotingSuperAdmin || isDeactivatingSuperAdmin) {
