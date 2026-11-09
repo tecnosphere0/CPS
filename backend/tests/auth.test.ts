@@ -103,10 +103,12 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(res.status).toBe(200);
       expect(res.body.token).toBeDefined();
 
-      // Verify token payload holds user ID and role
+      // Verify token payload holds strictly { id, tv } and NO email or role (Review N3)
       const decoded = jwt.decode(res.body.token) as any;
       expect(decoded.id).toBeDefined();
-      expect(decoded.role).toBe("super_admin");
+      expect(decoded.tv).toBeDefined();
+      expect(decoded.role).toBeUndefined();
+      expect(decoded.email).toBeUndefined();
 
       // Verify last_login_at updated in database
       const user = await prisma.user.findFirst({

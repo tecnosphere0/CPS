@@ -110,8 +110,8 @@ async function buildAuthUser(user: any) {
   };
 }
 
-const signToken = (id: string, role?: string, email?: string, tv: number = 0) =>
-  jwt.sign({ id, role, email, tv }, process.env.JWT_SECRET as string, {
+const signToken = (id: string, tv: number = 0) =>
+  jwt.sign({ id, tv }, process.env.JWT_SECRET as string, {
     expiresIn: (authConfig.session.jwtExpiresIn as any) || "8h",
   });
 
@@ -227,7 +227,7 @@ export const login = async (req: Request, res: Response) => {
       detail: `${user.fullName} logged in (${user.role})`,
     });
 
-    const token = signToken(user.id, user.role, email, updatedUser.tokenVersion ?? user.tokenVersion ?? 0);
+    const token = signToken(user.id, updatedUser.tokenVersion ?? user.tokenVersion ?? 0);
     const authUser = await buildAuthUser(authContext);
 
     // Set httpOnly cookie if cookie auth enabled (AUTH 01, AUTH 04)
