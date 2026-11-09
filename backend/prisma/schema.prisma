@@ -504,6 +504,8 @@ model User {
   role         Role
   isActive     Boolean   @default(true) @map("is_active")
   tokenVersion Int       @default(0) @map("token_version")
+  passwordResetTokenHash      String?   @map("password_reset_token_hash") @db.VarChar(255)
+  passwordResetTokenExpiresAt DateTime? @map("password_reset_token_expires_at") @db.Timestamptz(6)
   lastLoginAt   DateTime? @map("last_login_at")
   deactivatedAt DateTime? @map("deactivated_at")
   deactivatedBy String?   @map("deactivated_by") @db.Uuid

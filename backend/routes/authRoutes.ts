@@ -23,6 +23,7 @@ import {
   loginSchema,
   createUserSchema,
   changePasswordSchema,
+  setPasswordSchema,
   updateUserSchema,
   adminResetPasswordSchema,
   idParamSchema,
@@ -44,6 +45,7 @@ import {
   anonymiseUser,
   changePassword,
   adminChangeUserPassword,
+  setPassword,
 } from "../controllers/authController.js";
 import {
   getPermissions,
@@ -194,6 +196,7 @@ router.get   ("/permissions",         verifyToken, allowRoles("super_admin"), ge
  *         description: Too many login attempts
  */
 router.post("/login", authRateLimiter, validateBody(loginSchema), login);
+router.post("/set-password", authRateLimiter, validateBody(setPasswordSchema), setPassword);
 
 /**
  * @swagger

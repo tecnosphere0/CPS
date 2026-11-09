@@ -272,11 +272,18 @@ export const createClinician = async (req: Request, res: Response, next: NextFun
           });
 
           try {
+            const rawToken = crypto.randomBytes(32).toString("hex");
+            const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+            const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+            await User.findByIdAndUpdate(userCreated.id || userCreated._id, {
+              passwordResetTokenHash: tokenHash,
+              passwordResetTokenExpiresAt: expiresAt,
+            });
             await sendWelcomeEmail({
-              name:     userCreated.name,
-              email:    userCreated.email,
-              password: loginPassword,
-              role:     "clinician",
+              name:             userCreated.name,
+              email:            userCreated.email,
+              setPasswordToken: rawToken,
+              role:             "clinician",
             });
           } catch (emailErr) {
             // @ts-ignore
@@ -686,17 +693,20 @@ export const resetClinicianUserPassword = async (req: Request, res: Response, ne
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    const tempPassword = crypto.randomBytes(6).toString("base64url").slice(0, 10);
+    const rawToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
     await User.findByIdAndUpdate(userId, {
-      password: tempPassword,
-      mustChangePassword: true,
+      passwordResetTokenHash: tokenHash,
+      passwordResetTokenExpiresAt: expiresAt,
     });
 
     try {
       await sendWelcomeEmail({
         name: user.name || user.fullName || clinician.fullName,
         email: user.email,
-        password: tempPassword,
+        setPasswordToken: rawToken,
         role: user.role,
       });
     } catch (mailErr) {

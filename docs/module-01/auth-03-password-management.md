@@ -14,6 +14,7 @@
 
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
+| **One-Time Set-Password Activation** | `POST /api/auth/set-password` allows newly created users to set their initial password via a cryptographically secure, SHA-256 hashed one-time token (24-hour expiry). Plaintext passwords are never emailed. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L970-L1035)<br>[`backend/utils/sendEmail.ts`](file:///d:/CPS/cps-intranet/backend/utils/sendEmail.ts)<br>[`backend/routes/authRoutes.ts`](file:///d:/CPS/cps-intranet/backend/routes/authRoutes.ts#L198) |
 | **Self-Service Password Change** | `PUT /api/auth/change-password` enables authenticated users to change their password by validating their current password and hashing the new one with bcrypt. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L480-L530) |
 | **Administrative Password Reset** | `PUT /api/auth/users/:id/password` enables authorized administrators (`super_admin`) to reset another user's password securely without requiring old password. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L535-L570) |
 | **Configurable Password Policy** | Defined in `authConfig.passwordPolicy`, environment-driven with provisional defaults awaiting CPS confirmation. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L130-L145) |
@@ -68,6 +69,10 @@ Existing users with password hashes already stored in PostgreSQL (`users.passwor
 ## 5. Automated Tests
 
 All tests run via Jest + Supertest in `backend/tests/`:
+- `POST /api/auth/users: creates user, generates SHA-256 token hash, and sends activation link with NO plain password (Review #21)` ([`backend/tests/setPassword.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/setPassword.test.ts))
+- `POST /api/auth/set-password: successfully sets password, invalidates token, and increments tokenVersion (Review #21)` ([`backend/tests/setPassword.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/setPassword.test.ts))
+- `POST /api/auth/set-password: rejects expired token with 400 (Review #21)` ([`backend/tests/setPassword.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/setPassword.test.ts))
+- `POST /api/auth/set-password: prevents token reuse / replay attacks (Review #21)` ([`backend/tests/setPassword.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/setPassword.test.ts))
 - `PUT /api/auth/change-password: user changes own password` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L986-L1028))
 - `PUT /api/auth/users/:id/password: admin changes user password and handles validation` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L935-L957))
 - `stored passwords in PostgreSQL users table must be bcrypt hashes and not plain text` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L467-L480))

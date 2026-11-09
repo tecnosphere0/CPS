@@ -29,6 +29,7 @@ const PUBLIC_ALLOWLIST = new Set([
   "GET /api/auth/lock-status",
   "GET /api/auth/csrf-token",
   "POST /api/auth/login",
+  "POST /api/auth/set-password",
   "GET /",
   "OPTIONS *",
 ]);

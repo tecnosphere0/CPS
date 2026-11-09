@@ -1,4 +1,5 @@
 // @ts-nocheck
+import crypto from "crypto";
 import { hashEmail, encryptEmail, decryptEmail } from "../lib/crypto.js";
 import { Request, Response, NextFunction } from "express";
 import { logger } from "../lib/logger.js";
@@ -49,7 +50,20 @@ const ROLE_REDIRECTS: Record<string, string> = {
 /* ── User formatting & sanitization helpers ────────────────────────── */
 function sanitizeUser(user: any) {
   if (!user) return null;
-  const { passwordHash, password, emailEncrypted, emailHash, ...safeUser } = user;
+  const {
+    passwordHash,
+    password,
+    password_hash,
+    emailEncrypted,
+    email_encrypted,
+    emailHash,
+    email_hash,
+    passwordResetTokenHash,
+    password_reset_token_hash,
+    passwordResetTokenExpiresAt,
+    password_reset_token_expires_at,
+    ...safeUser
+  } = user;
   let email = user.email;
   if (emailEncrypted) {
     try {
@@ -344,8 +358,9 @@ export const getUserById = async (req: Request, res: Response) => {
 export const createUser = async (req: Request, res: Response) => {
   try {
     const { name, email, password, role } = req.body;
+    const userName = name || req.body.fullName;
 
-    if (!name || !email || !password || !role) {
+    if (!userName || !email || !role) {
       return res.status(400).json({ message: "All fields required" });
     }
 
@@ -364,17 +379,24 @@ export const createUser = async (req: Request, res: Response) => {
     let mappedRole = String(role).trim().toLowerCase();
     if (mappedRole === "training") mappedRole = "compliance_training";
 
-    const hashedPassword = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
+    const rawSetPasswordToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(rawSetPasswordToken).digest("hex");
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+
+    const initialPassword = password ? String(password) : crypto.randomBytes(32).toString("hex");
+    const hashedPassword = await bcrypt.hash(initialPassword, PASSWORD_ROUNDS);
 
     const user = await prisma.$transaction(async (tx) => {
       const u = await tx.user.create({
         data: {
           id: uuidv4(),
-          fullName: String(name).trim(),
+          fullName: String(userName).trim(),
           email: normalizedEmail,
           emailHash: emailHashVal,
           emailEncrypted: emailEncryptedVal,
           passwordHash: hashedPassword,
+          passwordResetTokenHash: tokenHash,
+          passwordResetTokenExpiresAt: expiresAt,
           role: mappedRole as Role,
           isActive: true,
         },
@@ -391,7 +413,12 @@ export const createUser = async (req: Request, res: Response) => {
 
     try {
       if (process.env.DISABLE_INTEGRATIONS !== "true") {
-        await sendWelcomeEmail({ name: user.fullName, email: user.email, password, role: user.role });
+        await sendWelcomeEmail({
+          name: user.fullName,
+          email: user.email,
+          setPasswordToken: rawSetPasswordToken,
+          role: user.role,
+        });
       }
     } catch (emailError: any) {
       logger.warn({ err: emailError }, "[createUser EMAIL WARNING]");
@@ -403,13 +430,15 @@ export const createUser = async (req: Request, res: Response) => {
       await linkUserToClinician(user.id, linkedClinicianId);
     }
 
-
-
     const safe = sanitizeUser(user);
     if (safe.role === "clinician") {
       safe.clinicianId = await resolveClinicianIdForUser(user);
     }
-    return res.status(201).json({ success: true, user: safe });
+    return res.status(201).json({
+      success: true,
+      user: safe,
+      ...(process.env.NODE_ENV === "test" ? { _testSetPasswordToken: rawSetPasswordToken } : {}),
+    });
   } catch (error: any) {
     return sendServerError(req, res, error, "createUser");
   }
@@ -947,5 +976,62 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
     return res.json({ success: true, message: "Password updated successfully" });
   } catch (error: any) {
     return sendServerError(req, res, error, "adminChangeUserPassword");
+  }
+};
+
+/* ── POST /api/auth/set-password (AUTH 03 / Review #21) ─────────────── */
+export const setPassword = async (req: Request, res: Response) => {
+  try {
+    const { token, password } = req.body;
+    if (!token || typeof token !== "string" || !password || typeof password !== "string") {
+      return res.status(400).json({ message: "Token and password are required" });
+    }
+
+    if (password.length < 8) {
+      return res.status(400).json({ message: "Password must be at least 8 characters long" });
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(token.trim()).digest("hex");
+
+    const user = await prisma.user.findFirst({
+      where: {
+        passwordResetTokenHash: tokenHash,
+        passwordResetTokenExpiresAt: {
+          gt: new Date(),
+        },
+      },
+    });
+
+    if (!user) {
+      return res.status(400).json({ message: "Invalid or expired set-password token" });
+    }
+
+    const newHashedPassword = await bcrypt.hash(password, PASSWORD_ROUNDS);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          passwordHash: newHashedPassword,
+          passwordResetTokenHash: null,
+          passwordResetTokenExpiresAt: null,
+          tokenVersion: { increment: 1 },
+        },
+      });
+
+      await logAuditTx(tx, req, "SET_PASSWORD", "User", {
+        resourceId: user.id,
+        detail: `Password set via one-time activation token for user ${user.fullName}`,
+      });
+    });
+
+    invalidateUserStatusCache(user.id);
+
+    return res.json({
+      success: true,
+      message: "Password set successfully. You may now log in.",
+    });
+  } catch (error: any) {
+    return sendServerError(req, res, error, "setPassword");
   }
 };

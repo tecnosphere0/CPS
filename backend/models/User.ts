@@ -1,4 +1,5 @@
 import { hashEmail, encryptEmail, decryptEmail } from "../lib/crypto.js";
+import bcrypt from "bcryptjs";
 // @ts-nocheck
 import { prisma } from "../lib/prisma.js";
 
@@ -94,6 +95,7 @@ class UserModel {
 
   static async create(data: any) {
     const norm = String(data.email).trim().toLowerCase();
+    const passwordHash = data.passwordHash || (data.password ? await bcrypt.hash(String(data.password), 10) : "");
     const user = await prisma.user.create({
       data: {
         id: data.id || undefined,
@@ -101,7 +103,9 @@ class UserModel {
         email: norm,
         emailHash: hashEmail(norm),
         emailEncrypted: encryptEmail(norm),
-        passwordHash: data.passwordHash || data.password || "",
+        passwordHash,
+        passwordResetTokenHash: data.passwordResetTokenHash || undefined,
+        passwordResetTokenExpiresAt: data.passwordResetTokenExpiresAt || undefined,
         role: (data.role as any) || "clinician",
         isActive: data.isActive !== undefined ? data.isActive : true,
       },
@@ -118,6 +122,11 @@ class UserModel {
       data.emailHash = hashEmail(norm);
       data.emailEncrypted = encryptEmail(norm);
     }
+    if (update.password) {
+      data.passwordHash = await bcrypt.hash(String(update.password), 10);
+    }
+    if (update.passwordResetTokenHash !== undefined) data.passwordResetTokenHash = update.passwordResetTokenHash;
+    if (update.passwordResetTokenExpiresAt !== undefined) data.passwordResetTokenExpiresAt = update.passwordResetTokenExpiresAt;
     if (update.role) data.role = update.role;
     if (update.isActive !== undefined) data.isActive = update.isActive;
 

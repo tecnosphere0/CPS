@@ -32,6 +32,8 @@ export const resetPasswordSchema = z.object({
     .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character"),
 });
 
+export const setPasswordSchema = resetPasswordSchema;
+
 export const changePasswordSchema = z
   .object({
     currentPassword: z.string().optional(),
@@ -45,7 +47,7 @@ export const changePasswordSchema = z
 
 export const createUserSchema = z.object({
   email: z.string().trim().email("Invalid email address").toLowerCase(),
-  password: z.string().min(6, "Password must be at least 6 characters long"),
+  password: z.string().min(6, "Password must be at least 6 characters long").optional(),
   role: z.enum([
     "super_admin",
     "director",
