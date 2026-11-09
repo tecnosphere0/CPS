@@ -37,7 +37,6 @@ const PUBLIC_ALLOWLIST = new Set([
 function isRoutePublic(method: string, routePath: string): boolean {
   if (PUBLIC_ALLOWLIST.has(`${method} ${routePath}`)) return true;
   if (routePath.startsWith("/api-docs")) return true;
-  if (routePath.startsWith("/uploads")) return true;
   if (routePath === "/api/client/track" || routePath.startsWith("/api/clients/track")) return true;
   if (routePath === "/api/xero/callback") return true;
   return false;

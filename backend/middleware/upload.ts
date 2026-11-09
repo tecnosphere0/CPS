@@ -49,6 +49,98 @@ export class FileValidationError extends Error {
   }
 }
 
+/**
+ * Detect file signature (magic bytes) and validate against allowed types (AUTH 14 / Review N2)
+ * PDF: %PDF- (\x25\x50\x44\x46\x2D)
+ * PNG: \x89PNG\r\n\x1a\n (\x89\x50\x4E\x47\x0D\x0A\x1A\x0A)
+ * JPEG: \xFF\xD8\xFF
+ * DOCX: PK\x03\x04 with 'word/'
+ * XLSX: PK\x03\x04 with 'xl/'
+ * TXT / CSV: plain text (no null bytes or binary chars, no HTML/SVG/script tags)
+ */
+export function detectFileSignature(
+  buffer: Buffer,
+  originalName?: string
+): { ext: string; mime: string } | null {
+  if (!buffer || buffer.length === 0) return null;
+
+  // Reject explicit SVG or HTML tags across all payloads
+  const sampleLength = Math.min(buffer.length, 64 * 1024);
+  const sampleStr = buffer.subarray(0, sampleLength).toString("utf-8");
+  if (/<(?:!doctype\s+html|html|svg|script)/i.test(sampleStr)) {
+    return null;
+  }
+
+  // 1. PDF: %PDF-
+  if (buffer.length >= 5 && buffer.subarray(0, 5).toString("latin1") === "%PDF-") {
+    return { ext: ".pdf", mime: "application/pdf" };
+  }
+
+  // 2. PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return { ext: ".png", mime: "image/png" };
+  }
+
+  // 3. JPEG: FF D8 FF
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { ext: ".jpg", mime: "image/jpeg" };
+  }
+
+  // 4. DOCX / XLSX: PK 03 04 (ZIP format)
+  if (buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04) {
+    const origExt = (path.extname(originalName || "")).toLowerCase();
+    const hasWord = buffer.includes(Buffer.from("word/"));
+    const hasXl = buffer.includes(Buffer.from("xl/"));
+
+    if (hasWord || origExt === ".docx") {
+      return {
+        ext: ".docx",
+        mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      };
+    }
+    if (hasXl || origExt === ".xlsx") {
+      return {
+        ext: ".xlsx",
+        mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      };
+    }
+    return null;
+  }
+
+  // 5. Plain text / CSV
+  // Check for binary characters / null bytes
+  if (buffer.includes(0x00)) {
+    return null;
+  }
+  for (let i = 0; i < Math.min(buffer.length, 4096); i++) {
+    const b = buffer[i];
+    // Disallow control characters except \t (9), \n (10), \r (13)
+    if (b < 32 && b !== 9 && b !== 10 && b !== 13) {
+      return null;
+    }
+  }
+
+  const origExt = (path.extname(originalName || "")).toLowerCase();
+  if (origExt === ".csv") {
+    return { ext: ".csv", mime: "text/csv" };
+  }
+  if (origExt === ".txt") {
+    return { ext: ".txt", mime: "text/plain" };
+  }
+
+  return { ext: ".txt", mime: "text/plain" };
+}
+
 export const upload = multer({
   storage,
   preservePath: true,

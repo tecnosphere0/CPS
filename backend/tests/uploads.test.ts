@@ -172,6 +172,20 @@ describe("AUTH 14: Upload Validation, Limits, and Ownership", () => {
       expect(res.body.success).toBe(false);
       expect(res.body.message).toMatch(/path traversal/i);
     });
+
+    it("should reject file with .pdf extension but invalid magic bytes (HTML disguised as PDF)", async () => {
+      const res = await request(app)
+        .post("/api/upload")
+        .set("Authorization", `Bearer ${adminToken}`)
+        .attach("file", Buffer.from("<html><body>Fake PDF</body></html>"), {
+          filename: "fake.pdf",
+          contentType: "application/pdf",
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+      expect(res.body.message).toMatch(/not match|prohibited/i);
+    });
   });
 
   describe("2. File Size and Count Limits", () => {
@@ -259,21 +273,38 @@ describe("AUTH 14: Upload Validation, Limits, and Ownership", () => {
     });
   });
 
-  describe("5. Static Serving of /uploads (nosniff and Content-Disposition)", () => {
-    it("should serve non-image/non-PDF files with nosniff and attachment Content-Disposition", async () => {
+  describe("5. Authenticated Serving of /uploads (nosniff and Content-Disposition)", () => {
+    it("should reject unauthenticated access to /uploads with 401", async () => {
       const res = await request(app).get("/uploads/test-attachment.csv");
+      expect(res.status).toBe(401);
+    });
+
+    it("should serve CSV file with nosniff and attachment Content-Disposition when authenticated", async () => {
+      const res = await request(app)
+        .get("/uploads/test-attachment.csv")
+        .set("Authorization", `Bearer ${adminToken}`);
 
       expect(res.status).toBe(200);
       expect(res.headers["x-content-type-options"]).toBe("nosniff");
       expect(res.headers["content-disposition"]).toMatch(/attachment;\s*filename="test-attachment\.csv"/i);
     });
 
-    it("should serve PDF and image files with nosniff without attachment Content-Disposition", async () => {
-      const res = await request(app).get("/uploads/test-inline.pdf");
+    it("should serve PDF files with nosniff and attachment Content-Disposition when authenticated", async () => {
+      const res = await request(app)
+        .get("/uploads/test-inline.pdf")
+        .set("Authorization", `Bearer ${adminToken}`);
 
       expect(res.status).toBe(200);
       expect(res.headers["x-content-type-options"]).toBe("nosniff");
-      expect(res.headers["content-disposition"]).toBeUndefined();
+      expect(res.headers["content-disposition"]).toMatch(/attachment;\s*filename="test-inline\.pdf"/i);
+    });
+
+    it("should reject path traversal attempts in /uploads with 400 or 404", async () => {
+      const res = await request(app)
+        .get("/uploads/..%2fpackage.json")
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect([400, 404]).toContain(res.status);
     });
   });
 });

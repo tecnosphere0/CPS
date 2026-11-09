@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from "express";
+import fs from "fs";
 import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
@@ -39,6 +40,7 @@ import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 import authConfig from "./config/authConfig.js";
 import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
 import { validateSecurityConfig } from "./lib/crypto.js";
+import { detectFileSignature } from "./middleware/upload.js";
 
 dotenv.config();
 
@@ -132,23 +134,41 @@ if (process.env.NODE_ENV !== "test") {
   app.use(httpLogger);
 }
 
-/*   STATIC STORAGE (UPLOADS)   */
+/*   AUTHENTICATED STORAGE (UPLOADS)   */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-app.use(
-  "/uploads",
-  express.static(path.join(__dirname, "uploads"), {
-    setHeaders: (res, filePath) => {
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      const ext = path.extname(filePath).toLowerCase();
-      const inlineExtensions = [".pdf", ".png", ".jpg", ".jpeg"];
-      if (!inlineExtensions.includes(ext)) {
-        const basename = path.basename(filePath);
-        res.setHeader("Content-Disposition", `attachment; filename="${basename}"`);
-      }
-    },
-  })
-);
+const uploadsDir = path.resolve(__dirname, "uploads");
+
+app.get("/uploads/:filename(*)", verifyToken, (req: Request, res: Response) => {
+  const rawPath = req.params.filename || "";
+  // Path traversal check
+  if (rawPath.includes("..") || rawPath.includes("\0")) {
+    return res.status(400).json({ success: false, message: "Invalid file path" });
+  }
+  const safePath = path.normalize(rawPath).replace(/^(\.\.[\/\\])+/, "");
+  const fullPath = path.join(uploadsDir, safePath);
+  if (!fullPath.startsWith(uploadsDir) || !fs.existsSync(fullPath)) {
+    return res.status(404).json({ success: false, message: "File not found" });
+  }
+  try {
+    const stat = fs.statSync(fullPath);
+    if (!stat.isFile()) {
+      return res.status(404).json({ success: false, message: "File not found" });
+    }
+  } catch {
+    return res.status(404).json({ success: false, message: "File not found" });
+  }
+
+  const fileBuffer = fs.readFileSync(fullPath);
+  const detected = detectFileSignature(fileBuffer, path.basename(fullPath));
+  const mimeType = detected?.mime || "application/octet-stream";
+  const basename = path.basename(fullPath).replace(/[^a-zA-Z0-9._-]/g, "_");
+
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Type", mimeType);
+  res.setHeader("Content-Disposition", `attachment; filename="${basename}"`);
+  return res.sendFile(fullPath);
+});
 
 /*   INVALID JSON HANDLER   */
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
