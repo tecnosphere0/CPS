@@ -503,6 +503,7 @@ model User {
   passwordHash   String    @map("password_hash")
   role         Role
   isActive     Boolean   @default(true) @map("is_active")
+  tokenVersion Int       @default(0) @map("token_version")
   lastLoginAt   DateTime? @map("last_login_at")
   deactivatedAt DateTime? @map("deactivated_at")
   deactivatedBy String?   @map("deactivated_by") @db.Uuid

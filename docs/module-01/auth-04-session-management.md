@@ -13,6 +13,18 @@
 
 ## 2. Implementation Details
 
+### Database Migration: `users.token_version` (AUTH 04)
+- **Migration**: `20261109120000_add_token_version/migration.sql`
+- **SQL**: `ALTER TABLE "users" ADD COLUMN "token_version" INTEGER NOT NULL DEFAULT 0;`
+- **Prisma**: `tokenVersion Int @default(0) @map("token_version")`
+- **Verification on Scratch Database**:
+  1. Created scratch database `cps_migcheck` from zero.
+  2. Executed `prisma migrate deploy` applying all 6 migrations.
+  3. Executed `prisma migrate diff --from-url ... --to-schema-datamodel ...` confirming: `No difference detected.`
+  4. Deployed migration to `cps-dev` and `cps_test`.
+  5. Cleanly dropped `cps_migcheck`.
+
+
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
 | **JWT Signing & AWS Secret** | Tokens are signed using `jwt.sign` with `process.env.JWT_SECRET` (managed secret in AWS Secrets Manager). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L95-L99) |

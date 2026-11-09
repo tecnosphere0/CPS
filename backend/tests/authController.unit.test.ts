@@ -27,8 +27,12 @@ import {
 import Clinician from "../models/Clinician.js";
 import { prisma } from "../lib/prisma.js";
 import { resetAllFailedLogins } from "../middleware/authRateLimiter.js";
+import { setupTestDb } from "../scripts/setup-test-db.js";
 
 describe("authController Defense-in-Depth Unit Tests", () => {
+  beforeAll(async () => {
+    await setupTestDb();
+  });
   const mockRes = () => {
     const res: any = {};
     res.status = jest.fn().mockReturnValue(res);
