@@ -21,7 +21,7 @@ import { query } from "../config/db.js";
 import { hashEmail, encryptEmail } from "../lib/crypto.js";
 import authConfig from "../config/authConfig.js";
 import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
-import { logAudit } from "../middleware/auditLogger.js";
+import { logAudit, logAuditTx } from "../middleware/auditLogger.js";
 
 export interface AnonymiseOptions {
   execute?: boolean;
@@ -123,17 +123,34 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
     const encEmail = encryptEmail(anonymisedEmail);
     const hash = hashEmail(anonymisedEmail);
 
-    // 1. Update user record (columns anonymised: fullName, email, emailEncrypted, emailHash, passwordHash)
-    await prisma.user.update({
-      where: { id: u.id },
-      data: {
-        fullName: authConfig.gdpr.anonymisedName,
-        email: anonymisedEmail,
-        emailEncrypted: encEmail,
-        emailHash: hash,
-        passwordHash: "",
-        isActive: false,
-      },
+    // 1. Transactional update of user record and audit log (AUTH 09)
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: u.id },
+        data: {
+          fullName: authConfig.gdpr.anonymisedName,
+          email: anonymisedEmail,
+          emailEncrypted: encEmail,
+          emailHash: hash,
+          passwordHash: "",
+          isActive: false,
+        },
+      });
+
+      await logAuditTx(
+        tx,
+        {
+          user: { id: "system", role: "system", fullName: "GDPR Retention Automation" },
+          ip: "127.0.0.1",
+        } as any,
+        "GDPR_RETENTION_ANONYMISE",
+        "User",
+        {
+          resourceId: u.id,
+          detail: `User anonymised following expiration of ${anonymiseAfterYears}-year retention period`,
+          status: "success",
+        }
+      );
     });
 
     // 2. Invalidate status cache
@@ -158,22 +175,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
       );
     } catch (_) {}
 
-    // 4. Record audit entry for GDPR anonymisation
-    try {
-      await logAudit(
-        {
-          user: { id: "system", role: "system", fullName: "GDPR Retention Automation" },
-          ip: "127.0.0.1",
-        } as any,
-        "GDPR_RETENTION_ANONYMISE",
-        "User",
-        {
-          resourceId: u.id,
-          detail: `User anonymised following expiration of ${anonymiseAfterYears}-year retention period`,
-          status: "success",
-        }
-      );
-    } catch (_) {}
+
 
     result.anonymisedCount++;
     if (!options.silent) {

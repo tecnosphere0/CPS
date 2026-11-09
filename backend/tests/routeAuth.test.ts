@@ -15,6 +15,7 @@ import app from "../server.js";
 import { generateMatrix } from "../scripts/route-matrix.js";
 import Clinician from "../models/Clinician.js";
 import { prisma } from "../lib/prisma.js";
+import { testOnlyCleanUsers } from "./testDbHelper.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 
@@ -143,8 +144,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
   afterAll(async () => {
     if (clinicianA?._id) await Clinician.findByIdAndDelete(clinicianA._id);
     if (clinicianB?._id) await Clinician.findByIdAndDelete(clinicianB._id);
-    if (clinicianAUser?.id) await prisma.user.deleteMany({ where: { id: clinicianAUser.id } });
-    if (clinicianBUser?.id) await prisma.user.deleteMany({ where: { id: clinicianBUser.id } });
+    await testOnlyCleanUsers([clinicianAUser?.id, clinicianBUser?.id]);
   });
 
   describe("1. Default Deny on Non-Public Routes", () => {

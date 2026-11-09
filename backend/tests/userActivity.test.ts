@@ -16,6 +16,7 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
+import { testOnlyCleanUsers } from "./testDbHelper.js";
 import { hashEmail, encryptEmail } from "../lib/crypto.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
@@ -63,9 +64,7 @@ describe("AUTH 10: User Activity Tracking and Audit History", () => {
   });
 
   afterAll(async () => {
-    if (testUser?.id) {
-      await prisma.user.deleteMany({ where: { id: testUser.id } });
-    }
+    await testOnlyCleanUsers([testUser?.id]);
   });
 
   describe("1. last_login_at State Transitions", () => {

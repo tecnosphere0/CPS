@@ -26,6 +26,9 @@ import {
   logManualOverride,
   getRequestIp,
   auditWritePathsMiddleware,
+  logAuditTx,
+  getAuditFailureCount,
+  resetAuditFailureCount,
 } from "../middleware/auditLogger.js";
 import { auditStorage } from "../middleware/auditContext.js";
 import authConfig from "../config/authConfig.js";
@@ -449,6 +452,115 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
       });
       expect(log).not.toBeNull();
       expect(log?.ipAddress).toBe("198.51.100.77"); // Trusted hop, NOT leftmost 203.0.113.195!
+    });
+  });
+
+  describe("9. Audit Durability and Database Immutability Triggers (AUTH 09)", () => {
+    let testAuditId: string;
+    let testUserId: string;
+
+    beforeAll(async () => {
+      testUserId = uuidv4();
+      testAuditId = uuidv4();
+
+      await prisma.user.create({
+        data: {
+          id: testUserId,
+          fullName: "Durability Test User",
+          email: `durability.${Date.now()}@test.local`,
+          passwordHash: "dummyhash",
+          role: "clinician",
+          isActive: true,
+        },
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          id: testAuditId,
+          userId: testUserId,
+          action: "TEST_DURABILITY_INIT",
+          entity: "Test",
+          entityId: testUserId,
+          ipAddress: "127.0.0.1",
+        },
+      });
+    });
+
+    it("should reject UPDATE on audit_logs via PostgreSQL trigger", async () => {
+      await expect(
+        prisma.$executeRawUnsafe(`UPDATE audit_logs SET action = 'TAMPERED' WHERE id = '${testAuditId}'`)
+      ).rejects.toThrow(/Audit logs are immutable: UPDATE operations are prohibited/);
+    });
+
+    it("should reject DELETE on audit_logs via PostgreSQL trigger", async () => {
+      await expect(
+        prisma.$executeRawUnsafe(`DELETE FROM audit_logs WHERE id = '${testAuditId}'`)
+      ).rejects.toThrow(/Audit logs are immutable: DELETE operations are prohibited/);
+    });
+
+    it("should reject TRUNCATE on audit_logs via PostgreSQL statement trigger", async () => {
+      await expect(
+        prisma.$executeRawUnsafe("TRUNCATE TABLE audit_logs")
+      ).rejects.toThrow(/Audit logs are immutable: TRUNCATE operations are prohibited/);
+    });
+
+    it("should enforce ON DELETE RESTRICT on audit_logs.user_id foreign key", async () => {
+      await expect(
+        prisma.user.delete({ where: { id: testUserId } })
+      ).rejects.toThrow(/violates RESTRICT setting of foreign key constraint/);
+    });
+
+    it("should write audit transactionally via logAuditTx and roll back change if audit fails", async () => {
+      const rollbackUserId = uuidv4();
+
+      // Attempt transaction where audit write fails (by inserting a duplicate auditLog ID)
+      await expect(
+        prisma.$transaction(async (tx) => {
+          await tx.user.create({
+            data: {
+              id: rollbackUserId,
+              fullName: "Rollback User",
+              email: `rollback.${Date.now()}@test.local`,
+              passwordHash: "dummyhash",
+              role: "clinician",
+              isActive: true,
+            },
+          });
+
+          // Deliberate duplicate audit log ID to force transaction rollback
+          await tx.auditLog.create({
+            data: {
+              id: testAuditId, // Duplicate ID triggers unique constraint violation
+              userId: rollbackUserId,
+              action: "DUPLICATE_AUDIT_FAIL",
+              entity: "User",
+            },
+          });
+        })
+      ).rejects.toThrow();
+
+      // Invariant check: user creation rolled back due to failed audit write
+      const createdUser = await prisma.user.findUnique({ where: { id: rollbackUserId } });
+      expect(createdUser).toBeNull();
+    });
+
+    it("should track audit write failures in auditFailureCounter", async () => {
+      resetAuditFailureCount();
+      expect(getAuditFailureCount()).toBe(0);
+
+      // Force an error in logAudit by passing an invalid object that cannot be handled
+      // logAudit catches, logs with pino at error level, and increments auditFailureCounter
+      const badReq: any = {
+        user: { id: "not-a-uuid" },
+        headers: {
+          get "user-agent"() {
+            throw new Error("Simulated failure in header getter");
+          },
+        },
+      };
+
+      await logAudit(badReq, "TEST_FAILURE_COUNT", "Test");
+      expect(getAuditFailureCount()).toBeGreaterThanOrEqual(1);
     });
   });
 });

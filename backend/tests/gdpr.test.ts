@@ -20,6 +20,7 @@ import bcrypt from "bcryptjs";
 import { v4 as uuidv4 } from "uuid";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
+import { testOnlyCleanUsers } from "./testDbHelper.js";
 import { query } from "../config/db.js";
 import { hashEmail, encryptEmail } from "../lib/crypto.js";
 import { runGdprAnonymise } from "../scripts/gdpr-anonymise.js";
@@ -181,9 +182,7 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       user7Years1Day?.id,
       user6Years364Days?.id,
     ].filter(Boolean);
-    if (idsToDelete.length > 0) {
-      await prisma.user.deleteMany({ where: { id: { in: idsToDelete } } });
-    }
+    await testOnlyCleanUsers(idsToDelete);
   });
 
   describe("1. Strict 7-Year Retention Boundary Verification", () => {

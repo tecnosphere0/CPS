@@ -12,7 +12,7 @@
 import { AbilityBuilder, createMongoAbility } from "@casl/ability";
 import { prisma } from "../lib/prisma.js";
 import { Actions, Subjects, AppAbility, AuthUser } from "../lib/permissions.js";
-import { logAudit } from "../middleware/auditLogger.js";
+import { logAudit, logAuditTx } from "../middleware/auditLogger.js";
 import { Request } from "express";
 
 export interface PermissionRule {
@@ -362,7 +362,7 @@ export async function updateRolePermissions(
     throw err;
   }
 
-  // 2. Perform atomic replace of permissions
+  // 2. Perform atomic replace of permissions and transactional audit (AUTH 09)
   await prisma.$transaction(async (tx) => {
     await tx.rolePermission.deleteMany({
       where: { roleId: role.id },
@@ -379,19 +379,18 @@ export async function updateRolePermissions(
         },
       });
     }
+
+    if (req) {
+      await logAuditTx(tx, req, "UPDATE_ROLE_PERMISSIONS", "RoleDefinition", {
+        resourceId: role.id,
+        detail: `Updated permissions for role ${role.key}`,
+        after: { roleKey: role.key, permissionCount: newPermissions.length },
+      });
+    }
   });
 
   // 3. Invalidate cache
   invalidatePermissionsCache(normalizedKey);
-
-  // 4. Audit logging
-  if (req) {
-    await logAudit(req, "UPDATE_ROLE_PERMISSIONS", "RoleDefinition", {
-      resourceId: role.id,
-      detail: `Updated permissions for role ${role.key}`,
-      after: { roleKey: role.key, permissionCount: newPermissions.length },
-    });
-  }
 
   return await prisma.roleDefinition.findUnique({
     where: { id: role.id },
@@ -439,18 +438,18 @@ export async function createCustomRole(
       }
     }
 
+    if (req) {
+      await logAuditTx(tx, req, "CREATE_ROLE", "RoleDefinition", {
+        resourceId: createdRole.id,
+        detail: `Created custom role ${createdRole.key}`,
+        after: { key: createdRole.key, name: createdRole.name },
+      });
+    }
+
     return createdRole;
   });
 
   invalidatePermissionsCache(input.key);
-
-  if (req) {
-    await logAudit(req, "CREATE_ROLE", "RoleDefinition", {
-      resourceId: role.id,
-      detail: `Created custom role ${role.key}`,
-      after: { key: role.key, name: role.name },
-    });
-  }
 
   return await prisma.roleDefinition.findUnique({
     where: { id: role.id },

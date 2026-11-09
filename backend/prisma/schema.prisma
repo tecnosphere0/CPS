@@ -577,7 +577,7 @@ model AuditLog {
   before    Json?
   after     Json?
   createdAt DateTime @default(now()) @map("created_at")
-  user      User?    @relation(fields: [userId], references: [id])
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId])
   @@index([entity, entityId])

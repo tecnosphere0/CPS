@@ -15,7 +15,7 @@ import { v4 as uuidv4 } from "uuid";
 import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
 import { Role } from "@prisma/client";
-import { getRequestIp, logAudit } from "../middleware/auditLogger.js";
+import { getRequestIp, logAudit, logAuditTx } from "../middleware/auditLogger.js";
 import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
 import authConfig from "../config/authConfig.js";
 import { setCsrfCookie, clearCsrfCookie } from "../middleware/csrf.js";
@@ -345,17 +345,27 @@ export const createUser = async (req: Request, res: Response) => {
 
     const hashedPassword = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
 
-    const user = await prisma.user.create({
-      data: {
-        id: uuidv4(),
-        fullName: String(name).trim(),
-        email: normalizedEmail,
-        emailHash: emailHashVal,
-        emailEncrypted: emailEncryptedVal,
-        passwordHash: hashedPassword,
-        role: mappedRole as Role,
-        isActive: true,
-      },
+    const user = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.create({
+        data: {
+          id: uuidv4(),
+          fullName: String(name).trim(),
+          email: normalizedEmail,
+          emailHash: emailHashVal,
+          emailEncrypted: emailEncryptedVal,
+          passwordHash: hashedPassword,
+          role: mappedRole as Role,
+          isActive: true,
+        },
+      });
+
+      await logAuditTx(tx, req, "CREATE_USER", "User", {
+        resourceId: u.id,
+        detail: `Created user ${u.fullName} with role ${u.role}`,
+        after: { name: u.fullName, email: u.email, role: u.role, isActive: u.isActive },
+      });
+
+      return u;
     });
 
     try {
@@ -372,11 +382,7 @@ export const createUser = async (req: Request, res: Response) => {
       await linkUserToClinician(user.id, linkedClinicianId);
     }
 
-    await logAudit(req, "CREATE_USER", "User", {
-      resourceId: user.id,
-      detail: `Created user ${user.fullName} with role ${user.role}`,
-      after: { name: user.fullName, email: user.email, role: user.role, isActive: user.isActive },
-    });
+
 
     const safe = sanitizeUser(user);
     if (safe.role === "clinician") {
@@ -486,13 +492,24 @@ export const deactivateUser = async (req: Request, res: Response) => {
     const existing = await prisma.user.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ success: false, message: "User not found" });
 
-    const updated = await prisma.user.update({
-      where: { id },
-      data: {
-        isActive: false,
-        deactivatedAt: new Date(),
-        deactivatedBy: actorId,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id },
+        data: {
+          isActive: false,
+          deactivatedAt: new Date(),
+          deactivatedBy: actorId,
+        },
+      });
+
+      await logAuditTx(tx, req, "DEACTIVATE_USER", "User", {
+        resourceId: id,
+        detail: `Deactivated user ${existing.fullName} (${existing.role})`,
+        before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
+        after: { isActive: false, deactivatedAt: u.deactivatedAt, deactivatedBy: actorId },
+      });
+
+      return u;
     });
 
     invalidateUserStatusCache(id);
@@ -502,12 +519,7 @@ export const deactivateUser = async (req: Request, res: Response) => {
       await query(`UPDATE clinicians SET is_active = false, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
     } catch (_) {}
 
-    await logAudit(req, "DEACTIVATE_USER", "User", {
-      resourceId: id,
-      detail: `Deactivated user ${existing.fullName} (${existing.role})`,
-      before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
-      after: { isActive: false, deactivatedAt: updated.deactivatedAt, deactivatedBy: actorId },
-    });
+
 
     return res.status(200).json({
       success: true,
@@ -529,13 +541,24 @@ export const reactivateUser = async (req: Request, res: Response) => {
     const existing = await prisma.user.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ success: false, message: "User not found" });
 
-    const updated = await prisma.user.update({
-      where: { id },
-      data: {
-        isActive: true,
-        deactivatedAt: null,
-        deactivatedBy: null,
-      },
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id },
+        data: {
+          isActive: true,
+          deactivatedAt: null,
+          deactivatedBy: null,
+        },
+      });
+
+      await logAuditTx(tx, req, "REACTIVATE_USER", "User", {
+        resourceId: id,
+        detail: `Reactivated user ${existing.fullName} (${existing.role})`,
+        before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
+        after: { isActive: true, deactivatedAt: null, deactivatedBy: null },
+      });
+
+      return u;
     });
 
     invalidateUserStatusCache(id);
@@ -545,12 +568,7 @@ export const reactivateUser = async (req: Request, res: Response) => {
       await query(`UPDATE clinicians SET is_active = true, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
     } catch (_) {}
 
-    await logAudit(req, "REACTIVATE_USER", "User", {
-      resourceId: id,
-      detail: `Reactivated user ${existing.fullName} (${existing.role})`,
-      before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
-      after: { isActive: true, deactivatedAt: null, deactivatedBy: null },
-    });
+
 
     return res.status(200).json({
       success: true,
@@ -668,16 +686,27 @@ export const anonymiseUser = async (req: Request, res: Response) => {
     if (!existing) return res.status(404).json({ success: false, message: "User not found" });
 
     const anonymisedEmail = `anonymised-${id.substring(0, 8)}@redacted.local`;
-    const updatedUser = await prisma.user.update({
-      where: { id },
-      data: {
-        fullName: "Anonymised User",
-        email: anonymisedEmail,
-        emailHash: hashEmail(anonymisedEmail),
-        emailEncrypted: encryptEmail(anonymisedEmail),
-        passwordHash: "",
-        isActive: false,
-      },
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id },
+        data: {
+          fullName: "Anonymised User",
+          email: anonymisedEmail,
+          emailHash: hashEmail(anonymisedEmail),
+          emailEncrypted: encryptEmail(anonymisedEmail),
+          passwordHash: "",
+          isActive: false,
+        },
+      });
+
+      await logAuditTx(tx, req, "GDPR_ANONYMISE", "User", {
+        resourceId: id,
+        detail: "User anonymised for GDPR compliance",
+        before: { name: existing.fullName, email: existing.email, role: existing.role },
+        after: { name: u.fullName, email: u.email, role: u.role, isActive: u.isActive },
+      });
+
+      return u;
     });
 
     invalidateUserStatusCache(id);
@@ -699,12 +728,7 @@ export const anonymiseUser = async (req: Request, res: Response) => {
       );
     } catch (_) {}
 
-    await logAudit(req, "GDPR_ANONYMISE", "User", {
-      resourceId: id,
-      detail: "User anonymised for GDPR compliance",
-      before: { name: existing.fullName, email: existing.email, role: existing.role },
-      after: { name: updatedUser.fullName, email: updatedUser.email, role: updatedUser.role, isActive: updatedUser.isActive },
-    });
+
 
     return res.json({ success: true, message: "User anonymised successfully" });
   } catch (error: any) {
@@ -737,14 +761,16 @@ export const changePassword = async (req: Request, res: Response) => {
     }
 
     const hashedPassword = await bcrypt.hash(String(newPassword), PASSWORD_ROUNDS);
-    await prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash: hashedPassword },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash: hashedPassword },
+      });
 
-    await logAudit(req, "CHANGE_PASSWORD", "User", {
-      resourceId: userId,
-      detail: `${existingUser.fullName} changed their password`,
+      await logAuditTx(tx, req, "CHANGE_PASSWORD", "User", {
+        resourceId: userId,
+        detail: `${existingUser.fullName} changed their password`,
+      });
     });
 
     return res.json({ success: true, message: "Password changed successfully" });
@@ -768,14 +794,16 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
     if (!existingUser) return res.status(404).json({ message: "User not found" });
 
     const hashedPassword = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
-    await prisma.user.update({
-      where: { id },
-      data: { passwordHash: hashedPassword },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id },
+        data: { passwordHash: hashedPassword },
+      });
 
-    await logAudit(req, "ADMIN_CHANGE_PASSWORD", "User", {
-      resourceId: id,
-      detail: `Admin (${req.user?.name || req.user?.fullName}) changed password for user ${existingUser.fullName}`,
+      await logAuditTx(tx, req, "ADMIN_CHANGE_PASSWORD", "User", {
+        resourceId: id,
+        detail: `Admin (${req.user?.name || req.user?.fullName}) changed password for user ${existingUser.fullName}`,
+      });
     });
 
     return res.json({ success: true, message: "Password updated successfully" });

@@ -18,6 +18,7 @@ import bcrypt from "bcryptjs";
 import { v4 as uuidv4 } from "uuid";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
+import { testOnlyCleanUsers } from "./testDbHelper.js";
 import { query } from "../config/db.js";
 import { hashEmail, encryptEmail } from "../lib/crypto.js";
 
@@ -85,9 +86,7 @@ describe("AUTH 11: Leavers Deactivation & Soft-Delete", () => {
       await query(`DELETE FROM clinician_compliance_docs WHERE clinician_id = $1::uuid`, [testClinicianId]);
       await query(`DELETE FROM clinicians WHERE id = $1::uuid`, [testClinicianId]);
     }
-    if (testUser?.id) {
-      await prisma.user.deleteMany({ where: { id: testUser.id } });
-    }
+    await testOnlyCleanUsers([testUser?.id]);
   });
 
   describe("1. Authorization on Deactivate/Reactivate Endpoints", () => {

@@ -24,7 +24,9 @@ export async function setupTestDb() {
 
   // Truncate tables for fresh test run
   await client.query(`
+    SET session_replication_role = 'replica';
     TRUNCATE TABLE users, clinicians, audit_logs, app_records CASCADE;
+    SET session_replication_role = 'origin';
   `);
 
   const testPassword = process.env.TEST_PASSWORD;

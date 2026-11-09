@@ -55,6 +55,14 @@ export interface AuditLogOptions {
  * logAudit — call anywhere to record a state-changing or security audit action.
  * Accepts either an Express Request as first parameter or can pull context from AsyncLocalStorage.
  */
+let auditFailureCounter = 0;
+export function getAuditFailureCount(): number {
+  return auditFailureCounter;
+}
+export function resetAuditFailureCount(): void {
+  auditFailureCounter = 0;
+}
+
 export const logAudit = async (
   req: CustomRequest | null | undefined,
   action: string,
@@ -101,7 +109,15 @@ export const logAudit = async (
         },
       });
     } catch (prismaErr: any) {
-      logger.warn({ err: prismaErr }, "[logAudit Prisma WARNING]");
+      auditFailureCounter++;
+      logger.error(
+        {
+          action,
+          resource,
+          err: { message: prismaErr?.message, code: prismaErr?.code },
+        },
+        "[logAudit ERROR] Prisma audit write failed"
+      );
     }
 
     // 2. Write to app_records for backward compatibility (sanitized)
@@ -129,16 +145,117 @@ export const logAudit = async (
       createdAt: new Date().toISOString(),
     };
 
+    try {
+      await query(
+        `INSERT INTO app_records (model, id, data, created_at, updated_at)
+         VALUES ($1, $2, $3::jsonb, NOW(), NOW())`,
+        [AUDIT_MODEL, uuidv4(), JSON.stringify(legacyData)]
+      );
+    } catch (legacyErr: any) {
+      auditFailureCounter++;
+      logger.error(
+        {
+          action,
+          resource,
+          err: { message: legacyErr?.message, code: legacyErr?.code },
+        },
+        "[logAudit ERROR] Legacy app_records write failed"
+      );
+    }
+  } catch (err: any) {
+    // Never throw — general request audit stays best-effort but visible (AUTH 09)
+    auditFailureCounter++;
+    logger.error(
+      {
+        action,
+        resource,
+        err: { message: err?.message, code: err?.code },
+      },
+      "[logAudit ERROR] Audit logging failed"
+    );
+  }
+};
+
+/**
+ * Transactional Audit Logger (AUTH 09)
+ * Used for security-critical actions (permission and role changes, deactivation and reactivation,
+ * password reset, GDPR actions, user creation).
+ * Writes inside the database transaction tx. If the audit write fails, the entire transaction rolls back.
+ */
+export async function logAuditTx(
+  tx: any,
+  req: CustomRequest | null | undefined,
+  action: string,
+  resource: string,
+  opts: AuditLogOptions = {}
+): Promise<void> {
+  markAuditActionLogged();
+  const ctx = getAuditContext();
+
+  const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
+  const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
+  const ip = opts.ip ?? (req ? getRequestIp(req) : ctx?.ip ?? "127.0.0.1");
+  const correlationId = opts.correlationId || ctx?.correlationId || (req?.headers?.["x-correlation-id"] as string) || uuidv4();
+  const userAgent = (req?.headers?.["user-agent"] as string) || ctx?.userAgent || "";
+  const userName = req?.user?.name || req?.user?.fullName || ctx?.userName || "System";
+  const userRole = req?.user?.role || ctx?.userRole || "system";
+
+  const sanitizedDetail = opts.detail
+    ? String(opts.detail).replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+    : "";
+
+  const enrichedAfter = {
+    ...(opts.after ? sanitizeAuditPayload(opts.after) : {}),
+    correlationId,
+    status: opts.status ?? "success",
+    detail: sanitizedDetail || undefined,
+    clinician_id: opts.clinician_id ? String(opts.clinician_id) : undefined,
+  };
+
+  // Transactional write to Module 01 Prisma audit_logs table (failure rolls back tx)
+  await tx.auditLog.create({
+    data: {
+      id: uuidv4(),
+      user: isUuid ? { connect: { id: String(userIdVal) } } : undefined,
+      action,
+      entity: resource,
+      entityId: opts.resourceId != null ? String(opts.resourceId) : null,
+      ipAddress: ip,
+      before: opts.before ? sanitizeAuditPayload(opts.before) : undefined,
+      after: enrichedAfter,
+      createdAt: new Date(),
+    },
+  });
+
+  // Best-effort write to app_records for legacy compatibility
+  try {
+    const legacyData = {
+      action,
+      resource,
+      resourceId: opts.resourceId != null ? String(opts.resourceId) : null,
+      detail: sanitizedDetail,
+      status: opts.status ?? "success",
+      userId: userIdVal,
+      user: userIdVal,
+      userName,
+      userRole,
+      before: opts.before ? sanitizeAuditPayload(opts.before) : null,
+      after: enrichedAfter,
+      ip,
+      correlationId,
+      userAgent,
+      createdAt: new Date().toISOString(),
+    };
     await query(
       `INSERT INTO app_records (model, id, data, created_at, updated_at)
        VALUES ($1, $2, $3::jsonb, NOW(), NOW())`,
       [AUDIT_MODEL, uuidv4(), JSON.stringify(legacyData)]
     );
   } catch (err: any) {
-    // Never throw — audit must not crash the main request
-    logger.error({ err }, "[logAudit ERROR]");
+    logger.warn({ err: { message: err?.message } }, "[logAuditTx app_records WARNING]");
   }
-};
+}
+
 
 /**
  * Communications Audit Logger (AUTH 09):
