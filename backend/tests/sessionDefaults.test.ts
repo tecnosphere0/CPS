@@ -1,9 +1,11 @@
+import { jest } from "@jest/globals";
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import app from "../server.js";
 import prisma from "../lib/prisma.js";
 import { authConfig } from "../config/authConfig.js";
 import { validateSecurityConfig } from "../lib/crypto.js";
+import { validateCsrfSecret, getSessionIdentifier, VISITOR_COOKIE_NAME } from "../middleware/csrf.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "default_test_jwt_secret_must_be_at_least_32_chars";
@@ -136,6 +138,45 @@ describe("AUTH 04: Secure Session Defaults, Cookie Auth, CSRF & tokenVersion Rev
   });
 
   describe("3. Double-Submit CSRF Protection via csrf-csrf", () => {
+    it("require CSRF_SECRET at boot (throws if missing or shorter than 32 chars) (N1)", () => {
+      const orig = process.env.CSRF_SECRET;
+      try {
+        delete process.env.CSRF_SECRET;
+        expect(() => validateCsrfSecret()).toThrow(/CSRF_SECRET environment variable is required/);
+
+        process.env.CSRF_SECRET = "short_secret";
+        expect(() => validateCsrfSecret()).toThrow(/at least 32 characters long/);
+
+        process.env.CSRF_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        expect(() => validateCsrfSecret()).not.toThrow();
+      } finally {
+        process.env.CSRF_SECRET = orig;
+      }
+    });
+
+    it("getSessionIdentifier never returns empty string, binds authenticated user ID or visitor ID cookie (N1)", () => {
+      const reqAuth: any = { user: { id: "user-uuid-123" }, cookies: {} };
+      expect(getSessionIdentifier(reqAuth)).toBe("user-uuid-123");
+
+      const reqVisitor: any = { cookies: { [VISITOR_COOKIE_NAME]: "visitor-uuid-456" } };
+      expect(getSessionIdentifier(reqVisitor)).toBe("visitor-uuid-456");
+
+      const res: any = {
+        headersSent: false,
+        cookie: jest.fn(),
+      };
+      const reqEmpty: any = { cookies: {}, res };
+      const generatedId = getSessionIdentifier(reqEmpty);
+      expect(generatedId).toBeDefined();
+      expect(generatedId.length).toBeGreaterThan(0);
+      expect(generatedId).not.toBe("");
+      expect(res.cookie).toHaveBeenCalledWith(
+        VISITOR_COOKIE_NAME,
+        generatedId,
+        expect.objectContaining({ httpOnly: true, path: "/" })
+      );
+    });
+
     it("GET /api/auth/csrf-token returns csrfToken and sets CSRF cookie", async () => {
       const res = await request(app).get("/api/auth/csrf-token");
       expect(res.status).toBe(200);

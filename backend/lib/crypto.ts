@@ -10,6 +10,7 @@ import crypto from "crypto";
 import authConfig, { validateJwtSecret } from "../config/authConfig.js";
 import { validateCaptchaConfig } from "./captcha/index.js";
 import { getAuditContext } from "../middleware/auditContext.js";
+import { validateCsrfSecret } from "../middleware/csrf.js";
 
 /** Placeholder values in .env.example that must never be used in real environments. */
 const KNOWN_PLACEHOLDERS = new Set([
@@ -63,6 +64,9 @@ export function validateSecurityConfig(): void {
 
   // Validate JWT_SECRET at boot
   validateJwtSecret();
+
+  // Validate CSRF_SECRET at boot (Review Round 2 N1)
+  validateCsrfSecret();
 
   // Validate CAPTCHA configuration at boot (AUTH 05)
   validateCaptchaConfig();
