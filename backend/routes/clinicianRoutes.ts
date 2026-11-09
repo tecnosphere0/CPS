@@ -18,7 +18,7 @@ import { z } from "zod";
 import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
-import { upload } from "../middleware/upload.js";
+import { upload, handleMulterError } from "../middleware/upload.js";
 
 import {
   getClinicians,
@@ -1189,7 +1189,7 @@ router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, validateParams(z.
  *       404:
  *         description: Document or clinician not found
  */
-router.patch("/:id/compliance/:docId", ...complianceUploadAuth, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), upsertDoc);
+router.patch("/:id/compliance/:docId", ...complianceUploadAuth, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), handleMulterError, upsertDoc);
 
 /**
  * @swagger

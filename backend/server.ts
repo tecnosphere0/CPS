@@ -135,7 +135,20 @@ if (process.env.NODE_ENV !== "test") {
 /*   STATIC STORAGE (UPLOADS)   */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use(
+  "/uploads",
+  express.static(path.join(__dirname, "uploads"), {
+    setHeaders: (res, filePath) => {
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      const ext = path.extname(filePath).toLowerCase();
+      const inlineExtensions = [".pdf", ".png", ".jpg", ".jpeg"];
+      if (!inlineExtensions.includes(ext)) {
+        const basename = path.basename(filePath);
+        res.setHeader("Content-Disposition", `attachment; filename="${basename}"`);
+      }
+    },
+  })
+);
 
 /*   INVALID JSON HANDLER   */
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {

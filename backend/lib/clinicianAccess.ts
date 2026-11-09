@@ -26,6 +26,8 @@ export async function assertClinicianAccess(req: RequestWithUser, clinicianId: s
     "director",
     "ops_manager",
     "finance",
+    "workforce",
+    "compliance_training",
     "training_manager",
     "workforce_manager",
   ];

@@ -1,5 +1,6 @@
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -65,19 +66,22 @@ class LocalDiskStorageService implements IStorageService {
     mimeType: string = "application/octet-stream",
     subfolder: string = ""
   ): Promise<StorageUploadResult> {
-    const targetDir = subfolder ? path.join(this.baseDir, subfolder) : this.baseDir;
+    // Strip any directory traversal components from subfolder (AUTH 14)
+    const safeSubfolder = subfolder ? path.normalize(subfolder).replace(/^(\.\.[\/\\])+/, "").replace(/\.\./g, "") : "";
+    const targetDir = safeSubfolder ? path.join(this.baseDir, safeSubfolder) : this.baseDir;
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }
 
-    const ext = path.extname(originalName);
-    const sanitizedBase = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]/g, "_");
-    const uniqueName = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}-${sanitizedBase}${ext}`;
+    const ext = path.extname(originalName).toLowerCase();
+    // Random server-generated stored name (AUTH 14: never user-supplied name or path)
+    const randomHex = crypto.randomBytes(16).toString("hex");
+    const uniqueName = `${Date.now()}-${randomHex}${ext}`;
     const fullPath = path.join(targetDir, uniqueName);
 
     await fs.promises.writeFile(fullPath, buffer);
 
-    const relativePath = subfolder ? `${subfolder}/${uniqueName}` : uniqueName;
+    const relativePath = safeSubfolder ? `${safeSubfolder}/${uniqueName}` : uniqueName;
     const fileUrl = `${this.baseUrl}/${relativePath.replace(/\\/g, "/")}`;
 
     return {

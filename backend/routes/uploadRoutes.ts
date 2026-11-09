@@ -1,18 +1,22 @@
 import { Router, Request, Response } from "express";
 import { verifyToken } from "../middleware/auth.js";
-import { upload, handleMulterError } from "../middleware/upload.js";
+import { allowRoles } from "../middleware/roleCheck.js";
+import { upload, uploadRateLimiter, handleMulterError } from "../middleware/upload.js";
 import { storageService } from "../services/storageService.js";
 import { asyncHandler } from "../lib/asyncHandler.js";
+import authConfig from "../config/authConfig.js";
 
 const router = Router();
 
 /**
  * POST /api/upload
- * Upload a single file to local storage via storageService (Authenticated)
+ * Upload a single file to local storage via storageService (Authenticated & Role-Authorized & Rate-Limited)
  */
 router.post(
   "/",
   verifyToken,
+  allowRoles(...authConfig.uploads.allowedRoles),
+  uploadRateLimiter,
   upload.single("file"),
   handleMulterError,
   asyncHandler(async (req: Request, res: Response) => {
@@ -39,12 +43,14 @@ router.post(
 
 /**
  * POST /api/upload/multiple
- * Upload multiple files to local storage via storageService (Authenticated)
+ * Upload multiple files to local storage via storageService (Authenticated & Role-Authorized & Rate-Limited)
  */
 router.post(
   "/multiple",
   verifyToken,
-  upload.array("files", 10),
+  allowRoles(...authConfig.uploads.allowedRoles),
+  uploadRateLimiter,
+  upload.array("files", authConfig.uploads.maxFilesPerRequest),
   handleMulterError,
   asyncHandler(async (req: Request, res: Response) => {
     const files = (req.files as Express.Multer.File[]) || [];

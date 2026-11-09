@@ -2,7 +2,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { z } from "zod";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles  } from "../middleware/roleCheck.js";
-import { upload }     from "../middleware/upload.js"; // KEEP for legacy compliance only
+import { upload, handleMulterError } from "../middleware/upload.js"; // KEEP for legacy compliance only
 import {
   validateBody,
   validateParams,
@@ -1746,6 +1746,7 @@ router.patch(
   ...admin,
   validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), docKey: z.string().trim().min(1).max(100) })),
   upload.single("file"),
+  handleMulterError,
   upsertComplianceDoc
 );
 

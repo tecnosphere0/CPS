@@ -224,6 +224,38 @@ export const authConfig = {
     anonymisedName: "Anonymised User",
     anonymisedEmailDomain: "redacted.local",
   },
+  // ─── 11. UPLOAD RESTRICTIONS (AUTH 14) ──────────────────────────────────────
+  // Provisional values (CPS to confirm):
+  // - maxFileSize: 10MB per file
+  // - maxFilesPerRequest: 5 files
+  // - rateLimitWindowMs: 1 hour
+  // - maxUploadsPerHour: 30 per user
+  uploads: {
+    maxFileSize: parseInt(process.env.UPLOAD_MAX_FILE_SIZE || `${10 * 1024 * 1024}`, 10), // 10MB (provisional, CPS to confirm)
+    maxFilesPerRequest: parseInt(process.env.UPLOAD_MAX_FILES || "5", 10), // 5 files (provisional, CPS to confirm)
+    rateLimitWindowMs: parseInt(process.env.UPLOAD_RATE_LIMIT_MINUTES || "60", 10) * 60 * 1000, // 1 hour (provisional, CPS to confirm)
+    maxUploadsPerHour: parseInt(process.env.UPLOAD_MAX_PER_HOUR || "30", 10), // 30 per hour (provisional, CPS to confirm)
+    allowedExtensions: [".pdf", ".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".csv", ".txt"],
+    allowedMimeTypes: [
+      "application/pdf",
+      "image/png",
+      "image/jpeg",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "text/csv",
+      "text/plain",
+      "application/vnd.ms-excel",
+    ],
+    allowedRoles: [
+      "super_admin",
+      "director",
+      "ops_manager",
+      "finance",
+      "workforce",
+      "compliance_training",
+      "clinician",
+    ],
+  },
   horizontalScaling: {
     stateStore: process.env.STATE_STORE || "in-memory", // "in-memory" | "redis"
     redisUrl: process.env.REDIS_URL || undefined,
