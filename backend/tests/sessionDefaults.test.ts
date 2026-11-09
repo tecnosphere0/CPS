@@ -154,6 +154,13 @@ describe("AUTH 04: Secure Session Defaults, Cookie Auth, CSRF & tokenVersion Rev
       }
     });
 
+    it("rejects CSRF_SECRET containing placeholder values (e.g. 'your_', 'changeme', 'placeholder')", () => {
+      expect(() => validateCsrfSecret("your_csrf_secret_min_32_characters_here")).toThrow(/placeholder/);
+      expect(() => validateCsrfSecret("changeme_0123456789abcdef0123456789")).toThrow(/placeholder/);
+      expect(() => validateCsrfSecret("my_secret_change_me_0123456789abcdef")).toThrow(/placeholder/);
+      expect(() => validateCsrfSecret("placeholder_secret_0123456789abcdef0")).toThrow(/placeholder/);
+    });
+
     it("getSessionIdentifier never returns empty string, binds authenticated user ID or visitor ID cookie (N1)", () => {
       const reqAuth: any = { user: { id: "user-uuid-123" }, cookies: {} };
       expect(getSessionIdentifier(reqAuth)).toBe("user-uuid-123");

@@ -11,6 +11,7 @@ import authConfig, { validateJwtSecret } from "../config/authConfig.js";
 import { validateCaptchaConfig } from "./captcha/index.js";
 import { getAuditContext } from "../middleware/auditContext.js";
 import { validateCsrfSecret } from "../middleware/csrf.js";
+export { validateCsrfSecret };
 
 /** Placeholder values in .env.example that must never be used in real environments. */
 const KNOWN_PLACEHOLDERS = new Set([

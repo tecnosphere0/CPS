@@ -4,12 +4,22 @@ import { doubleCsrf } from "csrf-csrf";
 import jwt from "jsonwebtoken";
 import { authConfig } from "../config/authConfig.js";
 
-export function validateCsrfSecret(): string {
-  const secret = process.env.CSRF_SECRET;
+export function validateCsrfSecret(secretVal?: string): string {
+  const secret = secretVal !== undefined ? secretVal : process.env.CSRF_SECRET;
   if (!secret || secret.trim().length < 32) {
     throw new Error("[BOOT] CSRF_SECRET environment variable is required and must be at least 32 characters long.");
   }
-  return secret.trim();
+  const trimmed = secret.trim();
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes("your_") ||
+    lower.includes("changeme") ||
+    lower.includes("change_me") ||
+    lower.includes("placeholder")
+  ) {
+    throw new Error("[BOOT] CSRF_SECRET contains a placeholder value. Set a cryptographically secure secret.");
+  }
+  return trimmed;
 }
 
 export const VISITOR_COOKIE_NAME = "cps_visitor_id";
