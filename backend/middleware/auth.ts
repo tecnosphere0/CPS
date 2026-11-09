@@ -49,17 +49,19 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & { id: string };
+    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & {
+      id: string;
+      role?: string;
+      email?: string;
+      tv?: number;
+    };
 
-    // 1. Fast rejection for deactivated leavers from in-memory cache (AUTH 11)
-    const cachedStatus = userStatusCache.get(decoded.id);
-    if (cachedStatus && Date.now() - cachedStatus.cachedAt < USER_STATUS_TTL_MS) {
-      if (!cachedStatus.isActive) {
-        return res.status(403).json({
-          code: "AUTH_ACCOUNT_DEACTIVATED",
-          message: "Account deactivated - contact admin",
-        });
-      }
+    // Reject tokens missing tv (tokenVersion) claim (AUTH 04)
+    if (decoded.tv === undefined || typeof decoded.tv !== "number") {
+      return res.status(401).json({
+        code: "TOKEN_INVALID",
+        message: "Token invalid",
+      });
     }
 
     const user = await prisma.user.findUnique({
@@ -73,12 +75,18 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
       });
     }
 
-    setUserStatusCache(user.id, user.isActive);
-
     if (user.isActive === false) {
       return res.status(403).json({
         code: "AUTH_ACCOUNT_DEACTIVATED",
         message: "Account deactivated - contact admin",
+      });
+    }
+
+    // Verify tokenVersion matches database (instant revocation across all instances)
+    if (decoded.tv !== user.tokenVersion) {
+      return res.status(401).json({
+        code: "TOKEN_INVALID",
+        message: "Session revoked or token invalid",
       });
     }
 
@@ -132,12 +140,22 @@ export const optionalAuth = async (req: AuthRequest, res: Response, next: NextFu
   let token: string | undefined;
   if (req.headers.authorization?.startsWith("Bearer ")) {
     token = req.headers.authorization.split(" ")[1];
+  } else if ((req as any).cookies && (req as any).cookies[authConfig.cookies.name]) {
+    token = (req as any).cookies[authConfig.cookies.name];
   }
   if (!token) return next();
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & { id: string };
+    const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & {
+      id: string;
+      role?: string;
+      email?: string;
+      tv?: number;
+    };
+    if (decoded.tv === undefined || typeof decoded.tv !== "number") {
+      return next();
+    }
     const user = await prisma.user.findUnique({ where: { id: decoded.id } });
-    if (user && user.isActive !== false) {
+    if (user && user.isActive !== false && user.tokenVersion === decoded.tv) {
       const authUser = {
         id: user.id,
         _id: user.id,

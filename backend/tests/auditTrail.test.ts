@@ -36,13 +36,14 @@ import authConfig from "../config/authConfig.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 
-function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001"): string {
+function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001", tv: number = 0): string {
   return jwt.sign(
     {
       id,
       _id: id,
       role,
       email: `${role}@test.local`,
+      tv,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -58,12 +59,12 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
   beforeAll(async () => {
     superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
     superAdminToken = superAdminUser
-      ? makeToken("super_admin", superAdminUser.id)
+      ? makeToken("super_admin", superAdminUser.id, superAdminUser.tokenVersion ?? 0)
       : makeToken("super_admin");
 
     clinicianUser = await prisma.user.findFirst({ where: { role: "clinician" } });
     clinicianToken = clinicianUser
-      ? makeToken("clinician", clinicianUser.id)
+      ? makeToken("clinician", clinicianUser.id, clinicianUser.tokenVersion ?? 0)
       : makeToken("clinician");
   });
 

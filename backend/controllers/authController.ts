@@ -95,8 +95,8 @@ async function buildAuthUser(user: any) {
   };
 }
 
-const signToken = (id: string, role?: string) =>
-  jwt.sign({ id, role }, process.env.JWT_SECRET as string, {
+const signToken = (id: string, role?: string, email?: string, tv: number = 0) =>
+  jwt.sign({ id, role, email, tv }, process.env.JWT_SECRET as string, {
     expiresIn: (authConfig.session.jwtExpiresIn as any) || "8h",
   });
 
@@ -209,7 +209,7 @@ export const login = async (req: Request, res: Response) => {
       detail: `${user.fullName} logged in (${user.role})`,
     });
 
-    const token = signToken(user.id, user.role);
+    const token = signToken(user.id, user.role, email, updatedUser.tokenVersion ?? user.tokenVersion ?? 0);
     const authUser = await buildAuthUser(authContext);
 
     // Set httpOnly cookie if cookie auth enabled (AUTH 01, AUTH 04)
@@ -245,6 +245,15 @@ export const getMe = async (req: Request, res: Response) => {
 
 /* ── POST /api/auth/logout ────────────────────────────────────────── */
 export const logout = async (req: Request, res: Response) => {
+  const userId = req.user?.id || req.user?._id;
+  if (userId) {
+    try {
+      await prisma.user.update({
+        where: { id: userId },
+        data: { tokenVersion: { increment: 1 } },
+      });
+    } catch (_) {}
+  }
   if (req.user) {
     await logAudit(req, "LOGOUT", "User", {
       resourceId: req.user._id || req.user.id,
@@ -438,14 +447,21 @@ export const updateUser = async (req: Request, res: Response) => {
       let mappedRole = role.trim().toLowerCase();
       if (mappedRole === "training") mappedRole = "compliance_training";
       dataToUpdate.role = mappedRole as Role;
+      if (dataToUpdate.role !== existingUser.role) {
+        dataToUpdate.tokenVersion = { increment: 1 };
+      }
     }
 
     if (typeof isActive === "boolean") {
       dataToUpdate.isActive = isActive;
+      if (isActive !== existingUser.isActive) {
+        dataToUpdate.tokenVersion = { increment: 1 };
+      }
     }
 
     if (password && String(password).length >= 6) {
       dataToUpdate.passwordHash = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
+      dataToUpdate.tokenVersion = { increment: 1 };
     }
 
     const updatedUser = await prisma.user.update({
@@ -499,6 +515,7 @@ export const deactivateUser = async (req: Request, res: Response) => {
           isActive: false,
           deactivatedAt: new Date(),
           deactivatedBy: actorId,
+          tokenVersion: { increment: 1 },
         },
       });
 
@@ -548,6 +565,7 @@ export const reactivateUser = async (req: Request, res: Response) => {
           isActive: true,
           deactivatedAt: null,
           deactivatedBy: null,
+          tokenVersion: { increment: 1 },
         },
       });
 
@@ -696,6 +714,7 @@ export const anonymiseUser = async (req: Request, res: Response) => {
           emailEncrypted: encryptEmail(anonymisedEmail),
           passwordHash: "",
           isActive: false,
+          tokenVersion: { increment: 1 },
         },
       });
 
@@ -764,7 +783,10 @@ export const changePassword = async (req: Request, res: Response) => {
     await prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: userId },
-        data: { passwordHash: hashedPassword },
+        data: {
+          passwordHash: hashedPassword,
+          tokenVersion: { increment: 1 },
+        },
       });
 
       await logAuditTx(tx, req, "CHANGE_PASSWORD", "User", {
@@ -797,7 +819,10 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
     await prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id },
-        data: { passwordHash: hashedPassword },
+        data: {
+          passwordHash: hashedPassword,
+          tokenVersion: { increment: 1 },
+        },
       });
 
       await logAuditTx(tx, req, "ADMIN_CHANGE_PASSWORD", "User", {

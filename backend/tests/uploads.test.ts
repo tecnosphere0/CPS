@@ -33,7 +33,7 @@ const __dirname = path.dirname(__filename);
 
 const JWT_SECRET = process.env.JWT_SECRET as string;
 
-function makeToken(role: string, id: string, clinicianId?: string): string {
+function makeToken(role: string, id: string, clinicianId?: string, tv: number = 0): string {
   return jwt.sign(
     {
       id,
@@ -41,6 +41,7 @@ function makeToken(role: string, id: string, clinicianId?: string): string {
       role,
       email: `${role}@coreprescribing.co.uk`,
       clinicianId,
+      tv,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -56,14 +57,14 @@ describe("AUTH 14: Upload Validation, Limits, and Ownership", () => {
   beforeAll(async () => {
     const adminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
     if (!adminUser) throw new Error("super_admin not found in test db");
-    adminToken = makeToken("super_admin", adminUser.id);
+    adminToken = makeToken("super_admin", adminUser.id, undefined, adminUser.tokenVersion ?? 0);
 
     const clinicianUser = await prisma.user.findFirst({ where: { role: "clinician" } });
     if (!clinicianUser) throw new Error("clinician not found in test db");
 
     const clinicianRecord = await prisma.clinicians.findFirst({ where: { user_id: clinicianUser.id } });
     clinicianRecordAId = clinicianRecord?.id || "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
-    clinicianAToken = makeToken("clinician", clinicianUser.id, clinicianRecordAId);
+    clinicianAToken = makeToken("clinician", clinicianUser.id, clinicianRecordAId, clinicianUser.tokenVersion ?? 0);
 
     // Ensure uploads directory exists with sample test files
     const uploadsDir = path.resolve(__dirname, "../uploads");

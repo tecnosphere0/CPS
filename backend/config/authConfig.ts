@@ -85,9 +85,8 @@ export const authConfig = {
     // Default: true (allows seamless token renewal without re-entering credentials).
     enableRefreshTokens: process.env.ENABLE_REFRESH_TOKENS === "true", // default: false (spec: stateless JWT baseline)
 
-    // TODO: [CPS to confirm] Confirm if logout must actively blacklist tokens before JWT expiration.
-    // Default: true (in-memory / store token revocation list).
-    enableTokenBlacklist: process.env.ENABLE_TOKEN_BLACKLIST === "true", // default: false (spec: stateless token verification)
+    // Token Revocation (AUTH 04): Handled statefully via users.token_version in Postgres.
+    // Zero in-memory blacklist needed; revokes instantly across all distributed containers.
 
     // TODO: [CPS to confirm] Confirm maximum allowed concurrent active sessions / devices per user account.
     // Default: false (unlimited concurrent sessions unless enabled; capped at maxConcurrentSessions if true).
@@ -204,9 +203,9 @@ export const authConfig = {
   //    (`failedAttempts`) and express-rate-limit memory store. On AWS ECS/Fargate with multiple
   //    replicas behind an ALB, an IP can hit different tasks. Needs AWS ElastiCache (Redis)
   //    using `rate-limit-redis` or Redis key expiration.
-  // 2. Token Revocation / Blacklist: `tokenBlacklist` Set in memory. On multiple containers,
-  //    a token revoked on Task A will still be accepted on Task B until expiration.
-  //    Needs Redis key-value store with TTL (`SETEX blacklist:<token> <ttl> 1`) or DB `revoked_tokens` table.
+  // 2. Session Revocation: Handled via users.token_version column in PostgreSQL.
+  //    Every verifyToken check compares JWT tv against users.token_version, ensuring immediate
+  //    cluster-wide invalidation across all ECS tasks without requiring a Redis blacklist store.
   // 3. In-process Intervals / Schedulers: Background timers like `rotaGapService.ts` interval timers.
   //    When scaled out across multiple instances, intervals fire concurrently on every container.
   //    Needs distributed locking (e.g. Redlock) or dedicated AWS worker / EventBridge scheduled tasks.

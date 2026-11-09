@@ -25,13 +25,14 @@ import { hashEmail, encryptEmail } from "../lib/crypto.js";
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 const testPassword = process.env.TEST_PASSWORD || "<redacted_test_password>";
 
-function makeToken(role: string, id: string): string {
+function makeToken(role: string, id: string, tv: number = 0): string {
   return jwt.sign(
     {
       id,
       _id: id,
       role,
       email: `${role}@test.local`,
+      tv,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -48,8 +49,8 @@ describe("AUTH 11: Leavers Deactivation & Soft-Delete", () => {
   beforeAll(async () => {
     superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
     superAdminToken = superAdminUser
-      ? makeToken("super_admin", superAdminUser.id)
-      : makeToken("super_admin", "00000000-0000-0000-0000-000000000001");
+      ? makeToken("super_admin", superAdminUser.id, superAdminUser.tokenVersion ?? 0)
+      : makeToken("super_admin", "00000000-0000-0000-0000-000000000001", 0);
 
     // 1. Create a leaver user
     const passwordHash = await bcrypt.hash(testPassword, 10);
@@ -98,7 +99,7 @@ describe("AUTH 11: Leavers Deactivation & Soft-Delete", () => {
     });
 
     it("should refuse non-super_admin users (403)", async () => {
-      const clinicianToken = makeToken("clinician", testUser.id);
+      const clinicianToken = makeToken("clinician", testUser.id, testUser.tokenVersion ?? 0);
 
       const res1 = await request(app)
         .patch(`/api/auth/users/${testUser.id}/deactivate`)
@@ -116,7 +117,7 @@ describe("AUTH 11: Leavers Deactivation & Soft-Delete", () => {
     let activeToken: string;
 
     beforeAll(() => {
-      activeToken = makeToken("clinician", testUser.id);
+      activeToken = makeToken("clinician", testUser.id, testUser.tokenVersion ?? 0);
     });
 
     it("should allow active user to query /api/auth/me before deactivation", async () => {

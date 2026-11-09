@@ -134,6 +134,7 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
           emailHash: hash,
           passwordHash: "",
           isActive: false,
+          tokenVersion: { increment: 1 },
         },
       });
 

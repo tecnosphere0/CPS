@@ -1,4 +1,5 @@
 process.env.CAPTCHA_PROVIDER = "mock";
+process.env.AUTH_RETURN_TOKEN_IN_BODY = "true";
 
 export default {
   testEnvironment: "node",

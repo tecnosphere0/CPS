@@ -24,6 +24,19 @@
   4. Deployed migration to `cps-dev` and `cps_test`.
   5. Cleanly dropped `cps_migcheck`.
 
+### Session Revocation Architecture (`tokenVersion`)
+- **JWT Payload**: Issued tokens contain `{ id, role, email, tv: user.tokenVersion }`.
+- **Validation**: On every request, `verifyToken` checks that `decoded.tv !== undefined` and `decoded.tv === user.tokenVersion`. Tokens without a `tv` claim or with a mismatched `tokenVersion` are immediately rejected with HTTP 401 `TOKEN_INVALID`.
+- **Lifecycle Invalidation**: `tokenVersion` is automatically incremented in PostgreSQL on:
+  1. User logout (`POST /api/auth/logout`)
+  2. User password change (`POST /api/auth/change-password`)
+  3. Admin password reset (`PUT /api/auth/users/:id/password`)
+  4. User deactivation (`PATCH /api/auth/users/:id/deactivate`)
+  5. User reactivate (`PATCH /api/auth/users/:id/reactivate`)
+  6. Role change or password modification via `PUT /api/auth/users/:id`
+  7. GDPR anonymisation (`scripts/gdpr-anonymise.ts` and `POST /api/auth/users/:id/anonymise`)
+- **Multi-Server Consistency**: Dropping single-process in-memory blacklists / caches in favor of indexed primary key lookup on `users.id` guarantees instant, cluster-wide revocation across all horizontal ECS/ALB tasks without requiring Redis pub/sub.
+
 
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |

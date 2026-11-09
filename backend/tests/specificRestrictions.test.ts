@@ -20,13 +20,14 @@ import { sanitizeLeavePayload, shouldRedactKey } from "../lib/leaveSerializer.js
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 
-function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001"): string {
+function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001", tv: number = 0): string {
   return jwt.sign(
     {
       id,
       _id: id,
       role,
       email: `${role}@test.local`,
+      tv,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -49,7 +50,7 @@ describe("AUTH 08: Specific Access Restrictions", () => {
   beforeAll(async () => {
     for (const role of ROLES) {
       const u = await prisma.user.findFirst({ where: { role } });
-      tokens[role] = u ? makeToken(role, u.id) : makeToken(role);
+      tokens[role] = u ? makeToken(role, u.id, u.tokenVersion ?? 0) : makeToken(role);
     }
   });
 

@@ -26,6 +26,7 @@ function makeToken(role: string, id: string = "test-user-id"): string {
       _id: id,
       role,
       email: `${role}@test.local`,
+      tv: 0,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -61,6 +62,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
             _id: u.id,
             role: u.role,
             email: u.email,
+            tv: u.tokenVersion ?? 0,
           },
           JWT_SECRET,
           { expiresIn: "1h" }
@@ -73,6 +75,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
             _id: dummyUuid,
             role,
             email: `${role}@test.local`,
+            tv: 0,
           },
           JWT_SECRET,
           { expiresIn: "1h" }
@@ -123,6 +126,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
         role: "clinician",
         email: clinicianAUser.email,
         clinicianId: clinicianA._id,
+        tv: clinicianAUser.tokenVersion ?? 0,
       },
       JWT_SECRET,
       { expiresIn: "1h" }
@@ -135,6 +139,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
         role: "clinician",
         email: clinicianBUser.email,
         clinicianId: clinicianB._id,
+        tv: clinicianBUser.tokenVersion ?? 0,
       },
       JWT_SECRET,
       { expiresIn: "1h" }

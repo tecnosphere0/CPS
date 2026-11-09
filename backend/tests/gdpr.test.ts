@@ -28,13 +28,14 @@ import { runGdprAnonymise } from "../scripts/gdpr-anonymise.js";
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 const testPassword = process.env.TEST_PASSWORD || "<redacted_test_password>";
 
-function makeToken(role: string, id: string): string {
+function makeToken(role: string, id: string, tv: number = 0): string {
   return jwt.sign(
     {
       id,
       _id: id,
       role,
       email: `${role}@test.local`,
+      tv,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -65,8 +66,8 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
   beforeAll(async () => {
     superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
     superAdminToken = superAdminUser
-      ? makeToken("super_admin", superAdminUser.id)
-      : makeToken("super_admin", "00000000-0000-0000-0000-000000000001");
+      ? makeToken("super_admin", superAdminUser.id, superAdminUser.tokenVersion ?? 0)
+      : makeToken("super_admin", "00000000-0000-0000-0000-000000000001", 0);
 
     const pwHash = await bcrypt.hash(testPassword, 10);
 

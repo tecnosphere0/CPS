@@ -279,7 +279,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
 
     it("should return 401 AUTH_USER_NOT_FOUND when valid token holds non-existent user ID", async () => {
       const ghostToken = jwt.sign(
-        { id: "00000000-0000-0000-0000-000000000000", role: "clinician" },
+        { id: "00000000-0000-0000-0000-000000000000", role: "clinician", tv: 0 },
         process.env.JWT_SECRET as string,
         { expiresIn: "1h" }
       );
@@ -325,6 +325,14 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         // Subsequent request after logout is rejected
         const meAfterLogout = await agent.get("/api/auth/me");
         expect(meAfterLogout.status).toBe(401);
+
+        // Re-authenticate superadmin so tokens.super_admin remains valid for subsequent matrix tests
+        const reloginRes = await request(app)
+          .post("/api/auth/login")
+          .send({ email: "superadmin@coreprescribing.co.uk", password: testPassword });
+        if (reloginRes.body?.token) {
+          tokens.super_admin = reloginRes.body.token;
+        }
       } finally {
         authConfig.features.enableCookieAuth = origCookieAuth;
         authConfig.features.enableCsrfValidation = origCsrf;

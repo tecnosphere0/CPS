@@ -22,13 +22,14 @@ import { hashEmail, encryptEmail } from "../lib/crypto.js";
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 const testPassword = process.env.TEST_PASSWORD || "<redacted_test_password>";
 
-function makeToken(role: string, id: string): string {
+function makeToken(role: string, id: string, tv: number = 0): string {
   return jwt.sign(
     {
       id,
       _id: id,
       role,
       email: `${role}@test.local`,
+      tv,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -44,8 +45,8 @@ describe("AUTH 10: User Activity Tracking and Audit History", () => {
   beforeAll(async () => {
     superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
     superAdminToken = superAdminUser
-      ? makeToken("super_admin", superAdminUser.id)
-      : makeToken("super_admin", "00000000-0000-0000-0000-000000000001");
+      ? makeToken("super_admin", superAdminUser.id, superAdminUser.tokenVersion ?? 0)
+      : makeToken("super_admin", "00000000-0000-0000-0000-000000000001", 0);
 
     // Create an isolated test user with known password and initial null lastLoginAt
     const passwordHash = await bcrypt.hash(testPassword, 10);
@@ -110,7 +111,7 @@ describe("AUTH 10: User Activity Tracking and Audit History", () => {
       const userRecord = await prisma.user.findUnique({ where: { id: testUser.id } });
       const recordedLoginAt = userRecord?.lastLoginAt?.toISOString();
 
-      const userToken = makeToken("clinician", testUser.id);
+      const userToken = makeToken("clinician", testUser.id, userRecord?.tokenVersion ?? 0);
 
       // Call /api/auth/me
       const meRes = await request(app)
@@ -127,7 +128,8 @@ describe("AUTH 10: User Activity Tracking and Audit History", () => {
   describe("2. Chronological User Activity in Audit Trail", () => {
     it("should allow Super Admin to query chronological events for a specific user via GET /api/audit?userId=...", async () => {
       // 1. Generate an explicit audit activity for the user
-      const userToken = makeToken("clinician", testUser.id);
+      const currentUser = await prisma.user.findUnique({ where: { id: testUser.id } });
+      const userToken = makeToken("clinician", testUser.id, currentUser?.tokenVersion ?? 0);
       await request(app)
         .put("/api/auth/change-password")
         .set("Authorization", `Bearer ${userToken}`)
@@ -160,7 +162,8 @@ describe("AUTH 10: User Activity Tracking and Audit History", () => {
     });
 
     it("should refuse non-super_admin roles from accessing user activity audit trail", async () => {
-      const clinicianToken = makeToken("clinician", testUser.id);
+      const currentUser = await prisma.user.findUnique({ where: { id: testUser.id } });
+      const clinicianToken = makeToken("clinician", testUser.id, currentUser?.tokenVersion ?? 0);
 
       const res = await request(app)
         .get(`/api/audit?userId=${testUser.id}`)

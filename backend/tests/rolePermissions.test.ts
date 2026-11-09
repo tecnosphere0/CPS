@@ -29,13 +29,14 @@ import {
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 
-function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001"): string {
+function makeToken(role: string, id: string = "00000000-0000-0000-0000-000000000001", tv: number = 0): string {
   return jwt.sign(
     {
       id,
       _id: id,
       role,
       email: `${role}@test.local`,
+      tv,
     },
     JWT_SECRET,
     { expiresIn: "1h" }
@@ -52,13 +53,13 @@ describe("AUTH 07: Configurable Permissions & Dynamic Roles", () => {
     await seedDefaultRolesAndPermissions();
 
     const saUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
-    superAdminToken = saUser ? makeToken("super_admin", saUser.id) : makeToken("super_admin");
+    superAdminToken = saUser ? makeToken("super_admin", saUser.id, saUser.tokenVersion ?? 0) : makeToken("super_admin");
 
     const dirUser = await prisma.user.findFirst({ where: { role: "director" } });
-    directorToken = dirUser ? makeToken("director", dirUser.id) : makeToken("director");
+    directorToken = dirUser ? makeToken("director", dirUser.id, dirUser.tokenVersion ?? 0) : makeToken("director");
 
     const clinUser = await prisma.user.findFirst({ where: { role: "clinician" } });
-    clinicianToken = clinUser ? makeToken("clinician", clinUser.id) : makeToken("clinician");
+    clinicianToken = clinUser ? makeToken("clinician", clinUser.id, clinUser.tokenVersion ?? 0) : makeToken("clinician");
   });
 
   afterEach(() => {
