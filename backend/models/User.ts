@@ -7,7 +7,7 @@ function formatUser(u: any) {
   let email = u.email;
   if (u.emailEncrypted) {
     try {
-      email = decryptEmail(u.emailEncrypted);
+      email = decryptEmail(u.emailEncrypted, u.id, { fieldName: "emailEncrypted", recordId: u.id });
     } catch {
       email = u.email;
     }
@@ -55,10 +55,7 @@ class UserModel {
       if (query.email) {
         const norm = String(query.email).trim().toLowerCase();
         const eHash = hashEmail(norm);
-        where.OR = [
-          { emailHash: eHash },
-          { email: norm }
-        ];
+        where.emailHash = eHash;
       }
       if (query.id || query._id) where.id = String(query.id || query._id);
       if (query.role) where.role = query.role;

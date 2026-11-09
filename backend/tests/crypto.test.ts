@@ -1,3 +1,4 @@
+import { jest } from "@jest/globals";
 import dotenv from "dotenv";
 dotenv.config();
 
@@ -147,14 +148,39 @@ describe("Crypto Helper: Email Hashing & Field-Level Encryption (AUTH 01, AUTH 1
     });
   });
 
-  describe("encryptEmail & decryptEmail (AES-256-GCM)", () => {
-    it("should encrypt and successfully decrypt back to original lowercased email", () => {
+  describe("encryptEmail & decryptEmail (AES-256-GCM with v1 prefix & AAD - Review #13)", () => {
+    it("should encrypt with v1 prefix and successfully decrypt back to original lowercased email", () => {
       const encrypted = encryptEmail(sampleEmail);
-      expect(encrypted).toContain(":");
+      expect(encrypted.startsWith("v1:")).toBe(true);
       const parts = encrypted.split(":");
-      expect(parts).toHaveLength(3); // iv:tag:ciphertext
+      expect(parts).toHaveLength(4); // v1:iv:tag:ciphertext
 
       const decrypted = decryptEmail(encrypted);
+      expect(decrypted).toBe(sampleEmail.toLowerCase());
+    });
+
+    it("should support AAD (e.g. user ID) and verify cryptographic integrity", () => {
+      const userId = "b11fc7b7-bbc2-496b-87c2-13acdef70815";
+      const encryptedWithAad = encryptEmail(sampleEmail, userId);
+      expect(encryptedWithAad.startsWith("v1:")).toBe(true);
+
+      // Decryption with matching AAD succeeds
+      const decrypted = decryptEmail(encryptedWithAad, userId, { fieldName: "emailEncrypted", recordId: userId });
+      expect(decrypted).toBe(sampleEmail.toLowerCase());
+
+      // Decryption with mismatched AAD throws fatal error (tampered context)
+      expect(() =>
+        decryptEmail(encryptedWithAad, "different-user-uuid", { fieldName: "emailEncrypted", recordId: userId })
+      ).toThrow(/Decryption failed for field 'emailEncrypted'/);
+    });
+
+    it("should maintain backward-compatibility with un-prefixed legacy ciphertexts (AUTH 13 / Review #13)", () => {
+      // Create a legacy 3-part ciphertext: iv:tag:ciphertext without v1: prefix
+      const fullEncrypted = encryptEmail(sampleEmail);
+      const parts = fullEncrypted.split(":");
+      const legacyCiphertext = `${parts[1]}:${parts[2]}:${parts[3]}`; // iv:tag:ct
+
+      const decrypted = decryptEmail(legacyCiphertext);
       expect(decrypted).toBe(sampleEmail.toLowerCase());
     });
 
@@ -167,15 +193,24 @@ describe("Crypto Helper: Email Hashing & Field-Level Encryption (AUTH 01, AUTH 1
       expect(decryptEmail(enc2)).toBe(sampleEmail);
     });
 
-    it("should fail decryption if ciphertext or auth tag is tampered", () => {
+    it("should loudly log and throw fatal error if ciphertext or auth tag is tampered (Review #13)", () => {
       const encrypted = encryptEmail(sampleEmail);
-      const [iv, tag, cipher] = encrypted.split(":");
+      const parts = encrypted.split(":");
+      const cipher = parts[3];
 
       // Tamper ciphertext
       const tamperedCipher = cipher.slice(0, -2) + (cipher.slice(-2) === "aa" ? "bb" : "aa");
-      const tamperedEncrypted = `${iv}:${tag}:${tamperedCipher}`;
+      const tamperedEncrypted = `v1:${parts[1]}:${parts[2]}:${tamperedCipher}`;
 
-      expect(() => decryptEmail(tamperedEncrypted)).toThrow();
+      const consoleSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(() => decryptEmail(tamperedEncrypted)).toThrow(/Decryption failed/);
+        expect(consoleSpy).toHaveBeenCalledWith(
+          expect.stringContaining("[FATAL DECRYPT ERROR]")
+        );
+      } finally {
+        consoleSpy.mockRestore();
+      }
     });
 
     it("should fail if format is invalid", () => {

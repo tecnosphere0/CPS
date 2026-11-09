@@ -7,6 +7,7 @@
 
 import { PrismaClient } from "@prisma/client";
 import { v4 as uuidv4 } from "uuid";
+import { hashEmail, encryptEmail } from "./crypto.js";
 
 const globalForPrisma = globalThis as unknown as {
   prismaBase: PrismaClient;
@@ -80,6 +81,41 @@ export function sanitizeAuditPayload(data: any): any {
 export const prisma = basePrisma.$extends({
   name: "cps-audit-extension",
   query: {
+    user: {
+      async create({ args, query }) {
+        if ((args as any)?.data?.email && !(args as any)?.data?.emailHash) {
+          (args as any).data.emailHash = hashEmail((args as any).data.email);
+        }
+        if ((args as any)?.data?.email && !(args as any)?.data?.emailEncrypted) {
+          (args as any).data.emailEncrypted = encryptEmail((args as any).data.email);
+        }
+        return query(args);
+      },
+      async update({ args, query }) {
+        if (typeof (args as any)?.data?.email === "string" && !(args as any)?.data?.emailHash) {
+          (args as any).data.emailHash = hashEmail((args as any).data.email);
+        }
+        if (typeof (args as any)?.data?.email === "string" && !(args as any)?.data?.emailEncrypted) {
+          (args as any).data.emailEncrypted = encryptEmail((args as any).data.email);
+        }
+        return query(args);
+      },
+      async upsert({ args, query }) {
+        if ((args as any)?.create?.email && !(args as any)?.create?.emailHash) {
+          (args as any).create.emailHash = hashEmail((args as any).create.email);
+        }
+        if ((args as any)?.create?.email && !(args as any)?.create?.emailEncrypted) {
+          (args as any).create.emailEncrypted = encryptEmail((args as any).create.email);
+        }
+        if (typeof (args as any)?.update?.email === "string" && !(args as any)?.update?.emailHash) {
+          (args as any).update.emailHash = hashEmail((args as any).update.email);
+        }
+        if (typeof (args as any)?.update?.email === "string" && !(args as any)?.update?.emailEncrypted) {
+          (args as any).update.emailEncrypted = encryptEmail((args as any).update.email);
+        }
+        return query(args);
+      },
+    },
     $allModels: {
       async create({ model, query, args }) {
         const result = await query(args);

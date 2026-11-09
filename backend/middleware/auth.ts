@@ -7,6 +7,7 @@ import { defineAbilityFor, AppAbility } from "../lib/permissions.js";
 import authConfig from "../config/authConfig.js";
 import { logger } from "../lib/logger.js";
 import { setAuthenticatedAuditContext } from "./auditContext.js";
+import { sendServerError } from "../lib/sendServerError.js";
 
 export interface AuthRequest extends Request {
   user?: any;
@@ -93,9 +94,9 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
     let email = user.email;
     if (user.emailEncrypted) {
       try {
-        email = decryptEmail(user.emailEncrypted);
-      } catch {
-        email = user.email;
+        email = decryptEmail(user.emailEncrypted, user.id, { fieldName: "emailEncrypted", recordId: user.id });
+      } catch (err: any) {
+        return sendServerError(req, res, err, "UserSessionDecryption");
       }
     }
 
@@ -156,10 +157,18 @@ export const optionalAuth = async (req: AuthRequest, res: Response, next: NextFu
     }
     const user = await prisma.user.findUnique({ where: { id: decoded.id } });
     if (user && user.isActive !== false && user.tokenVersion === decoded.tv) {
+      let email = user.email;
+      if (user.emailEncrypted) {
+        try {
+          email = decryptEmail(user.emailEncrypted, user.id, { fieldName: "emailEncrypted", recordId: user.id });
+        } catch (err: any) {
+          return sendServerError(req, res, err, "OptionalAuthDecryption");
+        }
+      }
       const authUser = {
         id: user.id,
         _id: user.id,
-        email: user.emailEncrypted ? (() => { try { return decryptEmail(user.emailEncrypted); } catch { return user.email; } })() : user.email,
+        email,
         name: user.fullName,
         fullName: user.fullName,
         role: user.role,

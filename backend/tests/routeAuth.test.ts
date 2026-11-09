@@ -16,6 +16,7 @@ import { generateMatrix } from "../scripts/route-matrix.js";
 import Clinician from "../models/Clinician.js";
 import { prisma } from "../lib/prisma.js";
 import { testOnlyCleanUsers } from "./testDbHelper.js";
+import { hashEmail, encryptEmail } from "../lib/crypto.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 
@@ -85,25 +86,27 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
 
     // Create Clinician A and Clinician B for rigorous IDOR testing
     const ts = Date.now();
+    const emailA = `clinician.a.${ts}@test.local`;
     clinicianAUser = await prisma.user.create({
       data: {
-        email: `clinician.a.${ts}@test.local`,
+        email: emailA,
         fullName: "Clinician Alpha",
         passwordHash: "$2b$10$abcdefghijklmnopqrstuvwxyz0123456789",
         role: "clinician",
-        emailHash: `hash_a_${ts}`,
-        emailEncrypted: `enc_a_${ts}`,
+        emailHash: hashEmail(emailA),
+        emailEncrypted: encryptEmail(emailA),
       },
     });
 
+    const emailB = `clinician.b.${ts}@test.local`;
     clinicianBUser = await prisma.user.create({
       data: {
-        email: `clinician.b.${ts}@test.local`,
+        email: emailB,
         fullName: "Clinician Beta",
         passwordHash: "$2b$10$abcdefghijklmnopqrstuvwxyz0123456789",
         role: "clinician",
-        emailHash: `hash_b_${ts}`,
-        emailEncrypted: `enc_b_${ts}`,
+        emailHash: hashEmail(emailB),
+        emailEncrypted: encryptEmail(emailB),
       },
     });
 

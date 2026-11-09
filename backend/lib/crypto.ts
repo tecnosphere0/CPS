@@ -9,6 +9,7 @@
 import crypto from "crypto";
 import authConfig, { validateJwtSecret } from "../config/authConfig.js";
 import { validateCaptchaConfig } from "./captcha/index.js";
+import { getAuditContext } from "../middleware/auditContext.js";
 
 /** Placeholder values in .env.example that must never be used in real environments. */
 const KNOWN_PLACEHOLDERS = new Set([
@@ -105,7 +106,7 @@ export function hashEmail(email: string): string {
  * Encrypts an email address using AES-256-GCM (authenticated encryption).
  * Format: iv_hex:auth_tag_hex:ciphertext_hex
  */
-export function encryptEmail(email: string): string {
+export function encryptEmail(email: string, aad?: string): string {
   if (!email || typeof email !== "string") {
     throw new Error("encryptEmail requires a non-empty string input");
   }
@@ -114,37 +115,103 @@ export function encryptEmail(email: string): string {
   const iv = crypto.randomBytes(12); // Standard 12-byte IV for GCM
 
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  if (aad && typeof aad === "string") {
+    cipher.setAAD(Buffer.from(aad, "utf8"));
+  }
+
   const encrypted = Buffer.concat([cipher.update(normalized, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
 
-  return `${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
+  return `v1:${iv.toString("hex")}:${tag.toString("hex")}:${encrypted.toString("hex")}`;
 }
 
 /**
- * Decrypts an AES-256-GCM encrypted email string.
- * Expects format: iv_hex:auth_tag_hex:ciphertext_hex
+ * Decrypts an AES-256-GCM encrypted email string (AUTH 13 / Review #13).
+ * Supports:
+ * - Versioned ciphertexts: v1:iv_hex:tag_hex:cipher_hex (with optional AAD)
+ * - Legacy un-prefixed ciphertexts: iv_hex:tag_hex:cipher_hex (backward compatibility during migration)
+ *
+ * Loudly logs failures with correlation ID, field name, and record ID.
+ * Throws a fatal error on integrity/decryption failure; never silently falls back to plaintext or returns null.
  */
-export function decryptEmail(encryptedStr: string): string {
+export function decryptEmail(
+  encryptedStr: string,
+  aad?: string,
+  meta?: { fieldName?: string; recordId?: string }
+): string {
   if (!encryptedStr || typeof encryptedStr !== "string") {
     throw new Error("decryptEmail requires a non-empty string input");
   }
 
   const parts = encryptedStr.split(":");
-  if (parts.length !== 3) {
-    throw new Error("Invalid encrypted email format. Expected iv:tag:ciphertext");
+  let version = "legacy";
+  let ivHex = "";
+  let tagHex = "";
+  let cipherHex = "";
+
+  if (parts.length === 4 && parts[0] === "v1") {
+    version = "v1";
+    [, ivHex, tagHex, cipherHex] = parts;
+  } else if (parts.length === 3) {
+    version = "legacy";
+    [ivHex, tagHex, cipherHex] = parts;
+  } else {
+    const auditCtx = getAuditContext();
+    const correlationId = auditCtx?.correlationId || "no-correlation-id";
+    const fieldName = meta?.fieldName || "emailEncrypted";
+    const recordId = meta?.recordId || aad || "unknown-record";
+    console.error(
+      `[FATAL DECRYPT ERROR] [${correlationId}] Malformed ciphertext format for ${fieldName} (record: ${recordId})`
+    );
+    throw new Error("Invalid encrypted email format. Expected v1:iv:tag:ciphertext or iv:tag:ciphertext");
   }
 
-  const [ivHex, tagHex, cipherHex] = parts;
   const key = getEncKey();
   const iv = Buffer.from(ivHex, "hex");
   const tag = Buffer.from(tagHex, "hex");
   const ciphertext = Buffer.from(cipherHex, "hex");
 
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
-  decipher.setAuthTag(tag);
+  try {
+    if (version === "v1" && aad && typeof aad === "string") {
+      try {
+        const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+        decipher.setAuthTag(tag);
+        decipher.setAAD(Buffer.from(aad, "utf8"));
+        const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+        return decrypted.toString("utf8");
+      } catch (aadErr) {
+        // Backward-compatible fallback for v1 encrypted without AAD
+        const decipherNoAad = crypto.createDecipheriv("aes-256-gcm", key, iv);
+        decipherNoAad.setAuthTag(tag);
+        const decryptedNoAad = Buffer.concat([decipherNoAad.update(ciphertext), decipherNoAad.final()]);
+        return decryptedNoAad.toString("utf8");
+      }
+    } else {
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return decrypted.toString("utf8");
+    }
+  } catch (err: any) {
+    const auditCtx = getAuditContext();
+    const correlationId = auditCtx?.correlationId || "no-correlation-id";
+    const fieldName = meta?.fieldName || "emailEncrypted";
+    const recordId = meta?.recordId || aad || "unknown-record";
 
-  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-  return decrypted.toString("utf8");
+    console.error(
+      `[FATAL DECRYPT ERROR] [${correlationId}] Failed to decrypt ${fieldName} for record ${recordId}: ${err?.message || err}`
+    );
+
+    const fatalError: any = new Error(
+      `Decryption failed for field '${fieldName}' (record '${recordId}'). Cryptographic integrity verification failed.`
+    );
+    fatalError.statusCode = 500;
+    fatalError.correlationId = correlationId;
+    fatalError.fieldName = fieldName;
+    fatalError.recordId = recordId;
+    fatalError.originalError = err;
+    throw fatalError;
+  }
 }
 
 /**

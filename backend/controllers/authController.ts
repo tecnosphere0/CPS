@@ -53,7 +53,7 @@ function sanitizeUser(user: any) {
   let email = user.email;
   if (emailEncrypted) {
     try {
-      email = decryptEmail(emailEncrypted);
+      email = decryptEmail(emailEncrypted, user?.id, { fieldName: "emailEncrypted", recordId: user?.id });
     } catch {
       email = user.email;
     }
@@ -76,7 +76,7 @@ async function buildAuthUser(user: any) {
   let email = user.email;
   if (user.emailEncrypted) {
     try {
-      email = decryptEmail(user.emailEncrypted);
+      email = decryptEmail(user.emailEncrypted, user?.id, { fieldName: "emailEncrypted", recordId: user?.id });
     } catch {
       email = user.email;
     }
@@ -142,14 +142,9 @@ export const login = async (req: Request, res: Response) => {
       }
     }
 
-    // Query user from local PostgreSQL users table using email_hash (AUTH 01, AUTH 13)
+    // Query user from local PostgreSQL users table strictly by emailHash (AUTH 01, AUTH 13 / Review #13)
     const user = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { emailHash: emailHashVal },
-          { email: normalizedEmail },
-        ],
-      },
+      where: { emailHash: emailHashVal },
     });
 
     // Constant-work password verification: run bcrypt comparison even if user does not exist (AUTH 01)
@@ -359,12 +354,7 @@ export const createUser = async (req: Request, res: Response) => {
     const emailEncryptedVal = encryptEmail(normalizedEmail);
 
     const existingUser = await prisma.user.findFirst({
-      where: {
-        OR: [
-          { emailHash: emailHashVal },
-          { email: normalizedEmail },
-        ],
-      },
+      where: { emailHash: emailHashVal },
     });
 
     if (existingUser) {
@@ -448,19 +438,14 @@ export const updateUser = async (req: Request, res: Response) => {
       if (normalizedEmail !== existingUser.email) {
         const emailHashVal = hashEmail(normalizedEmail);
         const duplicate = await prisma.user.findFirst({
-          where: {
-            OR: [
-              { emailHash: emailHashVal },
-              { email: normalizedEmail },
-            ],
-          },
+          where: { emailHash: emailHashVal },
         });
         if (duplicate && duplicate.id !== id) {
           return res.status(400).json({ message: "Email already registered" });
         }
         dataToUpdate.email = normalizedEmail;
         dataToUpdate.emailHash = emailHashVal;
-        dataToUpdate.emailEncrypted = encryptEmail(normalizedEmail);
+        dataToUpdate.emailEncrypted = encryptEmail(normalizedEmail, id);
       }
     }
 

@@ -18,7 +18,7 @@
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
 | **Email/Password Login** | `POST /api/auth/login` endpoint validates payload, verifies bcrypt hash. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L130-L245) |
-| **Unique Email & Blind Index** | User email lookup uses deterministic HMAC-SHA256 blind index (`email_hash`) with AES-256-GCM encryption (`email_encrypted`). | [`backend/lib/crypto.ts`](file:///d:/CPS/cps-intranet/backend/lib/crypto.ts#L1-L60)<br>[`backend/models/User.ts`](file:///d:/CPS/cps-intranet/backend/models/User.ts#L52-L65)<br>[`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L165-L176) |
+| **Unique Email & Blind Index** | User email lookup strictly queries deterministic HMAC-SHA256 blind index (`email_hash`). AES-256-GCM encryption (`email_encrypted`) formats as `v1:iv:tag:ct` with AAD bound to user ID to prevent cross-record ciphertext swapping. Decryption failures fail closed (500) with loud server-side fatal logging. | [`backend/lib/crypto.ts`](file:///d:/CPS/cps-intranet/backend/lib/crypto.ts#L105-L215)<br>[`backend/models/User.ts`](file:///d:/CPS/cps-intranet/backend/models/User.ts#L52-L65)<br>[`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L140-L160)<br>[`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L93-L105) |
 | **JWT with ID and Role** | `signToken(user.id, user.role, user.tokenVersion)` creates signed JWT containing `{ id, role, tv: user.tokenVersion }` using `JWT_SECRET`. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L127-L131) |
 | **Token Verification & Revocation** | `verifyToken` middleware validates JWT signature, decodes `{ id, role, tv }`, and verifies that `user.tokenVersion === decoded.tv`. Mismatched or revoked tokens return 401 `TOKEN_INVALID`. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L15-L95) |
 | **httpOnly Cookie Session** | Login sets httpOnly `cps_auth_token` cookie with `sameSite: "lax"`, `secure` (in prod), `path: "/"`. Session cookie if `rememberMe` false/omitted, 8h maxAge if true. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L220-L245) |
@@ -45,6 +45,9 @@ All tests run via Jest + Supertest in `backend/tests/`:
 - `should return 401 when token is tampered/invalid` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
 - `users table must store email_hash (HMAC-SHA256) and email_encrypted (AES-256-GCM) (AUTH 01, AUTH 13)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts))
 - `Crypto utilities: HMAC-SHA256 email hashing & AES-256-GCM encryption/decryption` ([`backend/tests/crypto.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/crypto.test.ts#L1-L75))
+- `should encrypt with v1 prefix and successfully decrypt back to original lowercased email (Review #13)` ([`backend/tests/crypto.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/crypto.test.ts))
+- `should support AAD (e.g. user ID) and verify cryptographic integrity (Review #13)` ([`backend/tests/crypto.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/crypto.test.ts))
+- `should loudly log and throw fatal error if ciphertext or auth tag is tampered (Review #13)` ([`backend/tests/crypto.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/crypto.test.ts))
 
 ---
 
