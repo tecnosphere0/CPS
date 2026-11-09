@@ -359,6 +359,46 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       expect(resClin.body.data.clinicianProfile.id).toBe(oldLeaverClinicianId);
       expect(resClin.body.data.complianceDocuments.length).toBeGreaterThanOrEqual(1);
     });
+
+    it("DSAR export strictly enforces column allowlists and excludes internal/sensitive fields (AUTH 12 / Review #14)", async () => {
+      const resClin = await request(app)
+        .get(`/api/auth/users/${oldLeaverUser.id}/export`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(resClin.status).toBe(200);
+      const { clinicianProfile, complianceDocuments, shifts, timesheets } = resClin.body.data;
+
+      if (clinicianProfile) {
+        expect(clinicianProfile.id).toBeDefined();
+        expect(clinicianProfile.full_name).toBeDefined();
+        // Disallowed internal columns must never be present
+        expect(clinicianProfile.xero_contact_id).toBeUndefined();
+        expect(clinicianProfile.restrict_reason).toBeUndefined();
+        expect(clinicianProfile.notes).toBeUndefined();
+        expect(clinicianProfile.created_by).toBeUndefined();
+        expect(clinicianProfile.ops_lead_id).toBeUndefined();
+        expect(clinicianProfile.supervisor_id).toBeUndefined();
+      }
+
+      for (const doc of complianceDocuments) {
+        expect(doc.storage_path).toBeUndefined();
+        expect(doc.bucket).toBeUndefined();
+        expect(doc.file_url).toBeUndefined();
+        expect(doc.approved_by).toBeUndefined();
+        expect(doc.rejected_by).toBeUndefined();
+      }
+
+      for (const shift of shifts) {
+        expect(shift.hourly_rate).toBeUndefined();
+        expect(shift.total_value).toBeUndefined();
+        expect(shift.compliance_override_by).toBeUndefined();
+      }
+
+      for (const ts of timesheets) {
+        expect(ts.xero_accrec_invoice_id).toBeUndefined();
+        expect(ts.xero_accpay_invoice_id).toBeUndefined();
+      }
+    });
   });
 
   describe("5. Direct Anonymisation Endpoint (POST /api/auth/users/:id/anonymise)", () => {

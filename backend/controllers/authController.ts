@@ -632,31 +632,65 @@ export const exportUserData = async (req: Request, res: Response) => {
     let leaves: any[] = [];
     let complianceDocs: any[] = [];
 
+    // 1. Clinician Profile with explicit DSAR allowlist (AUTH 12 / Review #14)
     try {
-      const clinRes = await query(`SELECT * FROM clinicians WHERE user_id = $1::uuid LIMIT 1`, [id]);
+      const clinRes = await query(
+        `SELECT id, user_id, full_name, clinician_type, gphc_number, smart_card,
+                phone, email, address_line1, address_line2, city, postcode,
+                emergency_contacts, contract_type, notice_period, working_hours,
+                start_date, end_date, specialisms, systems_in_use, is_active,
+                created_at, updated_at
+         FROM clinicians WHERE user_id = $1::uuid LIMIT 1`,
+        [id]
+      );
       clinician = clinRes.rows[0] || null;
     } catch (_) {}
 
     const clinicianId = clinician?.id;
 
     if (clinicianId) {
+      // 2. Shifts with explicit allowlist (omits commercial rates, total_value, internal override notes)
       try {
-        const shiftsRes = await query(`SELECT * FROM shifts WHERE clinician_id::text = $1 LIMIT 500`, [String(clinicianId)]);
+        const shiftsRes = await query(
+          `SELECT id, clinician_id, practice_id, date, day_of_week, start_time,
+                  end_time, hours, clinical_system, status, is_cover, project_code,
+                  service_code, created_at
+           FROM shifts WHERE clinician_id::text = $1 LIMIT 500`,
+          [String(clinicianId)]
+        );
         shifts = shiftsRes.rows || [];
       } catch (_) {}
 
+      // 3. Timesheets with explicit allowlist (omits xero invoice IDs and billing flags)
       try {
-        const tsRes = await query(`SELECT * FROM timesheets WHERE clinician_id::text = $1 LIMIT 500`, [String(clinicianId)]);
+        const tsRes = await query(
+          `SELECT id, clinician_id, month, year, status, submitted_at,
+                  approved_at, total_hours, created_at, updated_at
+           FROM timesheets WHERE clinician_id::text = $1 LIMIT 500`,
+          [String(clinicianId)]
+        );
         timesheets = tsRes.rows || [];
       } catch (_) {}
 
+      // 4. Leave entries with explicit allowlist
       try {
-        const leaveRes = await query(`SELECT * FROM clinician_leave_entries WHERE clinician_id = $1::uuid LIMIT 500`, [clinicianId]);
+        const leaveRes = await query(
+          `SELECT id, clinician_id, leave_type, contract, start_date, end_date,
+                  days, approved, approved_at, notes, created_at
+           FROM clinician_leave_entries WHERE clinician_id = $1::uuid LIMIT 500`,
+          [clinicianId]
+        );
         leaves = leaveRes.rows || [];
       } catch (_) {}
 
+      // 5. Compliance docs with explicit allowlist (omits internal storage_path, bucket, reviewer user IDs)
       try {
-        const compRes = await query(`SELECT * FROM clinician_compliance_docs WHERE clinician_id = $1::uuid LIMIT 500`, [clinicianId]);
+        const compRes = await query(
+          `SELECT id, clinician_id, doc_name, doc_key, status, file_name,
+                  expiry_date, mandatory, uploaded_at, approved_at, rejected_at, created_at
+           FROM clinician_compliance_docs WHERE clinician_id = $1::uuid LIMIT 500`,
+          [clinicianId]
+        );
         complianceDocs = compRes.rows || [];
       } catch (_) {}
     }
