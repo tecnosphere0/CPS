@@ -852,7 +852,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       }
     });
 
-    it("MockCaptchaProvider succeeds in dev/test, permits production only with DISABLE_INTEGRATIONS=true (AUTH 05)", async () => {
+    it("MockCaptchaProvider succeeds in dev/test, and unconditionally refuses in production (AUTH 05)", async () => {
       const { MockCaptchaProvider } = await import("../lib/captcha/mockProvider.js");
       const provider = new MockCaptchaProvider();
 
@@ -860,24 +860,13 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(devRes.success).toBe(true);
 
       const origEnv = process.env.NODE_ENV;
-      const origDisable = process.env.DISABLE_INTEGRATIONS;
       try {
         process.env.NODE_ENV = "production";
-        delete process.env.DISABLE_INTEGRATIONS;
         await expect(provider.verify("dummy-token")).rejects.toThrow(
           "MockCaptchaProvider cannot run in NODE_ENV=production"
         );
-
-        process.env.DISABLE_INTEGRATIONS = "true";
-        const allowedRes = await provider.verify("dummy-token");
-        expect(allowedRes.success).toBe(true);
       } finally {
         process.env.NODE_ENV = origEnv;
-        if (origDisable !== undefined) {
-          process.env.DISABLE_INTEGRATIONS = origDisable;
-        } else {
-          delete process.env.DISABLE_INTEGRATIONS;
-        }
       }
     });
 

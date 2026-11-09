@@ -19,7 +19,7 @@ import { getRequestIp, logAudit } from "../middleware/auditLogger.js";
 import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
 import authConfig from "../config/authConfig.js";
 import { setCsrfCookie, clearCsrfCookie } from "../middleware/csrf.js";
-import { recordFailedLogin, clearFailedLogin, getClientIp, getLockStatus } from "../middleware/authRateLimiter.js";
+import { recordFailedLogin, clearFailedLogin, getClientIp, getLockStatus, isCaptchaRequired } from "../middleware/authRateLimiter.js";
 import { sendWelcomeEmail } from "../utils/sendEmail.js";
 import {
   resolveClinicianIdForUser,
@@ -126,13 +126,16 @@ export const login = async (req: Request, res: Response) => {
     const clientIp = getClientIp(req);
 
     // Provider-agnostic CAPTCHA verification (AUTH 05)
-    const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
-    if (!captchaValid) {
-      await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
-        detail: "CAPTCHA verification failed for login attempt",
-        status: "fail",
-      });
-      return res.status(400).json({ message: "CAPTCHA verification failed. Please try again." });
+    // Invoked only when required (IP hit threshold or real provider enabled) or when token is submitted
+    if (isCaptchaRequired(clientIp) || recaptchaToken) {
+      const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
+      if (!captchaValid) {
+        await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
+          detail: "CAPTCHA verification failed for login attempt",
+          status: "fail",
+        });
+        return res.status(400).json({ message: "CAPTCHA verification failed. Please try again." });
+      }
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();

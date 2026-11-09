@@ -137,9 +137,9 @@ export const authConfig = {
   // ─── 4. CAPTCHA PROVIDER (AUTH 05) ─────────────────────────────────────────
   // TODO: [CPS to confirm] Choose primary CAPTCHA provider:
   // "Google reCAPTCHA v3", "Cloudflare Turnstile", or "hCaptcha".
-  // Google reCAPTCHA v3 is currently wired in code with bypass enabled when DISABLE_INTEGRATIONS=true.
+  // Fails closed: CAPTCHA_PROVIDER=mock is development-only and forbidden in production.
   captcha: {
-    provider: (process.env.CAPTCHA_PROVIDER as "google_recaptcha_v3" | "cloudflare_turnstile" | "hcaptcha") || "google_recaptcha_v3",
+    provider: (process.env.CAPTCHA_PROVIDER as "google_recaptcha_v3" | "cloudflare_turnstile" | "hcaptcha" | "mock") || "mock",
     scoreThreshold: parseFloat(process.env.RECAPTCHA_SCORE_THRESHOLD || "0.5"),
     secretKey: process.env.RECAPTCHA_SECRET_KEY || "",
     enabled: process.env.RECAPTCHA_ENABLED !== "false",

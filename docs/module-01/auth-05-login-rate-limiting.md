@@ -29,8 +29,9 @@
 ## 3. CAPTCHA Reality Check & Mechanics
 
 1. **API Requirements Today**:
-   - In dev/test (`DISABLE_INTEGRATIONS=true`, `RECAPTCHA_ENABLED=false`, or `NODE_ENV=test`): `getCaptchaProvider()` returns `MockCaptchaProvider`. If no token is provided, `verifyCaptcha` automatically passes. If a token is provided, it validates that `token !== "invalid-captcha-token"`.
-   - In production (`DISABLE_INTEGRATIONS=false` and `RECAPTCHA_ENABLED=true`): `POST /api/auth/login` requires a non-empty `recaptchaToken` in the request body. `GoogleRecaptchaV3Provider` validates it against `https://www.google.com/recaptcha/api/siteverify`. Tokens with score `< 0.5`, mismatched action, or API error return HTTP 400 (`CAPTCHA verification failed. Please try again.`).
+   - In dev/test: `CAPTCHA_PROVIDER=mock` is the **only** sanctioned mechanism to select `MockCaptchaProvider`. Unset or unknown `CAPTCHA_PROVIDER` halts server boot immediately. `MockCaptchaProvider` unconditionally refuses to execute in `NODE_ENV=production`.
+   - In production: `CAPTCHA_PROVIDER` must be explicitly set to a production provider (`google_recaptcha_v3`, `cloudflare_turnstile`, or `hcaptcha`). If `CAPTCHA_PROVIDER=mock` is passed in production, `validateCaptchaConfig()` aborts server boot with an immediate fatal error.
+   - Fail-closed verification: `verifyCaptcha` rejects missing or empty tokens without exception. The login endpoint invokes CAPTCHA verification when required (`isCaptchaRequired(ip)` returns true upon reaching the failed attempt threshold, or when a real external provider is enabled).
 2. **Frontend Token Origin**:
    - In `frontend/src/pages/LoginPage.tsx`: token is acquired via `useGoogleReCaptcha().executeRecaptcha("login")` (invisible background scoring) and sent in the login body as `recaptchaToken`.
 3. **Lockout Unlock vs. Hard Block**:

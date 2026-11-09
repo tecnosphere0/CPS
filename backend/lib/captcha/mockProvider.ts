@@ -2,7 +2,7 @@
  * lib/captcha/mockProvider.ts
  *
  * Mock CAPTCHA provider for local development and testing.
- * Always passes in dev/test, but REFUSES to run in production.
+ * Strictly forbidden in production.
  */
 
 import { CaptchaProvider, CaptchaVerificationResult } from "./types.js";
@@ -15,13 +15,11 @@ export class MockCaptchaProvider implements CaptchaProvider {
     clientIp?: string,
     expectedAction?: string
   ): Promise<CaptchaVerificationResult> {
-    if (
-      process.env.NODE_ENV === "production" &&
-      process.env.DISABLE_INTEGRATIONS !== "true"
-    ) {
-      throw new Error(
-        "CRITICAL SECURITY ERROR: MockCaptchaProvider cannot run in NODE_ENV=production without DISABLE_INTEGRATIONS=true."
-      );
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("CRITICAL SECURITY ERROR: MockCaptchaProvider cannot run in NODE_ENV=production.");
+    }
+    if (!token || typeof token !== "string" || !token.trim()) {
+      return { success: false, errorCodes: ["missing-mock-token"] };
     }
     if (token === "invalid-captcha-token") {
       return { success: false, errorCodes: ["invalid-mock-token"] };

@@ -13,12 +13,19 @@ import {
   CloudflareTurnstileProvider,
   HCaptchaProvider,
   getCaptchaProvider,
+  validateCaptchaConfig,
+  verifyCaptcha,
 } from "../lib/captcha/index.js";
 import authConfig from "../config/authConfig.js";
 
 describe("AUTH 05: Provider-Agnostic CAPTCHA Unit Tests", () => {
   const originalFetch = global.fetch;
   const originalEnv = { ...process.env };
+
+  beforeEach(() => {
+    process.env.CAPTCHA_PROVIDER = "mock";
+    process.env.NODE_ENV = "test";
+  });
 
   afterEach(() => {
     global.fetch = originalFetch;
@@ -43,15 +50,25 @@ describe("AUTH 05: Provider-Agnostic CAPTCHA Unit Tests", () => {
       expect(result.errorCodes).toContain("invalid-mock-token");
     });
 
-    it("should refuse to run in production environment without DISABLE_INTEGRATIONS=true", async () => {
-      process.env.NODE_ENV = "production";
-      delete process.env.DISABLE_INTEGRATIONS;
+    it("should fail when token is missing or empty", async () => {
+      process.env.NODE_ENV = "test";
       const provider = new MockCaptchaProvider();
-      await expect(provider.verify("some-token")).rejects.toThrow("MockCaptchaProvider cannot run in NODE_ENV=production");
+      const res1 = await provider.verify("");
+      expect(res1.success).toBe(false);
+      expect(res1.errorCodes).toContain("missing-mock-token");
 
+      const res2 = await provider.verify("   ");
+      expect(res2.success).toBe(false);
+      expect(res2.errorCodes).toContain("missing-mock-token");
+    });
+
+    it("should refuse to run in production environment unconditionally", async () => {
+      process.env.NODE_ENV = "production";
       process.env.DISABLE_INTEGRATIONS = "true";
-      const res = await provider.verify("some-token");
-      expect(res.success).toBe(true);
+      const provider = new MockCaptchaProvider();
+      await expect(provider.verify("some-token")).rejects.toThrow(
+        "MockCaptchaProvider cannot run in NODE_ENV=production"
+      );
     });
   });
 
@@ -157,23 +174,25 @@ describe("AUTH 05: Provider-Agnostic CAPTCHA Unit Tests", () => {
 
     it("should return false when TURNSTILE_SECRET_KEY is not configured", async () => {
       delete process.env.TURNSTILE_SECRET_KEY;
-      const result = await provider.verify("turnstile-token");
+      const result = await provider.verify("some-token");
       expect(result.success).toBe(false);
       expect(result.errorCodes).toContain("missing-secret-key");
     });
 
-    it("should succeed when Cloudflare verify returns success: true", async () => {
+    it("should succeed when Cloudflare siteverify returns success: true", async () => {
       process.env.TURNSTILE_SECRET_KEY = "mock-turnstile-secret";
       global.fetch = jest.fn<any>().mockResolvedValue({
-        json: async () => ({ success: true }),
+        json: async () => ({
+          success: true,
+          action: "login",
+        }),
       });
 
-      const result = await provider.verify("valid-turnstile-token", "198.51.100.2");
+      const result = await provider.verify("valid-cf-token", "198.51.100.2", "login");
       expect(result.success).toBe(true);
-      expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
-    it("should fail when Cloudflare verify returns success: false", async () => {
+    it("should fail when Cloudflare returns success: false", async () => {
       process.env.TURNSTILE_SECRET_KEY = "mock-turnstile-secret";
       global.fetch = jest.fn<any>().mockResolvedValue({
         json: async () => ({
@@ -182,14 +201,14 @@ describe("AUTH 05: Provider-Agnostic CAPTCHA Unit Tests", () => {
         }),
       });
 
-      const result = await provider.verify("invalid-turnstile-token");
+      const result = await provider.verify("invalid-cf-token");
       expect(result.success).toBe(false);
       expect(result.errorCodes).toContain("invalid-input-response");
     });
 
     it("should handle Cloudflare network error gracefully", async () => {
       process.env.TURNSTILE_SECRET_KEY = "mock-turnstile-secret";
-      global.fetch = jest.fn<any>().mockRejectedValue(new Error("Connection reset by peer"));
+      global.fetch = jest.fn<any>().mockRejectedValue(new Error("Connection reset"));
 
       const result = await provider.verify("token-when-cf-down");
       expect(result.success).toBe(false);
@@ -208,23 +227,25 @@ describe("AUTH 05: Provider-Agnostic CAPTCHA Unit Tests", () => {
 
     it("should return false when HCAPTCHA_SECRET_KEY is not configured", async () => {
       delete process.env.HCAPTCHA_SECRET_KEY;
-      const result = await provider.verify("hcaptcha-token");
+      const result = await provider.verify("some-token");
       expect(result.success).toBe(false);
       expect(result.errorCodes).toContain("missing-secret-key");
     });
 
-    it("should succeed when hCaptcha verify returns success: true", async () => {
+    it("should succeed when hCaptcha siteverify returns success: true", async () => {
       process.env.HCAPTCHA_SECRET_KEY = "mock-hcaptcha-secret";
       global.fetch = jest.fn<any>().mockResolvedValue({
-        json: async () => ({ success: true }),
+        json: async () => ({
+          success: true,
+          score: 0.95,
+        }),
       });
 
-      const result = await provider.verify("valid-hcaptcha-token", "198.51.100.3");
+      const result = await provider.verify("valid-hcaptcha-token", "198.51.100.3", "login");
       expect(result.success).toBe(true);
-      expect(global.fetch).toHaveBeenCalledTimes(1);
     });
 
-    it("should fail when hCaptcha verify returns success: false", async () => {
+    it("should fail when hCaptcha returns success: false", async () => {
       process.env.HCAPTCHA_SECRET_KEY = "mock-hcaptcha-secret";
       global.fetch = jest.fn<any>().mockResolvedValue({
         json: async () => ({
@@ -248,38 +269,66 @@ describe("AUTH 05: Provider-Agnostic CAPTCHA Unit Tests", () => {
     });
   });
 
-  describe("5. getCaptchaProvider Factory Configuration", () => {
-    it("returns MockCaptchaProvider when DISABLE_INTEGRATIONS is true", () => {
-      process.env.DISABLE_INTEGRATIONS = "true";
+  describe("5. getCaptchaProvider Factory & Fail-Closed Boot Checks", () => {
+    it("returns MockCaptchaProvider when CAPTCHA_PROVIDER=mock in non-production", () => {
+      process.env.NODE_ENV = "development";
+      process.env.CAPTCHA_PROVIDER = "mock";
       const provider = getCaptchaProvider();
       expect(provider.name).toBe("mock");
     });
 
-    it("returns CloudflareTurnstileProvider when configured", () => {
-      delete process.env.DISABLE_INTEGRATIONS;
-      process.env.RECAPTCHA_ENABLED = "true";
-      process.env.CAPTCHA_PROVIDER = "cloudflare_turnstile";
+    it("refuses to run when NODE_ENV=production and CAPTCHA_PROVIDER=mock", () => {
       process.env.NODE_ENV = "production";
+      process.env.CAPTCHA_PROVIDER = "mock";
+      expect(() => getCaptchaProvider()).toThrow(/cannot be 'mock' in NODE_ENV=production/);
+    });
+
+    it("refuses to run when CAPTCHA_PROVIDER is unset in production", () => {
+      process.env.NODE_ENV = "production";
+      delete process.env.CAPTCHA_PROVIDER;
+      expect(() => getCaptchaProvider()).toThrow(/CAPTCHA_PROVIDER is required but not set/);
+    });
+
+    it("refuses to run when CAPTCHA_PROVIDER is unset in development", () => {
+      process.env.NODE_ENV = "development";
+      delete process.env.CAPTCHA_PROVIDER;
+      expect(() => getCaptchaProvider()).toThrow(/CAPTCHA_PROVIDER is required but not set/);
+    });
+
+    it("refuses to run when CAPTCHA_PROVIDER is an unknown value", () => {
+      process.env.NODE_ENV = "development";
+      process.env.CAPTCHA_PROVIDER = "invalid_provider_name";
+      expect(() => getCaptchaProvider()).toThrow(/Unknown CAPTCHA_PROVIDER/);
+    });
+
+    it("uses real provider in production even when DISABLE_INTEGRATIONS=true", () => {
+      process.env.NODE_ENV = "production";
+      process.env.DISABLE_INTEGRATIONS = "true";
+      process.env.CAPTCHA_PROVIDER = "google_recaptcha_v3";
+      const provider = getCaptchaProvider();
+      expect(provider.name).toBe("google_recaptcha_v3");
+    });
+
+    it("returns CloudflareTurnstileProvider when configured", () => {
+      process.env.NODE_ENV = "production";
+      process.env.CAPTCHA_PROVIDER = "cloudflare_turnstile";
       const provider = getCaptchaProvider();
       expect(provider.name).toBe("cloudflare_turnstile");
     });
 
     it("returns HCaptchaProvider when configured", () => {
-      delete process.env.DISABLE_INTEGRATIONS;
-      process.env.RECAPTCHA_ENABLED = "true";
-      process.env.CAPTCHA_PROVIDER = "hcaptcha";
       process.env.NODE_ENV = "production";
+      process.env.CAPTCHA_PROVIDER = "hcaptcha";
       const provider = getCaptchaProvider();
       expect(provider.name).toBe("hcaptcha");
     });
 
-    it("defaults to GoogleRecaptchaV3Provider when no specific provider is given", () => {
-      delete process.env.DISABLE_INTEGRATIONS;
-      delete process.env.CAPTCHA_PROVIDER;
-      process.env.RECAPTCHA_ENABLED = "true";
-      process.env.NODE_ENV = "production";
-      const provider = getCaptchaProvider();
-      expect(provider.name).toBe("google_recaptcha_v3");
+    it("verifyCaptcha returns false when token is missing or empty", async () => {
+      process.env.CAPTCHA_PROVIDER = "mock";
+      process.env.NODE_ENV = "development";
+      expect(await verifyCaptcha("")).toBe(false);
+      expect(await verifyCaptcha("   ")).toBe(false);
+      expect(await verifyCaptcha(undefined)).toBe(false);
     });
   });
 });

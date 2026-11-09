@@ -1,3 +1,5 @@
+process.env.CAPTCHA_PROVIDER = "mock";
+
 export default {
   testEnvironment: "node",
   extensionsToTreatAsEsm: [".ts"],

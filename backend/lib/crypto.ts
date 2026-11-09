@@ -8,6 +8,7 @@
 
 import crypto from "crypto";
 import { validateJwtSecret } from "../config/authConfig.js";
+import { validateCaptchaConfig } from "./captcha/index.js";
 
 /** Placeholder values in .env.example that must never be used in real environments. */
 const KNOWN_PLACEHOLDERS = new Set([
@@ -61,6 +62,9 @@ export function validateSecurityConfig(): void {
 
   // Validate JWT_SECRET at boot
   validateJwtSecret();
+
+  // Validate CAPTCHA configuration at boot (AUTH 05)
+  validateCaptchaConfig();
 }
 
 function getHashKey(): Buffer {

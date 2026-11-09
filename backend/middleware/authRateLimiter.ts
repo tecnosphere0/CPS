@@ -81,6 +81,28 @@ export function isIpBlocked(ip: string): boolean {
 }
 
 /**
+ * Determines whether CAPTCHA is required for a given IP address (AUTH 05).
+ * Required when:
+ * 1. A real CAPTCHA provider is configured (google_recaptcha_v3, turnstile, hcaptcha), OR
+ * 2. The IP address has accumulated failed attempts up to the threshold or is currently locked.
+ */
+export function isCaptchaRequired(ip: string): boolean {
+  const provider = process.env.CAPTCHA_PROVIDER || "mock";
+  if (provider !== "mock") {
+    return true; // Enforced for real external CAPTCHA providers
+  }
+  const status = getLockStatus(ip);
+  if (status.locked) {
+    return true;
+  }
+  const record = failedAttempts.get(ip);
+  if (record && record.count >= authConfig.rateLimiting.maxFailedAttempts) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Records a failed login attempt.
  * When the 5th attempt arrives, sets blockedUntil = now + blockDurationMs ONCE.
  * Subsequent attempts during the block DO NOT extend or restart the block.
