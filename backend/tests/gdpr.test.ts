@@ -424,5 +424,60 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       expect(dbUser?.fullName).toBe("Anonymised User");
       expect(dbUser?.email).toMatch(/^anonymised[-_][a-f0-9]+@redacted\.local$/);
     });
+
+    it("should reject super_admin anonymising their own account with 400 (Review #11)", async () => {
+      const res = await request(app)
+        .post(`/api/auth/users/${superAdminUser.id}/anonymise`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("Cannot anonymise your own account");
+    });
+
+    it("should reject anonymising the last active super_admin with 400 (Review #11)", async () => {
+      const allSuperAdmins = await prisma.user.findMany({ where: { role: "super_admin", isActive: true } });
+
+      const soleAdmin = await prisma.user.create({
+        data: {
+          fullName: "Sole Anon Admin",
+          email: `sole.anon.${Date.now()}@test.local`,
+          emailHash: hashEmail(`sole.anon.${Date.now()}@test.local`),
+          passwordHash: "$2a$10$dummy",
+          role: "super_admin",
+          isActive: true,
+        },
+      });
+
+      // Deactivate all super admins except soleAdmin
+      await prisma.user.updateMany({
+        where: { role: "super_admin", NOT: { id: soleAdmin.id } },
+        data: { isActive: false },
+      });
+
+      try {
+        const req: any = {
+          params: { id: soleAdmin.id },
+          user: { id: uuidv4(), role: "super_admin" },
+          headers: {},
+        };
+        const res: any = {
+          statusCode: 200,
+          status(code: number) { this.statusCode = code; return this; },
+          json(data: any) { this.body = data; return this; },
+        };
+
+        const { anonymiseUser } = await import("../controllers/authController.js");
+        await anonymiseUser(req, res);
+
+        expect(res.statusCode).toBe(400);
+        expect(res.body.message).toContain("At least one other active Super Administrator must remain");
+      } finally {
+        await prisma.user.updateMany({
+          where: { id: { in: allSuperAdmins.map((u) => u.id) } },
+          data: { isActive: true },
+        });
+        await prisma.user.delete({ where: { id: soleAdmin.id } });
+      }
+    });
   });
 });

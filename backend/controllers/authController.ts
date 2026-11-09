@@ -477,9 +477,50 @@ export const updateUser = async (req: Request, res: Response) => {
       dataToUpdate.tokenVersion = { increment: 1 };
     }
 
-    const updatedUser = await prisma.user.update({
-      where: { id },
-      data: dataToUpdate,
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
+
+    // Check for self-targeting if demoting or deactivating a super_admin (AUTH 11 / Review #11)
+    const isDemotingSuperAdmin =
+      existingUser.role === "super_admin" &&
+      dataToUpdate.role !== undefined &&
+      dataToUpdate.role !== "super_admin";
+    const isDeactivatingSuperAdmin =
+      existingUser.role === "super_admin" &&
+      dataToUpdate.isActive === false &&
+      existingUser.isActive === true;
+
+    if (actorId && actorId === id && (isDemotingSuperAdmin || isDeactivatingSuperAdmin)) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot demote or deactivate your own Super Administrator account.",
+      });
+    }
+
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      if (isDemotingSuperAdmin || isDeactivatingSuperAdmin) {
+        const otherActiveSuperAdmins = await tx.user.count({
+          where: { role: "super_admin", isActive: true, NOT: { id } },
+        });
+        if (otherActiveSuperAdmins < 1) {
+          const err: any = new Error("Operation denied: At least one other active Super Administrator must remain.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
+      const u = await tx.user.update({
+        where: { id },
+        data: dataToUpdate,
+      });
+
+      await logAuditTx(tx, req, "UPDATE_USER", "User", {
+        resourceId: u.id,
+        detail: `Updated user ${u.fullName}`,
+        before: { name: existingUser.fullName, email: existingUser.email, role: existingUser.role, isActive: existingUser.isActive },
+        after: { name: u.fullName, email: u.email, role: u.role, isActive: u.isActive },
+      });
+
+      return u;
     });
 
     const linkedClinicianId =
@@ -494,19 +535,15 @@ export const updateUser = async (req: Request, res: Response) => {
       await linkUserToClinician(id, linkedClinicianId);
     }
 
-    await logAudit(req, "UPDATE_USER", "User", {
-      resourceId: updatedUser.id,
-      detail: `Updated user ${updatedUser.fullName}`,
-      before: { name: existingUser.fullName, email: existingUser.email, role: existingUser.role, isActive: existingUser.isActive },
-      after: { name: updatedUser.fullName, email: updatedUser.email, role: updatedUser.role, isActive: updatedUser.isActive },
-    });
-
     const safe = sanitizeUser(updatedUser);
     if (effectiveRole === "clinician") {
       safe.clinicianId = await resolveClinicianIdForUser(updatedUser);
     }
     return res.json({ success: true, user: safe });
   } catch (error: any) {
+    if (error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     return sendServerError(req, res, error, "updateUser");
   }
 };
@@ -517,10 +554,28 @@ export const deactivateUser = async (req: Request, res: Response) => {
     const { id } = req.params;
     const actorId = (req as any).user?.id || (req as any).user?._id || null;
 
+    if (actorId && actorId === id) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot deactivate your own account.",
+      });
+    }
+
     const existing = await prisma.user.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ success: false, message: "User not found" });
 
     const updated = await prisma.$transaction(async (tx) => {
+      if (existing.role === "super_admin" && existing.isActive) {
+        const otherActiveSuperAdmins = await tx.user.count({
+          where: { role: "super_admin", isActive: true, NOT: { id } },
+        });
+        if (otherActiveSuperAdmins < 1) {
+          const err: any = new Error("Operation denied: At least one other active Super Administrator must remain.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
       const u = await tx.user.update({
         where: { id },
         data: {
@@ -548,14 +603,15 @@ export const deactivateUser = async (req: Request, res: Response) => {
       await query(`UPDATE clinicians SET is_active = false, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
     } catch (_) {}
 
-
-
     return res.status(200).json({
       success: true,
       message: "User deactivated successfully",
       user: sanitizeUser(updated),
     });
   } catch (error: any) {
+    if (error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     return sendServerError(req, res, error, "deactivateUser");
   }
 };
@@ -743,11 +799,31 @@ export const exportUserData = async (req: Request, res: Response) => {
 export const anonymiseUser = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
+
+    if (actorId && actorId === id) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot anonymise your own account.",
+      });
+    }
+
     const existing = await prisma.user.findUnique({ where: { id } });
     if (!existing) return res.status(404).json({ success: false, message: "User not found" });
 
     const anonymisedEmail = `anonymised-${id.substring(0, 8)}@redacted.local`;
     const updatedUser = await prisma.$transaction(async (tx) => {
+      if (existing.role === "super_admin" && existing.isActive) {
+        const otherActiveSuperAdmins = await tx.user.count({
+          where: { role: "super_admin", isActive: true, NOT: { id } },
+        });
+        if (otherActiveSuperAdmins < 1) {
+          const err: any = new Error("Operation denied: At least one other active Super Administrator must remain.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
       const u = await tx.user.update({
         where: { id },
         data: {
@@ -794,6 +870,9 @@ export const anonymiseUser = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "User anonymised successfully" });
   } catch (error: any) {
+    if (error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
     return sendServerError(req, res, error, "anonymiseUser");
   }
 };

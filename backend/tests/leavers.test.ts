@@ -215,4 +215,118 @@ describe("AUTH 11: Leavers Deactivation & Soft-Delete", () => {
       expect(res.body.token).toBeDefined();
     });
   });
+
+  describe("4. Self-Targeting and Last Super Admin Protection (AUTH 11 / Review #11)", () => {
+    it("should reject super_admin deactivating their own account with 400", async () => {
+      const res = await request(app)
+        .patch(`/api/auth/users/${superAdminUser.id}/deactivate`)
+        .set("Authorization", `Bearer ${superAdminToken}`);
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("Cannot deactivate your own account");
+    });
+
+    it("should reject deactivating the last remaining active super_admin with 400", async () => {
+      const allSuperAdmins = await prisma.user.findMany({ where: { role: "super_admin", isActive: true } });
+
+      const soleAdmin = await prisma.user.create({
+        data: {
+          fullName: "Sole Super Admin",
+          email: `sole.${Date.now()}@test.local`,
+          emailHash: hashEmail(`sole.${Date.now()}@test.local`),
+          passwordHash: "$2a$10$dummy",
+          role: "super_admin",
+          isActive: true,
+        },
+      });
+
+      // Deactivate all super admins except soleAdmin
+      await prisma.user.updateMany({
+        where: { role: "super_admin", NOT: { id: soleAdmin.id } },
+        data: { isActive: false },
+      });
+
+      try {
+        const req: any = {
+          params: { id: soleAdmin.id },
+          user: { id: uuidv4(), role: "super_admin" },
+          headers: {},
+        };
+        const res: any = {
+          statusCode: 200,
+          status(code: number) { this.statusCode = code; return this; },
+          json(data: any) { this.body = data; return this; },
+        };
+
+        const { deactivateUser } = await import("../controllers/authController.js");
+        await deactivateUser(req, res);
+
+        expect(res.statusCode).toBe(400);
+        expect(res.body.message).toContain("At least one other active Super Administrator must remain");
+      } finally {
+        await prisma.user.updateMany({
+          where: { id: { in: allSuperAdmins.map((u) => u.id) } },
+          data: { isActive: true },
+        });
+        await prisma.user.delete({ where: { id: soleAdmin.id } });
+      }
+    });
+
+    it("should reject super_admin demoting their own role via PUT /api/auth/users/:id with 400", async () => {
+      const res = await request(app)
+        .put(`/api/auth/users/${superAdminUser.id}`)
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({ role: "clinician" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("Cannot demote or deactivate your own Super Administrator account");
+    });
+
+    it("should reject demoting the last active super_admin via PUT /api/auth/users/:id with 400", async () => {
+      const allSuperAdmins = await prisma.user.findMany({ where: { role: "super_admin", isActive: true } });
+
+      const soleAdmin = await prisma.user.create({
+        data: {
+          fullName: "Sole Demote Admin",
+          email: `sole.demote.${Date.now()}@test.local`,
+          emailHash: hashEmail(`sole.demote.${Date.now()}@test.local`),
+          passwordHash: "$2a$10$dummy",
+          role: "super_admin",
+          isActive: true,
+        },
+      });
+
+      // Deactivate all super admins except soleAdmin
+      await prisma.user.updateMany({
+        where: { role: "super_admin", NOT: { id: soleAdmin.id } },
+        data: { isActive: false },
+      });
+
+      try {
+        const req: any = {
+          params: { id: soleAdmin.id },
+          body: { role: "director" },
+          user: { id: uuidv4(), role: "super_admin" },
+          headers: {},
+        };
+        const res: any = {
+          statusCode: 200,
+          status(code: number) { this.statusCode = code; return this; },
+          json(data: any) { this.body = data; return this; },
+        };
+
+        const { updateUser } = await import("../controllers/authController.js");
+        await updateUser(req, res);
+
+        expect(res.statusCode).toBe(400);
+        expect(res.body.message).toContain("At least one other active Super Administrator must remain");
+      } finally {
+        await prisma.user.updateMany({
+          where: { id: { in: allSuperAdmins.map((u) => u.id) } },
+          data: { isActive: true },
+        });
+        await prisma.user.delete({ where: { id: soleAdmin.id } });
+      }
+    });
+  });
 });
