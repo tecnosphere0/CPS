@@ -351,5 +351,56 @@ describe("AUTH 07: Configurable Permissions & Dynamic Roles", () => {
       // Clean up
       await prisma.roleDefinition.deleteMany({ where: { key: orphanRoleKey } });
     });
+
+    it("getPermissionsForRole: returns last-known-good cache when DB fails (Review #10)", async () => {
+      // 1. Populate cache
+      const initialPerms = await getPermissionsForRole("finance");
+      expect(initialPerms.length).toBeGreaterThan(0);
+
+      // 2. Mock DB failure on findUnique
+      const spy = jest.spyOn(prisma.roleDefinition, "findUnique").mockRejectedValue(new Error("DB connection lost"));
+
+      try {
+        const fallbackPerms = await getPermissionsForRole("finance");
+        expect(fallbackPerms).toEqual(initialPerms);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("getPermissionsForRole: fails closed (throws 500) when DB fails and no cache exists (Review #10)", async () => {
+      invalidatePermissionsCache();
+      const spy = jest.spyOn(prisma.roleDefinition, "findUnique").mockRejectedValue(new Error("DB connection lost"));
+
+      try {
+        await expect(getPermissionsForRole("finance")).rejects.toMatchObject({
+          statusCode: 500,
+          message: expect.stringContaining("Failed to load permissions"),
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("getPermissionsForRole: reloads permissions across instances when DB updatedAt is modified (Review #10)", async () => {
+      // 1. Warm cache
+      await getPermissionsForRole("finance");
+
+      // 2. Simulate another instance updating the database directly
+      const updatedTime = new Date(Date.now() + 10000);
+      await prisma.roleDefinition.update({
+        where: { key: "finance" },
+        data: { updatedAt: updatedTime },
+      });
+
+      // 3. Spy on findUnique to confirm it queries the full permissions when updatedAt is newer
+      const findUniqueSpy = jest.spyOn(prisma.roleDefinition, "findUnique");
+      const perms = await getPermissionsForRole("finance");
+      expect(perms.length).toBeGreaterThan(0);
+      expect(findUniqueSpy).toHaveBeenCalledWith(expect.objectContaining({
+        include: { permissions: true }
+      }));
+      findUniqueSpy.mockRestore();
+    });
   });
 });

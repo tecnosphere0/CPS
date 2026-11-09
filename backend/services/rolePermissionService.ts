@@ -14,6 +14,7 @@ import { prisma } from "../lib/prisma.js";
 import { Actions, Subjects, AppAbility, AuthUser } from "../lib/permissions.js";
 import { logAudit, logAuditTx } from "../middleware/auditLogger.js";
 import { Request } from "express";
+import { getAuditContext } from "../middleware/auditContext.js";
 
 export interface PermissionRule {
   action: Actions;
@@ -151,6 +152,7 @@ export const CANONICAL_ROLES: CanonicalRoleDefinition[] = [
 interface CacheEntry {
   permissions: PermissionRule[];
   cachedAt: number;
+  dbUpdatedAt?: number;
 }
 const permissionsCache = new Map<string, CacheEntry>();
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -232,13 +234,23 @@ export async function seedDefaultRolesAndPermissions(options: { force?: boolean 
  */
 export async function getPermissionsForRole(roleKey: string): Promise<PermissionRule[]> {
   const normalizedKey = roleKey === "training" ? "compliance_training" : roleKey;
-
   const cached = permissionsCache.get(normalizedKey);
-  if (cached && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
-    return cached.permissions;
-  }
 
   try {
+    // Cross-instance invalidation check (AUTH 07 / Review #10):
+    // If we have a cached entry with dbUpdatedAt, verify DB updatedAt hasn't changed.
+    if (cached && cached.dbUpdatedAt) {
+      const meta = await prisma.roleDefinition.findUnique({
+        where: { key: normalizedKey },
+        select: { updatedAt: true },
+      });
+
+      if (meta && meta.updatedAt && meta.updatedAt.getTime() <= cached.dbUpdatedAt) {
+        return cached.permissions;
+      }
+      // If meta.updatedAt is newer, cache is stale; proceed to reload full permissions below
+    }
+
     const role = await prisma.roleDefinition.findUnique({
       where: { key: normalizedKey },
       include: { permissions: true },
@@ -255,21 +267,50 @@ export async function getPermissionsForRole(roleKey: string): Promise<Permission
       permissionsCache.set(normalizedKey, {
         permissions: rules,
         cachedAt: Date.now(),
+        dbUpdatedAt: role.updatedAt ? role.updatedAt.getTime() : Date.now(),
       });
       return rules;
     }
-  } catch (err) {
-    // Database query failed (e.g. during early test run without DB), fall back to in-code defaults
-  }
 
-  // Fallback to canonical in-code definition
-  const fallback = CANONICAL_ROLES.find((r) => r.key === normalizedKey);
-  const rules = fallback ? fallback.permissions : [{ action: "manage" as Actions, subject: "all" as Subjects, inverted: true }];
-  permissionsCache.set(normalizedKey, {
-    permissions: rules,
-    cachedAt: Date.now(),
-  });
-  return rules;
+    if (!role) {
+      const fallback = CANONICAL_ROLES.find((r) => r.key === normalizedKey);
+      if (fallback) {
+        return fallback.permissions;
+      }
+      return [{ action: "manage" as Actions, subject: "all" as Subjects, inverted: true }];
+    }
+
+    // Role exists but permissions empty (fresh unseeded role)
+    const fallback = CANONICAL_ROLES.find((r) => r.key === normalizedKey);
+    const rules = fallback ? fallback.permissions : [{ action: "manage" as Actions, subject: "all" as Subjects, inverted: true }];
+    permissionsCache.set(normalizedKey, {
+      permissions: rules,
+      cachedAt: Date.now(),
+      dbUpdatedAt: role.updatedAt ? role.updatedAt.getTime() : Date.now(),
+    });
+    return rules;
+  } catch (err: any) {
+    const auditCtx = getAuditContext();
+    const correlationId = auditCtx?.correlationId || "no-correlation-id";
+    console.error(
+      `[ERROR] [${correlationId}] Failed to load permissions for role '${normalizedKey}' from database:`,
+      err?.message || err
+    );
+
+    // If a last-known-good cache exists, return it with warning
+    if (cached && cached.permissions && cached.permissions.length > 0) {
+      console.warn(
+        `[WARN] [${correlationId}] Serving last-known-good cached permissions for '${normalizedKey}' due to database error.`
+      );
+      return cached.permissions;
+    }
+
+    // Otherwise fail closed: throw 500 error, never return empty permissions
+    const dbError: any = new Error(`Failed to load permissions for role '${normalizedKey}'. Database error.`);
+    dbError.statusCode = 500;
+    dbError.originalError = err;
+    throw dbError;
+  }
 }
 
 /**
@@ -373,6 +414,12 @@ export async function updateRolePermissions(
         },
       });
     }
+
+    // Touch role updatedAt to propagate cache invalidation across distributed instances (AUTH 07 / Review #10)
+    await tx.roleDefinition.update({
+      where: { id: role.id },
+      data: { updatedAt: new Date() },
+    });
 
     if (req) {
       await logAuditTx(tx, req, "UPDATE_ROLE_PERMISSIONS", "RoleDefinition", {
