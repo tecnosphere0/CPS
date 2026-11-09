@@ -269,27 +269,30 @@ describe("AUTH 04: Secure Session Defaults, Cookie Auth, CSRF & tokenVersion Rev
       expect(res.body.code).toBe("TOKEN_INVALID");
     });
 
-    it("rejects token issued before user logout (tokenVersion mismatch)", async () => {
+    it("preserves tokenVersion on normal logout and clears cookies (does not invalidate concurrent sessions)", async () => {
       const user = await prisma.user.findFirst({ where: { role: "super_admin" } });
+      const initialTv = user!.tokenVersion;
       const preLogoutToken = jwt.sign(
-        { id: user!.id, role: user!.role, email: user!.email, tv: user!.tokenVersion },
+        { id: user!.id, tv: user!.tokenVersion },
         JWT_SECRET,
         { expiresIn: "1h" }
       );
 
-      // Perform logout which increments tokenVersion
+      // Perform logout
       const logoutRes = await request(app)
         .post("/api/auth/logout")
         .set("Authorization", `Bearer ${preLogoutToken}`);
       expect(logoutRes.status).toBe(200);
 
-      // Token issued before logout is now invalid
+      // Verify tokenVersion was NOT incremented on user record
+      const refreshedUser = await prisma.user.findUnique({ where: { id: user!.id } });
+      expect(refreshedUser!.tokenVersion).toBe(initialTv);
+
+      // Token remains valid across other sessions / devices
       const meRes = await request(app)
         .get("/api/auth/me")
         .set("Authorization", `Bearer ${preLogoutToken}`);
-
-      expect(meRes.status).toBe(401);
-      expect(meRes.body.code).toBe("TOKEN_INVALID");
+      expect(meRes.status).toBe(200);
     });
 
     it("rejects token issued before user password change", async () => {

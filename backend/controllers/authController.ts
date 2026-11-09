@@ -278,25 +278,23 @@ export const getMe = async (req: Request, res: Response) => {
 
 /* ── POST /api/auth/logout ────────────────────────────────────────── */
 export const logout = async (req: Request, res: Response) => {
-  const userId = req.user?.id || req.user?._id;
-  if (userId) {
-    try {
-      await prisma.user.update({
-        where: { id: userId },
-        data: { tokenVersion: { increment: 1 } },
+  try {
+    if (req.user) {
+      await logAudit(req, "LOGOUT", "User", {
+        resourceId: req.user._id || req.user.id,
+        detail: `${req.user.name || req.user.fullName} logged out`,
       });
-    } catch (_) {}
+    }
+  } catch (err: any) {
+    logger.error("Failed to audit logout event", { error: err?.message || err });
   }
-  if (req.user) {
-    await logAudit(req, "LOGOUT", "User", {
-      resourceId: req.user._id || req.user.id,
-      detail: `${req.user.name || req.user.fullName} logged out`,
-    });
-  }
+
   res.clearCookie(authConfig.cookies.name, {
     httpOnly: authConfig.cookies.httpOnly,
     secure: authConfig.cookies.secure,
     sameSite: authConfig.cookies.sameSite,
+    path: authConfig.cookies.path || "/",
+    domain: authConfig.cookies.domain,
   });
   clearCsrfCookie(res);
   return res.json({ success: true, message: "Logged out successfully" });
