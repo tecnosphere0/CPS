@@ -216,6 +216,25 @@ describe("AUTH 07: Configurable Permissions & Dynamic Roles", () => {
       const saAbility = await defineAbilityForUserAsync({ role: "super_admin" });
       expect(saAbility.can("manage", "all")).toBe(true);
     });
+
+    it("should reject inverted rules that strip manage permissions even if .some() would have matched (AUTH 07 / Review #9)", async () => {
+      const res = await request(app)
+        .put("/api/auth/permissions/super_admin")
+        .set("Authorization", `Bearer ${superAdminToken}`)
+        .send({
+          permissions: [
+            { action: "manage", subject: "all", inverted: false },
+            { action: "manage", subject: "all", inverted: true },
+          ],
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain("Self-lockout guard");
+
+      // Verify super_admin still has manage all
+      const saAbility = await defineAbilityForUserAsync({ role: "super_admin" });
+      expect(saAbility.can("manage", "all")).toBe(true);
+    });
   });
 
   describe("5. POST /api/auth/roles (Custom Roles - Module 14)", () => {

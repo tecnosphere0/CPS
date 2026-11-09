@@ -334,16 +334,10 @@ export async function updateRolePermissions(
 ) {
   const normalizedKey = roleKey === "training" ? "compliance_training" : roleKey;
 
-  // 1. Self-lockout Guard: Super Admin cannot strip their own critical management abilities
+  // 1. Self-lockout Guard: Super Admin cannot strip their own critical management abilities (AUTH 07 / Review #9)
   if (normalizedKey === "super_admin") {
-    const hasManageAll = newPermissions.some(
-      (p) => !p.inverted && p.action === "manage" && p.subject === "all"
-    );
-    const hasManageUser = newPermissions.some(
-      (p) => !p.inverted && (p.action === "manage" || p.action === "update") && p.subject === "User"
-    );
-
-    if (!hasManageAll && !hasManageUser) {
+    const testAbility = buildAbilityFromRules(newPermissions);
+    if (!testAbility.can("manage", "User")) {
       const err: any = new Error(
         "Self-lockout guard: Super Administrator cannot remove their own ability to manage permissions or users."
       );
