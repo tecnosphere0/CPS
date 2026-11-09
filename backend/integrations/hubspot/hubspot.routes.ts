@@ -4,6 +4,7 @@ import { verifyToken } from "../../middleware/auth.js";
 import { allowRoles } from "../../middleware/roleCheck.js";
 import { getHubSpotStatus, retryDeadLetterJob } from "./hubspot.controller.js";
 import { processHubSpotJobs } from "./hubspot.processor.js";
+import { safeEqualSecret } from "../../lib/safeEqualSecret.js";
 
 const router = Router();
 
@@ -21,7 +22,8 @@ router.post(
 
 router.get("/cron/sync", async (req, res) => {
   const authHeader = req.headers.authorization;
-  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  const expectedHeader = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
+  if (!safeEqualSecret(authHeader, expectedHeader)) {
     return res.status(401).json({ error: "Unauthorized" });
   }
 

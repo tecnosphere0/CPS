@@ -354,5 +354,35 @@ describe("AUTH 08: Specific Access Restrictions", () => {
         expect(res.status).toBe(403);
       }
     });
+
+    it("HubSpot cron/sync enforces constant-time safeEqualSecret verification (AUTH 15)", async () => {
+      const origSecret = process.env.CRON_SECRET;
+      try {
+        process.env.CRON_SECRET = "super_secure_cron_secret_2026";
+
+        // Without auth header -> 401
+        const noAuth = await request(app).get("/api/hubspot/cron/sync");
+        expect(noAuth.status).toBe(401);
+
+        // With wrong secret -> 401
+        const wrongAuth = await request(app)
+          .get("/api/hubspot/cron/sync")
+          .set("Authorization", "Bearer wrong_secret");
+        expect(wrongAuth.status).toBe(401);
+
+        // With correct secret -> not 401
+        const correctAuth = await request(app)
+          .get("/api/hubspot/cron/sync")
+          .set("Authorization", "Bearer super_secure_cron_secret_2026");
+        expect([200, 500]).toContain(correctAuth.status);
+        expect(correctAuth.status).not.toBe(401);
+      } finally {
+        if (origSecret !== undefined) {
+          process.env.CRON_SECRET = origSecret;
+        } else {
+          delete process.env.CRON_SECRET;
+        }
+      }
+    });
   });
 });

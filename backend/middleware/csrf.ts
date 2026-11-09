@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import crypto from "crypto";
 import { authConfig } from "../config/authConfig.js";
+import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 
 export const generateCsrfToken = (): string => {
   return crypto.randomBytes(32).toString("hex");
@@ -52,7 +53,7 @@ export const csrfProtection = (req: Request, res: Response, next: NextFunction) 
     return next();
   }
 
-  // Cookie-authenticated mutation: require matching CSRF token
+  // Cookie-authenticated mutation: require matching CSRF token (AUTH 15: timing-safe comparison)
   const expectedToken = (req as any).cookies[authConfig.csrf.cookieName];
   const providedToken =
     req.headers[authConfig.csrf.headerName.toLowerCase()] ||
@@ -60,7 +61,7 @@ export const csrfProtection = (req: Request, res: Response, next: NextFunction) 
     req.headers["x-xsrf-token"] ||
     (req.body && (req.body._csrf || req.body.csrfToken));
 
-  if (!expectedToken || !providedToken || expectedToken !== providedToken) {
+  if (!safeEqualSecret(providedToken, expectedToken)) {
     return res.status(403).json({
       code: "CSRF_TOKEN_INVALID",
       message: "Invalid or missing CSRF token",

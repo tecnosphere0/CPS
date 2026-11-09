@@ -10,6 +10,7 @@ import {
   validateSecurityConfig,
 } from "../lib/crypto.js";
 import { validateJwtSecret } from "../config/authConfig.js";
+import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 
 describe("Crypto Helper: Email Hashing & Field-Level Encryption (AUTH 01, AUTH 13)", () => {
   const sampleEmail = "admin@coreprescribing.co.uk";
@@ -197,6 +198,36 @@ describe("Crypto Helper: Email Hashing & Field-Level Encryption (AUTH 01, AUTH 1
       expect(maskEmail("superadmin@coreprescribing.co.uk")).toBe("s***n@coreprescribing.co.uk");
       expect(maskEmail("ab@example.com")).toBe("*@example.com");
       expect(maskEmail("invalid-email")).toBe("[REDACTED_EMAIL]");
+    });
+  });
+
+  describe("safeEqualSecret helper (AUTH 15: Constant-Time Comparison)", () => {
+    it("should return true for identical secrets", () => {
+      expect(safeEqualSecret("my_secret_token_123", "my_secret_token_123")).toBe(true);
+    });
+
+    it("should return false for different secrets of identical length", () => {
+      expect(safeEqualSecret("my_secret_token_123", "my_secret_token_456")).toBe(false);
+    });
+
+    it("should return false for secrets of differing lengths without throwing RangeError", () => {
+      expect(safeEqualSecret("short", "much_longer_secret_token_string")).toBe(false);
+      expect(safeEqualSecret("much_longer_secret_token_string", "short")).toBe(false);
+    });
+
+    it("should return false when provided or expected is empty or whitespace", () => {
+      expect(safeEqualSecret("", "secret")).toBe(false);
+      expect(safeEqualSecret("secret", "")).toBe(false);
+      expect(safeEqualSecret("   ", "secret")).toBe(false);
+      expect(safeEqualSecret("secret", "   ")).toBe(false);
+    });
+
+    it("should return false when provided or expected is null, undefined, or non-string", () => {
+      expect(safeEqualSecret(null, "secret")).toBe(false);
+      expect(safeEqualSecret("secret", null)).toBe(false);
+      expect(safeEqualSecret(undefined, "secret")).toBe(false);
+      expect(safeEqualSecret("secret", undefined)).toBe(false);
+      expect(safeEqualSecret(12345, "12345")).toBe(false);
     });
   });
 });
