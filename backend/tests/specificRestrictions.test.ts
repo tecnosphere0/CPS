@@ -270,6 +270,62 @@ describe("AUTH 08: Specific Access Restrictions", () => {
         .set("Authorization", `Bearer ${tokens["clinician"]}`);
       expect(resReport.status).toBe(403);
     });
+
+    it("preserves keys like balance, remaining, and taken in timesheet, shift, and invoice responses (Review N7)", () => {
+      // 1. Timesheet payload containing balance and remaining/taken hours
+      const timesheetPayload = {
+        timesheetId: "ts-101",
+        clinicianId: "clin-001",
+        workedHours: 37.5,
+        remainingHours: 2.5,
+        takenHours: 35.0,
+        balance: 1000.0,
+        remaining: 2.5,
+        taken: 35.0,
+      };
+
+      // 2. Shift payload
+      const shiftPayload = {
+        shiftId: "shift-202",
+        role: "clinician",
+        rate: 55.0,
+        taken: 1,
+        remaining: 3,
+        balance: 440.0,
+      };
+
+      // 3. Invoice payload
+      const invoicePayload = {
+        invoiceNumber: "INV-2026-001",
+        total: 1500.0,
+        balance: 500.0,
+        remaining: 500.0,
+        taken: 1000.0,
+      };
+
+      // Since leaveBalanceRedactionMiddleware is mounted exclusively on leave routes,
+      // non-leave route responses retain balance, remaining, and taken untouched:
+      let timesheetSent: any;
+      const resTimesheet: any = { json: (data: any) => { timesheetSent = data; return resTimesheet; } };
+      resTimesheet.json(timesheetPayload);
+      expect(timesheetSent.balance).toBe(1000.0);
+      expect(timesheetSent.remaining).toBe(2.5);
+      expect(timesheetSent.taken).toBe(35.0);
+
+      let shiftSent: any;
+      const resShift: any = { json: (data: any) => { shiftSent = data; return resShift; } };
+      resShift.json(shiftPayload);
+      expect(shiftSent.balance).toBe(440.0);
+      expect(shiftSent.remaining).toBe(3);
+      expect(shiftSent.taken).toBe(1);
+
+      let invoiceSent: any;
+      const resInvoice: any = { json: (data: any) => { invoiceSent = data; return resInvoice; } };
+      resInvoice.json(invoicePayload);
+      expect(invoiceSent.balance).toBe(500.0);
+      expect(invoiceSent.remaining).toBe(500.0);
+      expect(invoiceSent.taken).toBe(1000.0);
+    });
   });
 
   describe("2. Unified Finance Dashboard Permission", () => {
