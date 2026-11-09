@@ -37,14 +37,26 @@
   7. GDPR anonymisation (`scripts/gdpr-anonymise.ts` and `POST /api/auth/users/:id/anonymise`)
 - **Multi-Server Consistency**: Dropping single-process in-memory blacklists / caches in favor of indexed primary key lookup on `users.id` guarantees instant, cluster-wide revocation across all horizontal ECS/ALB tasks without requiring Redis pub/sub.
 
+### Secure Cookie Sessions & CSRF Protection (`csrf-csrf`)
+- **Cookie Auth Enabled by Default**: `authConfig.features.enableCookieAuth = true` sets httpOnly `cps_auth_token` cookie on successful login.
+- **CSRF Double-Submit Cookie Pattern**: `authConfig.features.enableCsrfValidation = true` enforces CSRF protection using `csrf-csrf`.
+  - Non-mutating methods (`GET`, `HEAD`, `OPTIONS`) bypass CSRF.
+  - Requests carrying pure `Authorization: Bearer` (no auth cookie) bypass CSRF for automated scripts, mobile clients, and tests.
+  - Requests carrying the auth cookie MUST provide a matching `x-csrf-token` header.
+  - Endpoint `GET /api/auth/csrf-token` issues CSRF cookies and returns `{ csrfToken }` for SPA client initialization.
+- **Production Fail-Fast**: `validateSecurityConfig()` verifies in production (`NODE_ENV === "production"`) that `enableCookieAuth`, `enableCsrfValidation`, and `cookies.secure` are strictly `true`, refusing server startup if disabled.
+- **Remember Me Handling**:
+  - `rememberMe: false` / omitted: Sets a true session cookie (no `maxAge` / `expires`). Cookie is discarded upon closing the browser.
+  - `rememberMe: true`: Sets persistent cookie with `maxAge: 8 * 60 * 60 * 1000` (8 hours).
+- **Body Token Sanitization**: Token is omitted from login JSON response body by default (`returnTokenInBody: false`), unless opted in via `AUTH_RETURN_TOKEN_IN_BODY=true` (e.g. for backend API integration tests).
 
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
 | **JWT Signing & AWS Secret** | Tokens are signed using `jwt.sign` with `process.env.JWT_SECRET` (managed secret in AWS Secrets Manager). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L95-L99) |
 | **Session Lifetime (Provisional)**| Session token lifetime configured in `authConfig.session.jwtExpiresIn` (default: `"8h"`, configurable via `JWT_EXPIRES_IN`). Explicitly labelled as provisional awaiting CPS confirmation (Open Point 3). | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L30-L35) |
-| **Stateless Baseline Defaults** | Adheres strictly to spec baseline: non-specified features (`enableRefreshTokens`, `enableTokenBlacklist`, `enableConcurrentDeviceCaps`, `enableSlidingSession`, `enableCookieAuth`, `enableCsrfValidation`) default to `false` with explicit `TODO: [CPS to confirm]` comments. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L36-L75) |
-| **Stateless Verification** | `verifyToken` middleware validates token expiration and cryptographic signature on every inbound request without database lookup overhead. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L15-L95) |
-| **Logout Endpoint** | `POST /api/auth/logout` clears session cookies if cookie auth is active, records audit event, and returns standard success response. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L250-L280) |
+| **Secure Cookie Defaults** | `enableCookieAuth: true`, `enableCsrfValidation: true`, `cookies.secure: NODE_ENV === 'production'`, `cookies.sameSite: 'lax'`, `path: '/'`. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L40-L75) |
+| **Stateful Invalidation (`tokenVersion`)** | `verifyToken` checks `user.tokenVersion === decoded.tv` on every request. Rejects revoked sessions with 401 `TOKEN_INVALID`. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L50-L100) |
+| **Logout Endpoint** | `POST /api/auth/logout` increments `tokenVersion`, clears auth and CSRF cookies, records audit event, and returns standard success response. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L250-L280) |
 
 ---
 
@@ -54,13 +66,14 @@
 | :--- | :--- | :--- | :--- |
 | **JWT Expiration** | 8 hours (`8h`) | **open point 3** | Provisional default (`JWT_EXPIRES_IN=8h`) |
 | **JWT Signing Secret** | AWS Secrets Manager | **in spec** | Spec §5.1, AUTH 15 |
-| **Stateless JWT Default**| Enabled (`true`) | **in spec** | Appendix A Section 04 |
+| **Cookie Authentication** | Enabled (`true`) | **review requirement** | Sir's security review; httpOnly cookie sessions default ON |
+| **CSRF Validation** | Enabled (`true`) | **review requirement** | Double-submit cookie with `csrf-csrf` default ON |
+| **Cookie Secure** | `NODE_ENV === 'production'` | **review requirement** | Required true in production; fail-fast boot |
+| **Cookie SameSite** | `"lax"` | **review requirement** | Standard cross-site request navigation protection |
+| **Session Invalidation** | `tokenVersion` on `User` | **review requirement** | DB-backed revocation, zero in-memory blacklists |
 | **Refresh Tokens** | Disabled (`false`) | **invented/provisional** | Open Point 3; configurable via `enableRefreshTokens` |
-| **Refresh Token Validity**| 7 days (`7d`) | **invented/provisional** | Provisional default if refresh tokens activated |
-| **Token Storage** | `localStorage` Bearer | **open point 10** | Section 10 Point 10; httpOnly cookies configurable |
+| **Token Storage** | httpOnly Cookie | **review requirement** | Zero token storage in browser JavaScript |
 | **Inactivity Idle Logout**| Disabled | **open point 3** | Open Point 3; requires CPS confirmation |
-| **Token Blacklist** | Disabled (`false`) | **invented/provisional** | Requires Redis / DB state; configurable |
-| **Concurrent Device Caps**| Disabled (`false`) | **invented/provisional** | Non-stateless; configurable |
 
 ---
 

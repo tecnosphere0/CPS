@@ -97,29 +97,29 @@ export const authConfig = {
     // Default: false (fixed lifetime tokens).
     enableSlidingSession: process.env.ENABLE_SLIDING_SESSION === "true", // default: false
 
-    // TODO: [CPS to confirm] Confirm whether cookie-based authentication is preferred over Bearer Authorization headers.
-    // Default: true (supports httpOnly Secure cookies).
-    enableCookieAuth: process.env.ENABLE_COOKIE_AUTH === "true", // default: false (frontend uses Bearer token in Authorization header; open point 10)
+    // Cookie-based authentication: httpOnly Secure SameSite=lax cookie by default (AUTH 01, AUTH 04)
+    enableCookieAuth: process.env.ENABLE_COOKIE_AUTH !== "false", // default: true
 
-    // TODO: [CPS to confirm] Confirm Double-Submit CSRF requirement for web clients using cookies.
-    // Default: true when cookie auth is used.
-    enableCsrfValidation: process.env.CSRF_ENABLED === "true", // default: false (only required when cookie auth is enabled; open point 10)
+    // Double-Submit CSRF protection for cookie sessions (AUTH 04)
+    enableCsrfValidation: process.env.CSRF_ENABLED !== "false", // default: true
   },
 
   // ─── 2. COOKIE & CSRF SECURITY (AUTH 01, AUTH 04) ──────────────────────────
   // Recommended in SOW 9 and Section 5.6: httpOnly, Secure, SameSite cookies.
   cookies: {
-    name: "cps_auth_token",
+    name: process.env.COOKIE_NAME || "cps_auth_token",
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: (process.env.COOKIE_SAME_SITE as "lax" | "strict" | "none") || "lax",
-    maxAge: 8 * 60 * 60 * 1000, // 8 hours in milliseconds
+    path: "/",
+    maxAge: 8 * 60 * 60 * 1000, // 8 hours in milliseconds (when rememberMe is true)
     domain: process.env.COOKIE_DOMAIN || undefined,
   },
   csrf: {
     headerName: "x-csrf-token",
-    cookieName: "XSRF-TOKEN",
+    cookieName: process.env.CSRF_COOKIE_NAME || "XSRF-TOKEN",
   },
+  returnTokenInBody: process.env.AUTH_RETURN_TOKEN_IN_BODY === "true",
 
   // ─── 3. RATE LIMITING & LOCKOUT (AUTH 05) ──────────────────────────────────
   // Specification: "After 5 failed login attempts in 15 minutes from one IP address,

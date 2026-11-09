@@ -18,7 +18,7 @@ import { Role } from "@prisma/client";
 import { getRequestIp, logAudit, logAuditTx } from "../middleware/auditLogger.js";
 import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
 import authConfig from "../config/authConfig.js";
-import { setCsrfCookie, clearCsrfCookie } from "../middleware/csrf.js";
+import { setCsrfCookie, clearCsrfCookie, generateCsrfToken } from "../middleware/csrf.js";
 import { recordFailedLogin, clearFailedLogin, getClientIp, getLockStatus, isCaptchaRequired } from "../middleware/authRateLimiter.js";
 import { sendWelcomeEmail } from "../utils/sendEmail.js";
 import {
@@ -117,7 +117,7 @@ export const loginLimiter = rateLimit({
 /* ── POST /api/auth/login ─────────────────────────────────────────── */
 export const login = async (req: Request, res: Response) => {
   try {
-    const { email, password, recaptchaToken } = req.body;
+    const { email, password, recaptchaToken, rememberMe } = req.body;
 
     if (!email || !password) {
       return res.status(400).json({ message: "Email and password are required" });
@@ -214,17 +214,33 @@ export const login = async (req: Request, res: Response) => {
 
     // Set httpOnly cookie if cookie auth enabled (AUTH 01, AUTH 04)
     if (authConfig.features.enableCookieAuth) {
-      res.cookie(authConfig.cookies.name, token, authConfig.cookies);
+      const cookieOpts: any = {
+        httpOnly: authConfig.cookies.httpOnly,
+        secure: authConfig.cookies.secure,
+        sameSite: authConfig.cookies.sameSite,
+        path: authConfig.cookies.path || "/",
+        domain: authConfig.cookies.domain,
+      };
+      // If rememberMe is true, set 8h maxAge; if false/omitted, omit maxAge (pure browser session cookie)
+      if (rememberMe === true) {
+        cookieOpts.maxAge = authConfig.cookies.maxAge;
+      }
+      res.cookie(authConfig.cookies.name, token, cookieOpts);
+
       if (authConfig.features.enableCsrfValidation) {
-        setCsrfCookie(res);
+        generateCsrfToken(req, res);
       }
     }
 
-    return res.status(200).json({
+    const responseBody: any = {
       success: true,
-      token,
       user: authUser,
-    });
+    };
+    if (authConfig.returnTokenInBody) {
+      responseBody.token = token;
+    }
+
+    return res.status(200).json(responseBody);
   } catch (error: any) {
     logger.error({ err: error }, "[login ERROR]");
     return res.status(500).json({ message: error.message });

@@ -7,7 +7,7 @@
  */
 
 import crypto from "crypto";
-import { validateJwtSecret } from "../config/authConfig.js";
+import authConfig, { validateJwtSecret } from "../config/authConfig.js";
 import { validateCaptchaConfig } from "./captcha/index.js";
 
 /** Placeholder values in .env.example that must never be used in real environments. */
@@ -65,6 +65,19 @@ export function validateSecurityConfig(): void {
 
   // Validate CAPTCHA configuration at boot (AUTH 05)
   validateCaptchaConfig();
+
+  // Production security boot checks (AUTH 04): cookie auth, CSRF, and secure cookies must be active
+  if (process.env.NODE_ENV === "production") {
+    if (!authConfig.features.enableCookieAuth) {
+      throw new Error("[BOOT] Production security violation: enableCookieAuth must be true.");
+    }
+    if (!authConfig.features.enableCsrfValidation) {
+      throw new Error("[BOOT] Production security violation: enableCsrfValidation must be true.");
+    }
+    if (!authConfig.cookies.secure) {
+      throw new Error("[BOOT] Production security violation: cookies.secure must be true.");
+    }
+  }
 }
 
 function getHashKey(): Buffer {

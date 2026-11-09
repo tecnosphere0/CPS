@@ -160,14 +160,19 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
 
       expect(forbiddenRes.status).toBe(403);
 
-      // Verify ACCESS_DENIED audit entry was recorded
-      const deniedLog = await prisma.auditLog.findFirst({
-        where: {
-          action: "ACCESS_DENIED",
-          ipAddress: testIp,
-        },
-        orderBy: { createdAt: "desc" },
-      });
+      // Verify ACCESS_DENIED audit entry was recorded (with retry for async logAudit)
+      let deniedLog = null;
+      for (let i = 0; i < 10; i++) {
+        deniedLog = await prisma.auditLog.findFirst({
+          where: {
+            action: "ACCESS_DENIED",
+            ipAddress: testIp,
+          },
+          orderBy: { createdAt: "desc" },
+        });
+        if (deniedLog) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
 
       expect(deniedLog).not.toBeNull();
       expect(deniedLog?.action).toBe("ACCESS_DENIED");

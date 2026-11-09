@@ -15,6 +15,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { verifyToken }  from "../middleware/auth.js";
 import { allowRoles }   from "../middleware/roleCheck.js";
 import { authRateLimiter } from "../middleware/authRateLimiter.js";
+import { generateCsrfToken } from "../middleware/csrf.js";
 import {
   validateBody,
   validateParams,
@@ -85,6 +86,10 @@ const router = Router();
  *         description: Unauthorized
  */
 router.get("/lock-status", getLockStatusHandler);
+router.get("/csrf-token", (req: Request, res: Response) => {
+  const token = generateCsrfToken(req, res);
+  return res.json({ csrfToken: token });
+});
 router.get("/me", verifyToken, getMe);
 
 /**

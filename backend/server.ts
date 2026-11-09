@@ -1,4 +1,4 @@
-﻿import express, { Request, Response, NextFunction } from "express";
+import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
@@ -124,7 +124,7 @@ app.options("*", cors(corsOptionsDelegate));
 app.use(express.json({ limit: "10mb" }));
 app.use(leaveBalanceRedactionMiddleware);
 app.use(express.urlencoded({ extended: true }));
-app.use(cookieParser());
+app.use(cookieParser(process.env.COOKIE_SECRET || process.env.JWT_SECRET));
 app.use(auditContextMiddleware);
 app.use(auditWritePathsMiddleware);
 app.use(csrfProtection);
