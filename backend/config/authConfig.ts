@@ -15,6 +15,34 @@ export const FINANCE_DASHBOARD_ROLES: string[] = [
   "super_admin",
 ];
 
+const KNOWN_JWT_PLACEHOLDERS = new Set([
+  "CHANGE_ME",
+  "your_jwt_secret_min_32_characters_here",
+  "your_jwt_secret_here",
+  "secret",
+  "test-jwt-secret-placeholder",
+  "CHANGE_ME_MUST_BE_AT_LEAST_32_CHARS",
+]);
+
+/**
+ * Validates JWT_SECRET at boot.
+ * Must be present, at least 32 characters, and not a known placeholder.
+ */
+export function validateJwtSecret(secret?: string): string {
+  const s = secret !== undefined ? secret : process.env.JWT_SECRET;
+  if (!s || s.trim() === "") {
+    throw new Error("[BOOT] JWT_SECRET is required but not set. Provide a strong secret (at least 32 characters).");
+  }
+  const trimmed = s.trim();
+  if (KNOWN_JWT_PLACEHOLDERS.has(trimmed)) {
+    throw new Error("[BOOT] JWT_SECRET contains a known placeholder value. Set a cryptographically secure secret.");
+  }
+  if (trimmed.length < 32) {
+    throw new Error(`[BOOT] JWT_SECRET must be at least 32 characters long (got ${trimmed.length} chars).`);
+  }
+  return trimmed;
+}
+
 export const authConfig = {
   // ─── 0. TRUST PROXY CONFIGURATION (AUTH 01, AUTH 05) ─────────────────────
   // TODO: [CPS to confirm] Reverse proxy trust setting.

@@ -26,6 +26,7 @@
 | **Uniform Failure Response** | Unknown email and wrong password return identical HTTP 401 status and error message (`"Invalid email or password"`). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L181-L199) |
 | **Account Enumeration Defense** | Account deactivation (`isActive === false`) check runs strictly after password verification, preventing disclosure of inactive status to unauthorized parties. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L201-L211) |
 | **Response Credential Scrubbing** | API endpoints (`login`, `/me`, `/users`, `/users/:id`) sanitize user records; `password_hash`, `passwordHash`, `emailHash`, and `emailEncrypted` are never exposed. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L80-L95) |
+| **Boot Security Validation** | `validateSecurityConfig()` verifies `EMAIL_HASH_KEY` and `EMAIL_ENC_KEY` (required, 64-char hex, non-repeated, distinct from each other) and `JWT_SECRET` (required, >=32 chars, not placeholder) BEFORE server accepts connections. | [`backend/lib/crypto.ts`](file:///d:/CPS/cps-intranet/backend/lib/crypto.ts)<br>[`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts)<br>[`backend/server.ts`](file:///d:/CPS/cps-intranet/backend/server.ts) |
 
 ---
 

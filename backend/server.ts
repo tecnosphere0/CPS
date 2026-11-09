@@ -1,4 +1,4 @@
-import express, { Request, Response, NextFunction } from "express";
+﻿import express, { Request, Response, NextFunction } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
@@ -38,6 +38,7 @@ import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 
 import authConfig from "./config/authConfig.js";
 import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
+import { validateSecurityConfig } from "./lib/crypto.js";
 
 dotenv.config();
 
@@ -251,7 +252,7 @@ app.get(
 );
 
 app.get("/", (req: Request, res: Response) => {
-  res.json({ status: "ok", message: "CPS API is running 🚀" });
+  res.json({ status: "ok", message: "CPS API is running ðŸš€" });
 });
 
 /*   404   */
@@ -288,6 +289,9 @@ const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
+    // AUTH 01: validate cryptographic keys before accepting any connections
+    validateSecurityConfig();
+    log.ok("Security config validated");
     await initDB();
     log.ok("DB connected");
 
@@ -316,3 +320,4 @@ if (isMain && process.env.NODE_ENV !== "test") {
 export { AppError };
 export { asyncHandler };
 export default app;
+

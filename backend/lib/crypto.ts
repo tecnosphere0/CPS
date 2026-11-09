@@ -7,26 +7,68 @@
  */
 
 import crypto from "crypto";
+import { validateJwtSecret } from "../config/authConfig.js";
+
+/** Placeholder values in .env.example that must never be used in real environments. */
+const KNOWN_PLACEHOLDERS = new Set([
+  "CHANGE_ME_MUST_BE_64_HEX_CHARS_DO_NOT_USE",
+  "0000000000000000000000000000000000000000000000000000000000000000",
+]);
+
+/**
+ * Validates a hex key string used for HMAC or AES operations.
+ * Throws with a descriptive message on any violation.
+ * @param name   Environment variable name (for error messages)
+ * @param value  The raw string value from process.env
+ * @returns      The decoded 32-byte Buffer
+ */
+export function validateHexKey(name: string, value: string | undefined): Buffer {
+  if (!value || value.trim() === "") {
+    throw new Error(`[BOOT] ${name} is required but not set. Set it to exactly 64 lowercase hex characters.`);
+  }
+  const v = value.trim();
+  if (KNOWN_PLACEHOLDERS.has(v)) {
+    throw new Error(`[BOOT] ${name} contains a known placeholder value. Replace it with a real 64-char hex key.`);
+  }
+  if (!/^[0-9a-f]{64}$/i.test(v)) {
+    throw new Error(
+      `[BOOT] ${name} must be exactly 64 hex characters (got ${v.length} chars). Generate one with: openssl rand -hex 32`
+    );
+  }
+  // Reject all-same-character keys (e.g. all zeros or all 'f')
+  if (new Set(v.toLowerCase().split("")).size === 1) {
+    throw new Error(`[BOOT] ${name} is a weak key (all identical characters). Use a cryptographically random key.`);
+  }
+  return Buffer.from(v, "hex");
+}
+
+/**
+ * validateSecurityConfig — call once at server startup BEFORE listening.
+ * Validates EMAIL_HASH_KEY and EMAIL_ENC_KEY for length, entropy, and distinctness,
+ * and validates JWT_SECRET.
+ * Throws immediately on any violation so the process exits with a clear error.
+ */
+export function validateSecurityConfig(): void {
+  const hashKey = validateHexKey("EMAIL_HASH_KEY", process.env.EMAIL_HASH_KEY);
+  const encKey  = validateHexKey("EMAIL_ENC_KEY",  process.env.EMAIL_ENC_KEY);
+
+  // The two keys must differ — using the same key for HMAC and AES is a security mistake.
+  if (hashKey.equals(encKey)) {
+    throw new Error(
+      "[BOOT] EMAIL_HASH_KEY and EMAIL_ENC_KEY must be different keys. Using the same key for both operations is insecure."
+    );
+  }
+
+  // Validate JWT_SECRET at boot
+  validateJwtSecret();
+}
 
 function getHashKey(): Buffer {
-  const key = process.env.EMAIL_HASH_KEY;
-  if (!key) {
-    throw new Error("EMAIL_HASH_KEY environment variable is required. Please set it in your environment.");
-  }
-  // Accepts 64-char hex string (32 bytes) or raw buffer
-  return Buffer.from(key, "hex");
+  return validateHexKey("EMAIL_HASH_KEY", process.env.EMAIL_HASH_KEY);
 }
 
 function getEncKey(): Buffer {
-  const key = process.env.EMAIL_ENC_KEY;
-  if (!key) {
-    throw new Error("EMAIL_ENC_KEY environment variable is required. Please set it in your environment.");
-  }
-  const buf = Buffer.from(key, "hex");
-  if (buf.length !== 32) {
-    throw new Error(`EMAIL_ENC_KEY must be a 32-byte (64 hex characters) key for AES-256-GCM, got ${buf.length} bytes.`);
-  }
-  return buf;
+  return validateHexKey("EMAIL_ENC_KEY", process.env.EMAIL_ENC_KEY);
 }
 
 /**
