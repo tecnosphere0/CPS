@@ -91,6 +91,26 @@
 ## 4. Automated Tests
 
 All tests run via Jest + Supertest in `backend/tests/`:
+- **Session Revocation, Cookies & CSRF Suite** ([`backend/tests/sessionDefaults.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/sessionDefaults.test.ts)):
+  1. `validateSecurityConfig()` throws if `enableCookieAuth` is false in production.
+  2. `validateSecurityConfig()` throws if `enableCsrfValidation` is false in production.
+  3. `validateSecurityConfig()` throws if `cookies.secure` is false in production.
+  4. `validateSecurityConfig()` passes when all secure defaults are active in production.
+  5. Sets httpOnly SameSite=lax cookie on login.
+  6. Sets session cookie (no Max-Age or Expires) when rememberMe is false/omitted.
+  7. Sets persistent cookie with 8-hour Max-Age when rememberMe is true.
+  8. Omits token from response body when returnTokenInBody is false.
+  9. `GET /api/auth/csrf-token` returns csrfToken and sets CSRF cookie.
+  10. Rejects mutating request with auth cookie when x-csrf-token is missing (403).
+  11. Rejects mutating request with auth cookie when x-csrf-token is invalid (403).
+  12. Accepts mutating request with auth cookie when valid x-csrf-token matches cookie (200).
+  13. Pure Bearer requests without auth cookie bypass CSRF validation (200).
+  14. Rejects token missing tv claim with 401 TOKEN_INVALID.
+  15. Rejects token issued before user logout (tokenVersion mismatch, 401).
+  16. Rejects token issued before user password change (401).
+  17. Rejects token issued before admin changes user password (401).
+  18. Rejects token issued before user deactivation with 403 AUTH_ACCOUNT_DEACTIVATED.
+  19. Rejects token issued before user role change (401).
 - `should successfully log in with email and password, issuing a JWT holding user ID and role, and updating last_login_at (AUTH 01)` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L88-L107))
 - `should return 401 when token is expired` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L250-L260))
 - `should authenticate via cookie, perform POST request with cookie, and logout successfully when cookie auth is enabled` ([`backend/tests/auth.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auth.test.ts#L262-L300))
