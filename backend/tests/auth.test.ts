@@ -92,7 +92,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
   });
 
   describe("1. Token Verification: No token / Tampered token / Expired token", () => {
-    it("should successfully log in with email and password, issuing a JWT holding user ID and role, and updating last_login_at (AUTH 01)", async () => {
+    it("should successfully log in with email and password, issuing a minimal JWT holding { id, tv } (no role or email), and updating last_login_at (AUTH 01)", async () => {
       const email = "superadmin@coreprescribing.co.uk";
       const beforeLoginTime = Date.now();
 
