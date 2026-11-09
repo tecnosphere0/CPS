@@ -91,6 +91,14 @@ describe("AUTH 08: Specific Access Restrictions", () => {
       expect(shouldRedactKey("leaveType")).toBe(false);
       expect(shouldRedactKey("fullName")).toBe(false);
       expect(shouldRedactKey("shiftCount")).toBe(false);
+
+      // Financial, timesheet, and accounting keys must NOT be matched or redacted (Review N7)
+      expect(shouldRedactKey("invoiceBalance")).toBe(false);
+      expect(shouldRedactKey("accountBalance")).toBe(false);
+      expect(shouldRedactKey("bankBalance")).toBe(false);
+      expect(shouldRedactKey("amountDue")).toBe(false);
+      expect(shouldRedactKey("workedHours")).toBe(false);
+      expect(shouldRedactKey("timesheetHours")).toBe(false);
     });
 
     it("should deeply scan and redact nested balances for clinician role", () => {

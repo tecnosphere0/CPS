@@ -124,7 +124,6 @@ app.options("*", cors(corsOptionsDelegate));
 
 /*   BODY PARSER   */
 app.use(express.json({ limit: "10mb" }));
-app.use(leaveBalanceRedactionMiddleware);
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser(process.env.COOKIE_SECRET || process.env.JWT_SECRET));
 app.use(auditContextMiddleware);
@@ -231,7 +230,7 @@ app.use("/api/audit", auditRoutes);
 app.use("/api/clients", clientRoutes);
 app.use("/api/compliance", complianceDocRoutes);
 app.use("/api/clinicians", clinicianRoutes);
-app.use("/api/leaves", leaveRoutes);
+app.use("/api/leaves", leaveBalanceRedactionMiddleware, leaveRoutes);
 app.use("/api/restricted-clinicians", restrictedClinicianRoutes);
 app.use("/api/rota", rotaRoutes);
 app.use("/api/time-entries", timeEntryRoutes);

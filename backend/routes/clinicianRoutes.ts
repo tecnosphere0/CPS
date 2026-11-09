@@ -19,6 +19,7 @@ import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, a
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { upload, handleMulterError } from "../middleware/upload.js";
+import { leaveBalanceRedactionMiddleware } from "../lib/leaveSerializer.js";
 
 import {
   getClinicians,
@@ -213,7 +214,7 @@ router.get("/:id", ...reader, validateParams(idParamSchema), getClinicianById);
  *       401:
  *         description: Unauthorized
  */
-router.get("/me/leave", ...clinicianSelf, getMyLeave);
+router.get("/me/leave", ...clinicianSelf, leaveBalanceRedactionMiddleware, getMyLeave);
 
 /**
  * @swagger
@@ -352,7 +353,7 @@ router.get("/:id/client-history", ...reader, validateParams(idParamSchema), getC
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/leave", ...leaveReader, validateParams(idParamSchema), getLeave);
+router.get("/:id/leave", ...leaveReader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getLeave);
 
 /**
  * @swagger
