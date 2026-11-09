@@ -139,7 +139,7 @@ const __dirname = path.dirname(__filename);
 const uploadsDir = path.resolve(__dirname, "uploads");
 
 app.get("/uploads/:filename(*)", verifyToken, (req: Request, res: Response) => {
-  const rawPath = req.params.filename || "";
+  const rawPath = Array.isArray(req.params.filename) ? req.params.filename.join("/") : String(req.params.filename || "");
   // Path traversal check
   if (rawPath.includes("..") || rawPath.includes("\0")) {
     return res.status(400).json({ success: false, message: "Invalid file path" });
