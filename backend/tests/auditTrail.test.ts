@@ -97,6 +97,7 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
 
   describe("2. Write Operations Produce Audit Records", () => {
     it("should write an audit record when a state-changing action is performed", async () => {
+      app.set("trust proxy", 1);
       const uniqueEmail = `audit.user.${Date.now()}@coreprescribing.co.uk`;
       const testIp = "198.51.100.99";
       const correlationId = `corr-${Date.now()}`;
@@ -143,6 +144,7 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
 
   describe("3. Security Event Auditing: 403 ACCESS_DENIED", () => {
     it("should automatically write an ACCESS_DENIED audit log when a 403 occurs", async () => {
+      app.set("trust proxy", 1);
       const testIp = "198.51.100.105";
 
       // Clinician attempts to access super_admin permissions endpoint
@@ -339,7 +341,7 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
   });
 
   describe("8. Audit Context & Edge Cases Coverage (AUTH 09)", () => {
-    it("getRequestIp: covers context fallback, array x-forwarded-for, remoteAddress, and unknown", () => {
+    it("getRequestIp: covers context fallback, ::ffff: stripping, remoteAddress, and fallback", () => {
       // 1. null req falls back to audit context ip
       const ipFromCtx = auditStorage.run({ ip: "198.51.100.42" } as any, () => getRequestIp(null));
       expect(ipFromCtx).toBe("198.51.100.42");
@@ -348,22 +350,21 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
       const defaultIp = getRequestIp(null);
       expect(defaultIp).toBe("127.0.0.1");
 
-      // 3. array x-forwarded-for
-      const arrayIp = getRequestIp({
-        headers: { "x-forwarded-for": ["203.0.113.195", "10.0.0.1"] },
+      // 3. ::ffff: prefix is stripped from IPv4-mapped IPv6
+      const mappedIp = getRequestIp({
+        ip: "::ffff:203.0.113.195",
       } as any);
-      expect(arrayIp).toBe("203.0.113.195");
+      expect(mappedIp).toBe("203.0.113.195");
 
       // 4. remoteAddress on socket
       const socketIp = getRequestIp({
-        headers: {},
         socket: { remoteAddress: "192.168.1.100" },
       } as any);
       expect(socketIp).toBe("192.168.1.100");
 
-      // 5. unknown fallback
+      // 5. fallback to 127.0.0.1
       const unknownIp = getRequestIp({ headers: {}, socket: {} } as any);
-      expect(unknownIp).toBe("unknown");
+      expect(unknownIp).toBe("127.0.0.1");
     });
 
     it("logAudit: catches Prisma and app_records errors gracefully without throwing", async () => {
@@ -396,6 +397,58 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
 
       // Trigger finish
       finishCallback();
+    });
+  });
+
+  describe("9. Trust Proxy Anti-Spoofing & req.ip Invariant (AUTH 09)", () => {
+    afterEach(() => {
+      app.set("trust proxy", authConfig.trustProxy);
+    });
+
+    it("trust proxy 0: ignores forged X-Forwarded-For header and logs socket address (127.0.0.1)", async () => {
+      app.set("trust proxy", 0);
+      const corr0 = `corr-tp0-${Date.now()}`;
+      const res = await request(app)
+        .get("/api/auth/permissions")
+        .set("Authorization", `Bearer ${clinicianToken}`)
+        .set("x-correlation-id", corr0)
+        .set("X-Forwarded-For", "203.0.113.195, 198.51.100.1");
+      expect(res.status).toBe(403);
+
+      // Brief sleep for unawaited logAudit promise to complete in db
+      await new Promise((r) => setTimeout(r, 100));
+
+      const log = await prisma.auditLog.findFirst({
+        where: {
+          action: "ACCESS_DENIED",
+          after: { path: ["correlationId"], equals: corr0 },
+        },
+      });
+      expect(log).not.toBeNull();
+      expect(log?.ipAddress).toBe("127.0.0.1"); // Ignored forged header!
+    });
+
+    it("trust proxy 1: extracts trusted hop address and ignores forged leftmost IP", async () => {
+      app.set("trust proxy", 1);
+      const corr1 = `corr-tp1-${Date.now()}`;
+      const res = await request(app)
+        .get("/api/auth/permissions")
+        .set("Authorization", `Bearer ${clinicianToken}`)
+        .set("x-correlation-id", corr1)
+        .set("X-Forwarded-For", "203.0.113.195, 198.51.100.77");
+      expect(res.status).toBe(403);
+
+      // Brief sleep for unawaited logAudit promise to complete in db
+      await new Promise((r) => setTimeout(r, 100));
+
+      const log = await prisma.auditLog.findFirst({
+        where: {
+          action: "ACCESS_DENIED",
+          after: { path: ["correlationId"], equals: corr1 },
+        },
+      });
+      expect(log).not.toBeNull();
+      expect(log?.ipAddress).toBe("198.51.100.77"); // Trusted hop, NOT leftmost 203.0.113.195!
     });
   });
 });

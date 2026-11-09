@@ -10,6 +10,8 @@
 
 import { Request, Response, NextFunction } from "express";
 import authConfig from "../config/authConfig.js";
+import { getClientIp } from "../lib/getClientIp.js";
+export { getClientIp };
 
 export interface AttemptRecord {
   count: number;
@@ -42,13 +44,6 @@ const cleanupTimer = setInterval(() => {
 
 if (cleanupTimer.unref) {
   cleanupTimer.unref();
-}
-
-/**
- * Extracts real client IP safely using Express's trust proxy configuration.
- */
-export function getClientIp(req: Request): string {
-  return req.ip || req.socket.remoteAddress || "127.0.0.1";
 }
 
 /**

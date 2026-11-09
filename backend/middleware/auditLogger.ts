@@ -17,6 +17,7 @@ import { v4 as uuidv4 } from "uuid";
 import { getAuditContext, markAuditActionLogged } from "./auditContext.js";
 import { hashEmail } from "../lib/crypto.js";
 import authConfig from "../config/authConfig.js";
+import { getClientIp } from "../lib/getClientIp.js";
 
 const AUDIT_MODEL = "audit_log";
 
@@ -36,14 +37,7 @@ export const getRequestIp = (req?: CustomRequest | null): string => {
     const ctx = getAuditContext();
     return ctx?.ip || "127.0.0.1";
   }
-  const forwarded = req.headers?.["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim())
-    return forwarded.split(",")[0].trim();
-  if (Array.isArray(forwarded) && forwarded.length > 0)
-    return String(forwarded[0]).trim();
-  if (req.ip && req.ip !== "::1") return req.ip;
-  if (req.socket?.remoteAddress) return req.socket.remoteAddress;
-  return "unknown";
+  return getClientIp(req);
 };
 
 export interface AuditLogOptions {

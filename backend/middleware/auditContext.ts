@@ -9,6 +9,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Request, Response, NextFunction } from "express";
 import { v4 as uuidv4 } from "uuid";
+import { getClientIp } from "../lib/getClientIp.js";
 
 export interface AuditContext {
   userId?: string | null;
@@ -64,18 +65,8 @@ export function auditContextMiddleware(req: Request, res: Response, next: NextFu
   const correlationId = (req.headers["x-correlation-id"] as string) || uuidv4();
   res.setHeader("x-correlation-id", correlationId);
 
-  // Extract client IP safely respecting trust proxy configuration
-  const forwarded = req.headers["x-forwarded-for"];
-  let ip = "127.0.0.1";
-  if (typeof forwarded === "string" && forwarded.trim()) {
-    ip = forwarded.split(",")[0].trim();
-  } else if (Array.isArray(forwarded) && forwarded.length > 0) {
-    ip = String(forwarded[0]).trim();
-  } else if (req.ip && req.ip !== "::1") {
-    ip = req.ip;
-  } else if (req.socket?.remoteAddress) {
-    ip = req.socket.remoteAddress;
-  }
+  // Extract client IP safely respecting trust proxy configuration (AUTH 09)
+  const ip = getClientIp(req);
 
   const initialContext: AuditContext = {
     userId: null,
