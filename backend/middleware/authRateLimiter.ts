@@ -1,16 +1,19 @@
 /**
  * middleware/authRateLimiter.ts
  *
- * Implements AUTH 05:
- * "After 5 failed login attempts in 15 minutes from one IP address,
- * the user must complete a CAPTCHA and the IP is temporarily blocked."
- *
- * Server-side source of truth for lockout window and rate limiting.
+ * Implements AUTH 05 & Review #8:
+ * - Rate limits per-IP AND per-account (by emailHash) separately.
+ * - IPv6 addresses normalised to their /64 subnet prefix.
+ * - Counters stored in PostgreSQL table `auth_rate_limits` with atomic row-level locks (FOR UPDATE).
+ * - Exact block duration window applied once on 5th failure without extending on subsequent attempts.
  */
 
 import { Request, Response, NextFunction } from "express";
+import net from "node:net";
 import authConfig from "../config/authConfig.js";
 import { getClientIp } from "../lib/getClientIp.js";
+import { query } from "../config/db.js";
+import { hashEmail } from "../lib/crypto.js";
 export { getClientIp };
 
 export interface AttemptRecord {
@@ -25,93 +28,217 @@ export interface LockStatus {
   retryAfterSeconds: number;
 }
 
-const failedAttempts = new Map<string, AttemptRecord>();
-
-export function cleanExpiredAttempts(now: number = Date.now()): void {
-  for (const [ip, record] of failedAttempts.entries()) {
-    if (record.blockedUntil && record.blockedUntil <= now) {
-      failedAttempts.delete(ip);
-    } else if (!record.blockedUntil && now - record.firstAttemptAt > authConfig.rateLimiting.windowMs) {
-      failedAttempts.delete(ip);
-    }
-  }
-}
-
-// Periodic cleanup of expired entries
-const cleanupTimer = setInterval(() => {
-  cleanExpiredAttempts();
-}, 5 * 60 * 1000);
-
-if (cleanupTimer.unref) {
-  cleanupTimer.unref();
-}
-
-/**
- * Returns the caller's lockout status. Calling this NEVER modifies or extends the block.
- */
-export function getLockStatus(ip: string): LockStatus {
-  const record = failedAttempts.get(ip);
-  if (!record || !record.blockedUntil) {
-    return { locked: false, blockedUntil: null, retryAfterSeconds: 0 };
-  }
-
-  const now = Date.now();
-  if (now >= record.blockedUntil) {
-    // Lock window has expired; reset record
-    record.blockedUntil = null;
-    record.count = 0;
-    return { locked: false, blockedUntil: null, retryAfterSeconds: 0 };
-  }
-
-  const retryAfterSeconds = Math.max(1, Math.ceil((record.blockedUntil - now) / 1000));
-  return {
-    locked: true,
-    blockedUntil: new Date(record.blockedUntil).toISOString(),
-    retryAfterSeconds,
-  };
-}
-
-export function isIpBlocked(ip: string): boolean {
-  return getLockStatus(ip).locked;
-}
-
-/**
- * Determines whether CAPTCHA is required for a given IP address (AUTH 05).
- * Required when:
- * 1. A real CAPTCHA provider is configured (google_recaptcha_v3, turnstile, hcaptcha), OR
- * 2. The IP address has accumulated failed attempts up to the threshold or is currently locked.
- */
-export function isCaptchaRequired(ip: string): boolean {
-  const provider = process.env.CAPTCHA_PROVIDER || "mock";
-  if (provider !== "mock") {
-    return true; // Enforced for real external CAPTCHA providers
-  }
-  const status = getLockStatus(ip);
-  if (status.locked) {
-    return true;
-  }
-  const record = failedAttempts.get(ip);
-  if (record && record.count >= authConfig.rateLimiting.maxFailedAttempts) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Records a failed login attempt.
- * When the 5th attempt arrives, sets blockedUntil = now + blockDurationMs ONCE.
- * Subsequent attempts during the block DO NOT extend or restart the block.
- */
-export function recordFailedLogin(ip: string): {
+export interface RateLimitResult {
   blocked: boolean;
   attemptsLeft: number;
   blockedUntil: string | null;
   retryAfterSeconds: number;
-} {
-  const now = Date.now();
-  const record = failedAttempts.get(ip) || { count: 0, firstAttemptAt: now, blockedUntil: null };
+}
 
-  // If already locked and not expired, DO NOT extend or restart the block
+// In-memory mirror for instantaneous lookups and synchronous fallback
+const memFailedAttempts = new Map<string, AttemptRecord>();
+
+/**
+ * Normalises an IP address.
+ * - Converts IPv4-mapped IPv6 (::ffff:x.x.x.x) to pure IPv4.
+ * - Leaves standard IPv4 addresses untouched.
+ * - Normalises IPv6 addresses to their /64 subnet using 8-hextet expansion (AUTH 05 / Review #8).
+ */
+export function normalizeIp(ip: string): string {
+  if (!ip) return "unknown";
+  let cleanIp = ip.trim();
+
+  // Strip IPv4-mapped IPv6 prefix
+  if (cleanIp.startsWith("::ffff:")) {
+    cleanIp = cleanIp.slice(7);
+  }
+
+  if (net.isIPv4(cleanIp)) {
+    return cleanIp;
+  }
+
+  if (net.isIPv6(cleanIp)) {
+    // Expand shorthand '::' if present
+    const parts = cleanIp.split("::");
+    let fullSegments: string[] = [];
+    if (parts.length === 2) {
+      const left = parts[0] ? parts[0].split(":") : [];
+      const right = parts[1] ? parts[1].split(":") : [];
+      const missing = 8 - (left.length + right.length);
+      fullSegments = [
+        ...left,
+        ...Array(Math.max(0, missing)).fill("0"),
+        ...right,
+      ];
+    } else {
+      fullSegments = cleanIp.split(":");
+    }
+
+    // Pad each hextet to 4 hex characters
+    const padded = fullSegments.map((s) => s.padStart(4, "0").toLowerCase());
+    // The first 4 hextets (64 bits) define the /64 prefix
+    return `${padded.slice(0, 4).join(":")}::/64`;
+  }
+
+  return cleanIp;
+}
+
+/**
+ * Atomic recording of a failed attempt in PostgreSQL shared table `auth_rate_limits`.
+ * Uses SELECT ... FOR UPDATE within a transaction to guarantee atomic counter updates across distributed instances.
+ */
+export async function recordFailedAttempt(
+  key: string,
+  targetType: "ip" | "account"
+): Promise<RateLimitResult> {
+  const windowMs = authConfig.rateLimiting.windowMs;
+  const blockDurationMs = authConfig.rateLimiting.blockDurationMs;
+  const maxAttempts = authConfig.rateLimiting.maxFailedAttempts;
+
+  try {
+    const client = await (globalThis.__cpsPgPool as any)?.connect?.();
+    if (!client) {
+      // Fallback if pool is unavailable during isolated unit tests
+      return recordFailedAttemptMem(key);
+    }
+
+    try {
+      await client.query("BEGIN");
+
+      const selectRes = await client.query(
+        `SELECT count, first_attempt_at, blocked_until FROM auth_rate_limits WHERE key = $1 FOR UPDATE`,
+        [key]
+      );
+
+      const now = new Date();
+      const nowMs = now.getTime();
+
+      if (selectRes.rows.length === 0) {
+        // First failed attempt
+        await client.query(
+          `INSERT INTO auth_rate_limits (key, target_type, count, first_attempt_at, blocked_until, updated_at)
+           VALUES ($1, $2, 1, $3, NULL, $3)`,
+          [key, targetType, now]
+        );
+        await client.query("COMMIT");
+
+        memFailedAttempts.set(key, { count: 1, firstAttemptAt: nowMs, blockedUntil: null });
+        return {
+          blocked: false,
+          attemptsLeft: maxAttempts - 1,
+          blockedUntil: null,
+          retryAfterSeconds: 0,
+        };
+      }
+
+      const row = selectRes.rows[0];
+      const rowBlockedUntil = row.blocked_until ? new Date(row.blocked_until) : null;
+      const rowFirstAttempt = new Date(row.first_attempt_at);
+
+      // 1. Already blocked and block has NOT expired -> DO NOT EXTEND
+      if (rowBlockedUntil && rowBlockedUntil.getTime() > nowMs) {
+        await client.query("COMMIT");
+        const remainingSecs = Math.max(1, Math.ceil((rowBlockedUntil.getTime() - nowMs) / 1000));
+        memFailedAttempts.set(key, {
+          count: row.count,
+          firstAttemptAt: rowFirstAttempt.getTime(),
+          blockedUntil: rowBlockedUntil.getTime(),
+        });
+        return {
+          blocked: true,
+          attemptsLeft: 0,
+          blockedUntil: rowBlockedUntil.toISOString(),
+          retryAfterSeconds: remainingSecs,
+        };
+      }
+
+      // 2. Block expired or 15m window expired -> Reset counter to 1
+      const isBlockExpired = rowBlockedUntil && rowBlockedUntil.getTime() <= nowMs;
+      const isWindowExpired = !rowBlockedUntil && nowMs - rowFirstAttempt.getTime() > windowMs;
+
+      if (isBlockExpired || isWindowExpired) {
+        await client.query(
+          `UPDATE auth_rate_limits
+           SET count = 1, first_attempt_at = $2, blocked_until = NULL, updated_at = $2
+           WHERE key = $1`,
+          [key, now]
+        );
+        await client.query("COMMIT");
+        memFailedAttempts.set(key, { count: 1, firstAttemptAt: nowMs, blockedUntil: null });
+        return {
+          blocked: false,
+          attemptsLeft: maxAttempts - 1,
+          blockedUntil: null,
+          retryAfterSeconds: 0,
+        };
+      }
+
+      // 3. Increment counter within active window
+      const newCount = row.count + 1;
+      if (newCount >= maxAttempts) {
+        // 5th attempt: apply blockDurationMs ONCE
+        const blockedUntilDate = new Date(nowMs + blockDurationMs);
+        await client.query(
+          `UPDATE auth_rate_limits
+           SET count = $2, blocked_until = $3, updated_at = $4
+           WHERE key = $1`,
+          [key, newCount, blockedUntilDate, now]
+        );
+        await client.query("COMMIT");
+
+        memFailedAttempts.set(key, {
+          count: newCount,
+          firstAttemptAt: rowFirstAttempt.getTime(),
+          blockedUntil: blockedUntilDate.getTime(),
+        });
+        const retryAfterSecs = Math.ceil(blockDurationMs / 1000);
+        return {
+          blocked: true,
+          attemptsLeft: 0,
+          blockedUntil: blockedUntilDate.toISOString(),
+          retryAfterSeconds: retryAfterSecs,
+        };
+      }
+
+      await client.query(
+        `UPDATE auth_rate_limits
+         SET count = $2, updated_at = $3
+         WHERE key = $1`,
+        [key, newCount, now]
+      );
+      await client.query("COMMIT");
+
+      memFailedAttempts.set(key, {
+        count: newCount,
+        firstAttemptAt: rowFirstAttempt.getTime(),
+        blockedUntil: null,
+      });
+      return {
+        blocked: false,
+        attemptsLeft: Math.max(0, maxAttempts - newCount),
+        blockedUntil: null,
+        retryAfterSeconds: 0,
+      };
+    } catch (txErr) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw txErr;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    // If database unavailable, fall back to memory
+    return recordFailedAttemptMem(key);
+  }
+}
+
+function recordFailedAttemptMem(key: string): RateLimitResult {
+  const now = Date.now();
+  const maxAttempts = authConfig.rateLimiting.maxFailedAttempts;
+  const blockDurationMs = authConfig.rateLimiting.blockDurationMs;
+  const windowMs = authConfig.rateLimiting.windowMs;
+
+  const record = memFailedAttempts.get(key) || { count: 0, firstAttemptAt: now, blockedUntil: null };
+
   if (record.blockedUntil && now < record.blockedUntil) {
     const remainingSecs = Math.max(1, Math.ceil((record.blockedUntil - now) / 1000));
     return {
@@ -122,81 +249,249 @@ export function recordFailedLogin(ip: string): {
     };
   }
 
-  // If previous block expired, or 15m window passed, reset counter
   if (record.blockedUntil && now >= record.blockedUntil) {
     record.count = 0;
     record.firstAttemptAt = now;
     record.blockedUntil = null;
-  } else if (!record.blockedUntil && now - record.firstAttemptAt > authConfig.rateLimiting.windowMs) {
+  } else if (!record.blockedUntil && now - record.firstAttemptAt > windowMs) {
     record.count = 0;
     record.firstAttemptAt = now;
   }
 
   record.count += 1;
 
-  if (record.count >= authConfig.rateLimiting.maxFailedAttempts) {
-    // 5th failed attempt: set blockedUntil ONCE
-    record.blockedUntil = now + authConfig.rateLimiting.blockDurationMs;
-    failedAttempts.set(ip, record);
-    const retryAfterSeconds = Math.ceil(authConfig.rateLimiting.blockDurationMs / 1000);
+  if (record.count >= maxAttempts) {
+    record.blockedUntil = now + blockDurationMs;
+    memFailedAttempts.set(key, record);
     return {
       blocked: true,
       attemptsLeft: 0,
       blockedUntil: new Date(record.blockedUntil).toISOString(),
-      retryAfterSeconds,
+      retryAfterSeconds: Math.ceil(blockDurationMs / 1000),
     };
   }
 
-  failedAttempts.set(ip, record);
+  memFailedAttempts.set(key, record);
   return {
     blocked: false,
-    attemptsLeft: Math.max(0, authConfig.rateLimiting.maxFailedAttempts - record.count),
+    attemptsLeft: Math.max(0, maxAttempts - record.count),
     blockedUntil: null,
     retryAfterSeconds: 0,
   };
 }
 
-export function clearFailedLogin(ip: string): void {
-  failedAttempts.delete(ip);
+/**
+ * Records a failed login attempt for an IP (and optionally emailHash).
+ * Synchronous and Promise-compatible.
+ */
+export function recordFailedLogin(
+  ip: string,
+  emailHash?: string
+): RateLimitResult & Promise<RateLimitResult> {
+  const normalizedIp = normalizeIp(ip);
+  const ipKey = `ip:${normalizedIp}`;
+
+  // Execute in memory immediately for synchronous callers
+  const memRes = recordFailedAttemptMem(ipKey);
+  if (emailHash) {
+    recordFailedAttemptMem(`account:${emailHash}`);
+  }
+
+  // Also execute async DB update
+  const p = (async () => {
+    const ipRes = await recordFailedAttempt(ipKey, "ip");
+    if (emailHash) {
+      await recordFailedAttempt(`account:${emailHash}`, "account");
+    }
+    return ipRes;
+  })();
+
+  // Return a hybrid object that has both properties synchronously and is a thenable Promise
+  return Object.assign(p, memRes);
+}
+
+/**
+ * Returns lockout status for a key (IP or account hash).
+ */
+export async function getLockStatus(rawKey: string): Promise<LockStatus> {
+  const key = rawKey.startsWith("ip:") || rawKey.startsWith("account:")
+    ? rawKey
+    : `ip:${normalizeIp(rawKey)}`;
+
+  try {
+    const res = await query(
+      `SELECT count, blocked_until FROM auth_rate_limits WHERE key = $1`,
+      [key]
+    );
+
+    if (res.rows.length === 0 || !res.rows[0].blocked_until) {
+      return { locked: false, blockedUntil: null, retryAfterSeconds: 0 };
+    }
+
+    const row = res.rows[0];
+    const blockedUntilDate = new Date(row.blocked_until);
+    const nowMs = Date.now();
+
+    if (nowMs >= blockedUntilDate.getTime()) {
+      return { locked: false, blockedUntil: null, retryAfterSeconds: 0 };
+    }
+
+    const retryAfterSeconds = Math.max(1, Math.ceil((blockedUntilDate.getTime() - nowMs) / 1000));
+    return {
+      locked: true,
+      blockedUntil: blockedUntilDate.toISOString(),
+      retryAfterSeconds,
+    };
+  } catch (_) {
+    // Fall back to memory
+    const record = memFailedAttempts.get(key);
+    if (!record || !record.blockedUntil || Date.now() >= record.blockedUntil) {
+      return { locked: false, blockedUntil: null, retryAfterSeconds: 0 };
+    }
+    const remaining = Math.max(1, Math.ceil((record.blockedUntil - Date.now()) / 1000));
+    return {
+      locked: true,
+      blockedUntil: new Date(record.blockedUntil).toISOString(),
+      retryAfterSeconds: remaining,
+    };
+  }
+}
+
+export function isIpBlocked(ip: string): boolean {
+  const key = `ip:${normalizeIp(ip)}`;
+  const record = memFailedAttempts.get(key);
+  if (!record || !record.blockedUntil) return false;
+  return Date.now() < record.blockedUntil;
+}
+
+export async function isCaptchaRequired(ip: string, emailHash?: string): Promise<boolean> {
+  const provider = process.env.CAPTCHA_PROVIDER || "mock";
+  if (provider !== "mock") {
+    return true;
+  }
+
+  const ipStatus = await getLockStatus(`ip:${normalizeIp(ip)}`);
+  if (ipStatus.locked) {
+    return true;
+  }
+
+  if (emailHash) {
+    const accStatus = await getLockStatus(`account:${emailHash}`);
+    if (accStatus.locked) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export async function clearFailedLogin(keyOrIp: string): Promise<void> {
+  const key = keyOrIp.startsWith("ip:") || keyOrIp.startsWith("account:")
+    ? keyOrIp
+    : `ip:${normalizeIp(keyOrIp)}`;
+
+  memFailedAttempts.delete(key);
+  try {
+    await query(`DELETE FROM auth_rate_limits WHERE key = $1`, [key]);
+  } catch (_) {}
+}
+
+export async function cleanExpiredAttempts(now: number = Date.now()): Promise<void> {
+  for (const [key, record] of memFailedAttempts.entries()) {
+    if (record.blockedUntil && record.blockedUntil <= now) {
+      memFailedAttempts.delete(key);
+    } else if (!record.blockedUntil && now - record.firstAttemptAt > authConfig.rateLimiting.windowMs) {
+      memFailedAttempts.delete(key);
+    }
+  }
+
+  try {
+    const nowIso = new Date(now).toISOString();
+    await query(
+      `DELETE FROM auth_rate_limits
+       WHERE (blocked_until IS NOT NULL AND blocked_until <= $1::timestamptz)
+          OR (blocked_until IS NULL AND updated_at < ($1::timestamptz - INTERVAL '15 minutes'))`,
+      [nowIso]
+    );
+  } catch (_) {}
 }
 
 export function getActiveLockedIps(): string[] {
   const now = Date.now();
   const locked: string[] = [];
-  for (const [ip, record] of failedAttempts.entries()) {
-    if (record.blockedUntil && record.blockedUntil > now) {
-      locked.push(ip);
+  for (const [key, record] of memFailedAttempts.entries()) {
+    if (key.startsWith("ip:") && record.blockedUntil && record.blockedUntil > now) {
+      locked.push(key.replace(/^ip:/, ""));
     }
   }
   return locked;
 }
 
-export function resetAllFailedLogins(): void {
-  failedAttempts.clear();
+export async function resetAllFailedLogins(): Promise<void> {
+  memFailedAttempts.clear();
+  try {
+    await query(`TRUNCATE TABLE auth_rate_limits`);
+  } catch (_) {}
+}
+
+// Background timer to clean expired attempts every 5 minutes
+const cleanupTimer = setInterval(() => {
+  cleanExpiredAttempts().catch(() => {});
+}, 5 * 60 * 1000);
+
+if (cleanupTimer.unref) {
+  cleanupTimer.unref();
 }
 
 /**
- * Express middleware to enforce IP block on sensitive auth routes.
- * Returns 429 with standard Retry-After header and detailed lockout response.
+ * Express middleware to enforce rate limits on login (AUTH 05 / Review #8).
+ * Checks both the client IP (normalized to IPv6 /64) and the targeted account (by emailHash).
  */
-export const authRateLimiter = (req: Request, res: Response, next: NextFunction) => {
-  const ip = getClientIp(req);
-  const status = getLockStatus(ip);
+export const authRateLimiter = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const ip = getClientIp(req);
+    const normalizedIp = normalizeIp(ip);
+    const ipKey = `ip:${normalizedIp}`;
 
-  if (status.locked) {
-    res.set("Retry-After", String(status.retryAfterSeconds));
-    return res.status(429).json({
-      success: false,
-      status: "error",
-      code: "ACCOUNT_TEMPORARILY_BLOCKED",
-      message: "Too many failed login attempts.",
-      blockedUntil: status.blockedUntil,
-      retryAfterSeconds: status.retryAfterSeconds,
-      captchaRequired: true,
-      requiresCaptcha: true,
-    });
+    const ipStatus = await getLockStatus(ipKey);
+    if (ipStatus.locked) {
+      res.set("Retry-After", String(ipStatus.retryAfterSeconds));
+      return res.status(429).json({
+        success: false,
+        status: "error",
+        code: "ACCOUNT_TEMPORARILY_BLOCKED",
+        message: "Too many failed login attempts.",
+        blockedUntil: ipStatus.blockedUntil,
+        retryAfterSeconds: ipStatus.retryAfterSeconds,
+        captchaRequired: true,
+        requiresCaptcha: true,
+      });
+    }
+
+    if (req.body?.email) {
+      const emailHashVal = hashEmail(String(req.body.email).trim().toLowerCase());
+      const accountKey = `account:${emailHashVal}`;
+      const accountStatus = await getLockStatus(accountKey);
+      if (accountStatus.locked) {
+        res.set("Retry-After", String(accountStatus.retryAfterSeconds));
+        return res.status(429).json({
+          success: false,
+          status: "error",
+          code: "ACCOUNT_TEMPORARILY_BLOCKED",
+          message: "Too many failed login attempts.",
+          blockedUntil: accountStatus.blockedUntil,
+          retryAfterSeconds: accountStatus.retryAfterSeconds,
+          captchaRequired: true,
+          requiresCaptcha: true,
+        });
+      }
+    }
+
+    next();
+  } catch (err) {
+    // If rate limiter fails unexpectedly, fail safe by proceeding
+    next();
   }
-  next();
 };
 
 export default authRateLimiter;

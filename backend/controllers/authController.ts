@@ -19,7 +19,7 @@ import { getRequestIp, logAudit, logAuditTx } from "../middleware/auditLogger.js
 import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
 import authConfig from "../config/authConfig.js";
 import { setCsrfCookie, clearCsrfCookie, generateCsrfToken } from "../middleware/csrf.js";
-import { recordFailedLogin, clearFailedLogin, getClientIp, getLockStatus, isCaptchaRequired } from "../middleware/authRateLimiter.js";
+import { recordFailedLogin, recordFailedAttempt, clearFailedLogin, getClientIp, normalizeIp, getLockStatus, isCaptchaRequired } from "../middleware/authRateLimiter.js";
 import { sendWelcomeEmail } from "../utils/sendEmail.js";
 import {
   resolveClinicianIdForUser,
@@ -126,9 +126,12 @@ export const login = async (req: Request, res: Response) => {
 
     const clientIp = getClientIp(req);
 
-    // Provider-agnostic CAPTCHA verification (AUTH 05)
-    // Invoked only when required (IP hit threshold or real provider enabled) or when token is submitted
-    if (isCaptchaRequired(clientIp) || recaptchaToken) {
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const emailHashVal = hashEmail(normalizedEmail);
+
+    // Provider-agnostic CAPTCHA verification (AUTH 05 / Review #8)
+    // Invoked only when required (IP or account hit threshold or real provider enabled) or when token is submitted
+    if ((await isCaptchaRequired(clientIp, emailHashVal)) || recaptchaToken) {
       const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
       if (!captchaValid) {
         await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
@@ -138,9 +141,6 @@ export const login = async (req: Request, res: Response) => {
         return res.status(400).json({ message: "CAPTCHA verification failed. Please try again." });
       }
     }
-
-    const normalizedEmail = String(email).trim().toLowerCase();
-    const emailHashVal = hashEmail(normalizedEmail);
 
     // Query user from local PostgreSQL users table using email_hash (AUTH 01, AUTH 13)
     const user = await prisma.user.findFirst({
@@ -157,22 +157,29 @@ export const login = async (req: Request, res: Response) => {
     const passwordMatches = await bcrypt.compare(String(password), hashToCompare);
 
     if (!user || !passwordMatches) {
-      const { blocked, attemptsLeft, blockedUntil, retryAfterSeconds } = recordFailedLogin(clientIp);
+      const ipKey = `ip:${normalizeIp(clientIp)}`;
+      const accountKey = `account:${emailHashVal}`;
+
+      const ipResult = await recordFailedAttempt(ipKey, "ip");
+      const accountResult = await recordFailedAttempt(accountKey, "account");
+
+      const isBlocked = ipResult.blocked || accountResult.blocked;
+      const minAttemptsLeft = Math.min(ipResult.attemptsLeft, accountResult.attemptsLeft);
+      const blockedUntil = ipResult.blockedUntil || accountResult.blockedUntil || null;
+      const retryAfterSeconds = Math.max(ipResult.retryAfterSeconds, accountResult.retryAfterSeconds || 0);
 
       await logAudit(req, "LOGIN_FAILED", "User", {
-        detail: `Failed login attempt (Attempts left: ${attemptsLeft})`,
+        detail: `Failed login attempt (Attempts left: ${minAttemptsLeft})`,
         status: "fail",
       });
 
-      // Attempts 1 to 5 return 401 with remaining attempts.
-      // On the 5th attempt, blocked is set to true for future requests; 6th attempt returns 429.
       return res.status(401).json({
         message: "Invalid email or password",
-        attemptsLeft,
-        blocked: Boolean(blocked),
-        blockedUntil: blockedUntil || null,
-        retryAfterSeconds: retryAfterSeconds || 0,
-        captchaRequired: Boolean(blocked) || attemptsLeft === 0,
+        attemptsLeft: minAttemptsLeft,
+        blocked: Boolean(isBlocked),
+        blockedUntil,
+        retryAfterSeconds,
+        captchaRequired: Boolean(isBlocked) || minAttemptsLeft === 0,
       });
     }
 
@@ -188,8 +195,9 @@ export const login = async (req: Request, res: Response) => {
       });
     }
 
-    // Clear failed login tracking for this IP
-    clearFailedLogin(clientIp);
+    // Clear failed login tracking for this IP and account (AUTH 05 / Review #8)
+    await clearFailedLogin(`ip:${normalizeIp(clientIp)}`);
+    await clearFailedLogin(`account:${emailHashVal}`);
 
     // Update lastLoginAt
     const updatedUser = await prisma.user.update({
@@ -248,9 +256,9 @@ export const login = async (req: Request, res: Response) => {
 };
 
 /* ── GET /api/auth/lock-status ────────────────────────────────────── */
-export const getLockStatusHandler = (req: Request, res: Response) => {
+export const getLockStatusHandler = async (req: Request, res: Response) => {
   const clientIp = getClientIp(req);
-  const status = getLockStatus(clientIp);
+  const status = await getLockStatus(clientIp);
   return res.json(status);
 };
 

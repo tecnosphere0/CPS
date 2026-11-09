@@ -614,3 +614,17 @@ model RolePermission {
   @@index([roleId], map: "idx_role_permissions_role_id")
   @@map("role_permissions")
 }
+
+
+model AuthRateLimit {
+  key            String    @id @db.VarChar(255)
+  targetType     String    @map("target_type") @db.VarChar(20)
+  count          Int       @default(1)
+  firstAttemptAt DateTime  @default(now()) @map("first_attempt_at") @db.Timestamptz(6)
+  blockedUntil   DateTime? @map("blocked_until") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([blockedUntil], map: "idx_auth_rate_limits_blocked_until")
+  @@index([updatedAt], map: "idx_auth_rate_limits_updated_at")
+  @@map("auth_rate_limits")
+}

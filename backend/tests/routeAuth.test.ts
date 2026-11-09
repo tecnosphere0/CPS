@@ -54,7 +54,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
 
   beforeAll(async () => {
     for (const role of ROLES) {
-      const u = await prisma.user.findFirst({ where: { role } });
+      const u = await prisma.user.findFirst({ where: { role, isActive: true } });
       if (u) {
         tokens[role] = jwt.sign(
           {
