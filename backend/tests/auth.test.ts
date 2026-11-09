@@ -1087,6 +1087,29 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       }
     });
 
+    it("PUT /api/auth/users/:id: rejects weak password 'abcdef' (400) and bumps tokenVersion on compliant password change (Review N5)", async () => {
+      // 1. Weak password rejected with 400
+      const resWeak = await request(app)
+        .put(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ password: "abcdef" });
+      expect(resWeak.status).toBe(400);
+
+      // 2. Fetch current tokenVersion
+      const userBefore = await prisma.user.findUnique({ where: { id: createdUserId } });
+      const tvBefore = userBefore?.tokenVersion ?? 0;
+
+      // 3. Compliant password updates user and bumps tokenVersion
+      const resValid = await request(app)
+        .put(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ password: testPassword });
+      expect(resValid.status).toBe(200);
+
+      const userAfter = await prisma.user.findUnique({ where: { id: createdUserId } });
+      expect(userAfter?.tokenVersion).toBe(tvBefore + 1);
+    });
+
     it("PUT /api/auth/users/:id/password: admin changes user password and handles validation", async () => {
       // Short password -> 400
       const resShort = await request(app)
