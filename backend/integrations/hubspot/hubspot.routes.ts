@@ -5,6 +5,7 @@ import { allowRoles } from "../../middleware/roleCheck.js";
 import { getHubSpotStatus, retryDeadLetterJob } from "./hubspot.controller.js";
 import { processHubSpotJobs } from "./hubspot.processor.js";
 import { safeEqualSecret } from "../../lib/safeEqualSecret.js";
+import { sendServerError } from "../../lib/sendServerError.js";
 
 const router = Router();
 
@@ -31,7 +32,7 @@ router.get("/cron/sync", async (req, res) => {
     const count = await processHubSpotJobs();
     res.json({ success: true, processed: count });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    return sendServerError(req, res, err, "cronSync");
   }
 });
 

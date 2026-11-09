@@ -648,7 +648,7 @@ export const getHierarchy = async (req: Request, res: Response) => {
     // @ts-ignore
     console.error("getHierarchy ERROR:", err.message, err.stack);
     // @ts-ignore
-    res.status(500).json({ message: "Failed to load hierarchy", detail: err.message });
+    res.status(500).json({ message: "Failed to load hierarchy" });
   }
 };
 
@@ -896,7 +896,7 @@ export const getPCNById = async (req: Request, res: Response) => {
     // @ts-ignore
     console.error("getPCNById ERROR:", err.message, err.stack);
     // @ts-ignore
-    res.status(500).json({ message: "Failed to fetch PCN", detail: err.message });
+    res.status(500).json({ message: "Failed to fetch PCN" });
   }
 };
 

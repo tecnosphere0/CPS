@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import * as xeroService from "../services/xeroService.js";
 import { query } from "../config/db.js";
 import crypto from "crypto";
+import { sendServerError } from "../lib/sendServerError.js";
 
 // Helper for normalize
 function normalizeName(name: string | null | undefined): string {
@@ -15,7 +16,7 @@ export async function connectXero(req: Request, res: Response) {
     const url = await xeroService.getAuthUrl(state);
     res.json({ url });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "connectXero");
   }
 }
 
@@ -30,7 +31,7 @@ export async function callbackXero(req: Request, res: Response) {
 
     res.redirect(`${process.env.FRONTEND_URL || "http://localhost:5173"}/dashboard/xero`);
   } catch (error: any) {
-    res.status(500).send(`Failed to connect to Xero: ${error.message}`);
+    return sendServerError(req, res, error, "callbackXero");
   }
 }
 
@@ -52,7 +53,7 @@ export async function getXeroStatus(req: Request, res: Response) {
       isValid,
     });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getXeroStatus");
   }
 }
 
@@ -62,7 +63,7 @@ export async function disconnectXero(req: Request, res: Response) {
     await xeroService.disconnectXero(userId);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "disconnectXero");
   }
 }
 
@@ -71,7 +72,7 @@ export async function getContacts(req: Request, res: Response) {
     const contacts = await xeroService.getContacts();
     res.json(contacts);
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getContacts");
   }
 }
 
@@ -153,7 +154,7 @@ export async function getSyncStatus(req: Request, res: Response) {
       }
     });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getSyncStatus");
   }
 }
 
@@ -179,7 +180,7 @@ export async function syncContact(req: Request, res: Response) {
 
     res.json({ success: true, contact });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "syncContact");
   }
 }
 
@@ -200,6 +201,6 @@ export async function getAuditLog(req: Request, res: Response) {
 
     res.json(logs);
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getAuditLog");
   }
 }

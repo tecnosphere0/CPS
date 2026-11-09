@@ -13,6 +13,7 @@
 
 import { Request, Response, NextFunction } from "express";
 import { query } from "../config/db.js";
+import { sendServerError } from "../lib/sendServerError.js";
 
 const AUDIT_MODEL = "audit_log";
 
@@ -115,7 +116,6 @@ export const getAuditLogs = async (req: Request, res: Response, next: NextFuncti
       pagination: { total, page, limit, pages: Math.ceil(total / limit) },
     });
   } catch (err: any) {
-    console.error("getAuditLogs ERROR:", err.message);
-    return res.status(500).json({ message: err.message });
+    return sendServerError(req, res, err, "getAuditLogs");
   }
 };

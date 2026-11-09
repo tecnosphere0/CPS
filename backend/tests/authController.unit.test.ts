@@ -62,7 +62,7 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     expect(lastRes.body.message).toContain("Too many failed login attempts");
   });
 
-  it("getAllUsers: lines 285-286 catch block handles unexpected error", async () => {
+  it("getAllUsers: lines 285-286 catch block handles unexpected error and sanitizes message", async () => {
     jest.spyOn(prisma.user, "findMany").mockRejectedValue(new Error("DB findMany error"));
     const req: any = { query: {} };
     const res = mockRes();
@@ -70,8 +70,13 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     await getAllUsers(req, res);
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "DB findMany error" })
+      expect.objectContaining({
+        message: "An internal server error occurred. Please contact support.",
+        correlationId: expect.any(String),
+      })
     );
+    const sentJson = res.json.mock.calls[0][0];
+    expect(JSON.stringify(sentJson)).not.toContain("DB findMany error");
   });
 
   it("login: line 119 returns 400 when email or password is empty", async () => {
@@ -354,23 +359,39 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     );
   });
 
-  it("reactivateUser: catch block handles unexpected database error (lines 558-559)", async () => {
-    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Reactivate DB error"));
+  it("reactivateUser: catch block handles unexpected database error and sanitizes message", async () => {
+    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("PrismaClientKnownRequestError: Table users does not exist in schema"));
     const req: any = { params: { id: "mock-id" }, headers: {}, socket: { remoteAddress: "127.0.0.1" } };
     const res = mockRes();
 
     await reactivateUser(req, res);
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: "Reactivate DB error" }));
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "An internal server error occurred. Please contact support.",
+        correlationId: expect.any(String),
+      })
+    );
+    const sent = JSON.stringify(res.json.mock.calls[0][0]);
+    expect(sent).not.toContain("PrismaClientKnownRequestError");
+    expect(sent).not.toContain("Table users");
   });
 
-  it("exportUserData: catch block handles unexpected error (lines 655-656)", async () => {
-    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Export DB error"));
+  it("exportUserData: catch block handles unexpected error and sanitizes message", async () => {
+    jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("FATAL: password authentication failed for user postgres"));
     const req: any = { params: { id: "mock-id" }, headers: {}, socket: { remoteAddress: "127.0.0.1" } };
     const res = mockRes();
 
     await exportUserData(req, res);
     expect(res.status).toHaveBeenCalledWith(500);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ message: "Export DB error" }));
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "An internal server error occurred. Please contact support.",
+        correlationId: expect.any(String),
+      })
+    );
+    const sent = JSON.stringify(res.json.mock.calls[0][0]);
+    expect(sent).not.toContain("password authentication failed");
+    expect(sent).not.toContain("postgres");
   });
 });

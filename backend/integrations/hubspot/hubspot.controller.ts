@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { validateHubSpotConfig } from './hubspot.config.js';
 import { query } from '../../config/db.js';
 import { hubspotClient } from './hubspot.client.js';
+import { sendServerError } from '../../lib/sendServerError.js';
 
 async function validateHubSpotProperties() {
   const requiredCompanyProps = [
@@ -147,6 +148,6 @@ export async function retryDeadLetterJob(req: Request, res: Response) {
 
     res.json({ success: true, message: 'Jobs requeued successfully.', count: result.rowCount });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    return sendServerError(req, res, err, "retryDeadLetterJob");
   }
 }

@@ -12,6 +12,7 @@ import {
   seedDefaultRolesAndPermissions,
 } from "../services/rolePermissionService.js";
 import { logger } from "../lib/logger.js";
+import { sendServerError } from "../lib/sendServerError.js";
 
 /**
  * GET /api/auth/permissions
@@ -22,8 +23,7 @@ export async function getPermissions(req: Request, res: Response) {
     const roles = await getAllRolesWithPermissions();
     return res.status(200).json({ success: true, roles });
   } catch (error: any) {
-    logger.error({ err: error }, "[getPermissions ERROR]");
-    return res.status(500).json({ success: false, message: error.message });
+    return sendServerError(req, res, error, "getPermissions");
   }
 }
 
@@ -43,8 +43,10 @@ export async function putRolePermissions(req: Request, res: Response) {
       role: updatedRole,
     });
   } catch (error: any) {
-    logger.error({ err: error }, "[putRolePermissions ERROR]");
     const status = error.statusCode || 500;
+    if (status >= 500) {
+      return sendServerError(req, res, error, "putRolePermissions");
+    }
     return res.status(status).json({ success: false, message: error.message });
   }
 }
@@ -63,8 +65,10 @@ export async function postRole(req: Request, res: Response) {
       role: newRole,
     });
   } catch (error: any) {
-    logger.error({ err: error }, "[postRole ERROR]");
     const status = error.statusCode || 500;
+    if (status >= 500) {
+      return sendServerError(req, res, error, "postRole");
+    }
     return res.status(status).json({ success: false, message: error.message });
   }
 }
@@ -85,7 +89,6 @@ export async function seedPermissions(req: Request, res: Response) {
         : "Canonical roles and permissions seeded successfully (customizations preserved)",
     });
   } catch (error: any) {
-    logger.error({ err: error }, "[seedPermissions ERROR]");
-    return res.status(500).json({ success: false, message: error.message });
+    return sendServerError(req, res, error, "seedPermissions");
   }
 }

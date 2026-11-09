@@ -27,6 +27,7 @@ import {
   unlinkUserFromClinician,
 } from "../lib/clinicianLink.js";
 import { verifyCaptcha } from "../lib/captcha/index.js";
+import { sendServerError } from "../lib/sendServerError.js";
 
 const PASSWORD_ROUNDS = 12;
 // Constant-work dummy bcrypt hash for unknown email timing attack mitigation (AUTH 01)
@@ -242,8 +243,7 @@ export const login = async (req: Request, res: Response) => {
 
     return res.status(200).json(responseBody);
   } catch (error: any) {
-    logger.error({ err: error }, "[login ERROR]");
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "login");
   }
 };
 
@@ -314,8 +314,7 @@ export const getAllUsers = async (req: Request, res: Response) => {
 
     return res.json({ success: true, users: formattedUsers });
   } catch (error: any) {
-    logger.error({ err: error }, "[getAllUsers ERROR]");
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getAllUsers");
   }
 };
 
@@ -334,8 +333,7 @@ export const getUserById = async (req: Request, res: Response) => {
     }
     return res.json({ success: true, user: safe });
   } catch (error: any) {
-    logger.error({ err: error }, "[getUserById ERROR]");
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getUserById");
   }
 };
 
@@ -415,8 +413,7 @@ export const createUser = async (req: Request, res: Response) => {
     }
     return res.status(201).json({ success: true, user: safe });
   } catch (error: any) {
-    logger.error({ err: error }, "[createUser ERROR]");
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "createUser");
   }
 };
 
@@ -510,8 +507,7 @@ export const updateUser = async (req: Request, res: Response) => {
     }
     return res.json({ success: true, user: safe });
   } catch (error: any) {
-    logger.error({ err: error }, "[updateUser ERROR]");
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "updateUser");
   }
 };
 
@@ -560,8 +556,7 @@ export const deactivateUser = async (req: Request, res: Response) => {
       user: sanitizeUser(updated),
     });
   } catch (error: any) {
-    logger.error({ err: error }, "[deactivateUser ERROR]");
-    return res.status(500).json({ success: false, message: error.message });
+    return sendServerError(req, res, error, "deactivateUser");
   }
 };
 
@@ -610,8 +605,7 @@ export const reactivateUser = async (req: Request, res: Response) => {
       user: sanitizeUser(updated),
     });
   } catch (error: any) {
-    logger.error({ err: error }, "[reactivateUser ERROR]");
-    return res.status(500).json({ success: false, message: error.message });
+    return sendServerError(req, res, error, "reactivateUser");
   }
 };
 
@@ -707,8 +701,7 @@ export const exportUserData = async (req: Request, res: Response) => {
       data: exportBundle,
     });
   } catch (error: any) {
-    logger.error({ err: error }, "[exportUserData ERROR]");
-    return res.status(500).json({ success: false, message: error.message });
+    return sendServerError(req, res, error, "exportUserData");
   }
 };
 
@@ -767,8 +760,7 @@ export const anonymiseUser = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "User anonymised successfully" });
   } catch (error: any) {
-    logger.error({ err: error }, "[anonymiseUser ERROR]");
-    return res.status(500).json({ success: false, message: error.message });
+    return sendServerError(req, res, error, "anonymiseUser");
   }
 };
 
@@ -813,8 +805,7 @@ export const changePassword = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "Password changed successfully" });
   } catch (error: any) {
-    logger.error({ err: error }, "[changePassword ERROR]");
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "changePassword");
   }
 };
 
@@ -849,7 +840,6 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
 
     return res.json({ success: true, message: "Password updated successfully" });
   } catch (error: any) {
-    logger.error({ err: error }, "[adminChangeUserPassword ERROR]");
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "adminChangeUserPassword");
   }
 };
