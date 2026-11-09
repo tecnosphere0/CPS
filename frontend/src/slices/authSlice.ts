@@ -10,8 +10,8 @@ export interface AuthState {
 
 const initialState: AuthState = {
   user: storage.getUser(),
-  token: storage.getToken(),
-  initialized: true,
+  token: null,
+  initialized: false,
 };
 
 const authSlice = createSlice({

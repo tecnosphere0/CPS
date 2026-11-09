@@ -50,6 +50,16 @@
   - `rememberMe: true`: Sets persistent cookie with `maxAge: 8 * 60 * 60 * 1000` (8 hours).
 - **Body Token Sanitization**: Token is omitted from login JSON response body by default (`returnTokenInBody: false`), unless opted in via `AUTH_RETURN_TOKEN_IN_BODY=true` (e.g. for backend API integration tests).
 
+### Frontend Zero Token Storage & CSRF Integration
+- **Zero Token Storage**: `storage.getToken()` returns `null`; `cps_token` is never persisted in `localStorage` or `sessionStorage`. Stored user objects are stripped of any credentials or secrets.
+- **`withCredentials: true`**: Configured globally in `frontend/src/services/api/client.ts` for all axios requests.
+- **In-Memory CSRF**: CSRF tokens retrieved via `GET /api/auth/csrf-token` are cached strictly in JavaScript memory (`inMemoryCsrfToken`).
+- **CSRF Request Header**: Mutating requests (`POST`, `PUT`, `PATCH`, `DELETE`) automatically attach `x-csrf-token`.
+- **Automatic CSRF Retry**: If a mutating request returns 403 `CSRF_TOKEN_INVALID`, `client.ts` fetches a fresh CSRF token once and replays the request once.
+- **Session Bootstrap (`/me`)**: `AuthProvider` calls `getCsrfToken()` and `authService.getMe()` on application mount to hydrate session state from httpOnly cookies.
+- **401 Handling**: 401 on non-login/non-lock-status requests clears user state and redirects to `/login?expired=1` without looping.
+- **Remember Me**: `Login.tsx` sends `rememberMe` boolean to backend.
+
 | Spec Bullet | Implementation | File & Line References |
 | :--- | :--- | :--- |
 | **JWT Signing & AWS Secret** | Tokens are signed using `jwt.sign` with `process.env.JWT_SECRET` (managed secret in AWS Secrets Manager). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L95-L99) |
@@ -57,6 +67,7 @@
 | **Secure Cookie Defaults** | `enableCookieAuth: true`, `enableCsrfValidation: true`, `cookies.secure: NODE_ENV === 'production'`, `cookies.sameSite: 'lax'`, `path: '/'`. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L40-L75) |
 | **Stateful Invalidation (`tokenVersion`)** | `verifyToken` checks `user.tokenVersion === decoded.tv` on every request. Rejects revoked sessions with 401 `TOKEN_INVALID`. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L50-L100) |
 | **Logout Endpoint** | `POST /api/auth/logout` increments `tokenVersion`, clears auth and CSRF cookies, records audit event, and returns standard success response. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L250-L280) |
+| **Frontend Zero Token Storage** | `storage.getToken()` returns `null`, `apiClient` uses `withCredentials: true`, CSRF memory caching and retry. | [`frontend/src/services/api/client.ts`](file:///d:/CPS/cps-intranet/frontend/src/services/api/client.ts) |
 
 ---
 

@@ -2,7 +2,8 @@ import apiClient from "./client";
 import { AxiosResponse, AxiosRequestConfig } from "axios";
 
 export interface AuthLoginResponse {
-  token: string;
+  token?: string;
+  csrfToken?: string;
   user: Record<string, unknown>;
 }
 
@@ -19,8 +20,13 @@ export interface UserData {
 }
 
 export const authService = {
-  login: (email: string, password: string, recaptchaToken?: string): Promise<AxiosResponse<AuthLoginResponse>> =>
-    apiClient.post("/auth/login", { email, password, recaptchaToken }),
+  login: (
+    email: string,
+    password: string,
+    recaptchaToken?: string,
+    rememberMe?: boolean
+  ): Promise<AxiosResponse<AuthLoginResponse>> =>
+    apiClient.post("/auth/login", { email, password, recaptchaToken, rememberMe }),
 
   getLockStatus: (): Promise<AxiosResponse<LockStatusResponse>> => apiClient.get("/auth/lock-status"),
 

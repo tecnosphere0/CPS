@@ -100,7 +100,7 @@ const LoginForm: React.FC = () => {
       // v3: token is generated fresh per submit, scoped to the "login" action
       const recaptchaToken = await executeRecaptcha("login");
 
-      const result = await login(formData.email, formData.password, recaptchaToken);
+      const result = await login(formData.email, formData.password, recaptchaToken, formData.rememberMe);
       if (result.mustChangePassword) {
         toast.success("Login successful. Please change your password.");
         setTempToken(result.token);
