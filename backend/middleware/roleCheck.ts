@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import Clinician from "../models/Clinician.js";
 import { defineAbilityFor, Actions, Subjects, AppAbility } from "../lib/permissions.js";
-import { logAudit } from "./auditLogger.js";
+import { logAudit, getCleanPath } from "./auditLogger.js";
 
 export interface RoleRequest extends Request {
   user?: {
@@ -37,7 +37,7 @@ export const allowRoles = (...roles: string[]) => {
       logAudit(req, action, "RoleCheck", {
         resourceId: targetClinicianId ? String(targetClinicianId) : undefined,
         clinician_id: req.user?.id || req.user?._id,
-        detail: `Access denied to ${req.method} ${req.originalUrl || req.url}: role '${req.user?.role}' not allowed`,
+        detail: `Access denied to ${req.method} ${getCleanPath(req)}: role '${req.user?.role}' not allowed`,
         status: "forbidden",
         before: { role: req.user?.role, allowedRoles: roles },
       }).catch(() => {});
@@ -64,7 +64,7 @@ export const checkPermission = (action: Actions, subject: Subjects) => {
     const ability = req.ability || defineAbilityFor(req.user);
     if (!ability.can(action, subject)) {
       logAudit(req, "ACCESS_DENIED", String(subject), {
-        detail: `Forbidden: Cannot perform ${action} on ${subject} at ${req.method} ${req.originalUrl || req.url}`,
+        detail: `Forbidden: Cannot perform ${action} on ${subject} at ${req.method} ${getCleanPath(req)}`,
         status: "forbidden",
         before: { role: req.user?.role, action, subject },
       }).catch(() => {});
@@ -88,7 +88,7 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
 
       if (req.user?.role !== "clinician") {
         logAudit(req, "ACCESS_DENIED", "ClinicianScope", {
-          detail: `Access denied to ${req.method} ${req.originalUrl || req.url}: not a clinician`,
+          detail: `Access denied to ${req.method} ${getCleanPath(req)}: not a clinician`,
           status: "forbidden",
           before: { role: req.user?.role, allowedRoles: roles },
         }).catch(() => {});

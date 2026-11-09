@@ -29,6 +29,7 @@ import {
   logAuditTx,
   getAuditFailureCount,
   resetAuditFailureCount,
+  getCleanPath,
 } from "../middleware/auditLogger.js";
 import { auditStorage } from "../middleware/auditContext.js";
 import authConfig from "../config/authConfig.js";
@@ -562,5 +563,67 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
       await logAudit(badReq, "TEST_FAILURE_COUNT", "Test");
       expect(getAuditFailureCount()).toBeGreaterThanOrEqual(1);
     });
+    describe("AUTH 09: Never Log Query Strings", () => {
+      it("getCleanPath strips query parameters and hash fragments", () => {
+        expect(getCleanPath({ originalUrl: "/api/clinicians?token=secret123&patient=456#frag" } as any)).toBe("/api/clinicians");
+        expect(getCleanPath({ url: "/api/audit?startDate=2026-01-01&user=admin" } as any)).toBe("/api/audit");
+        expect(getCleanPath({ path: "/api/users", baseUrl: "/admin" } as any)).toBe("/admin/api/users");
+        expect(getCleanPath(null)).toBe("");
+      });
+
+      it("never persists query strings in audit trail on access denied", async () => {
+        const beforeTime = new Date(Date.now() - 1000);
+        const res = await request(app)
+          .get("/api/audit?token=leaked_query_token_999&patient=ConfidentialData")
+          .set("Authorization", `Bearer ${clinicianToken}`);
+
+        expect(res.status).toBe(403);
+        await new Promise((r) => setTimeout(r, 100));
+
+        const deniedLog = await prisma.auditLog.findFirst({
+          where: {
+            action: "ACCESS_DENIED",
+            createdAt: { gte: beforeTime },
+          },
+          orderBy: { createdAt: "desc" },
+        });
+
+        expect(deniedLog).toBeDefined();
+        const detail = (deniedLog?.after as any)?.detail || "";
+        expect(detail).toContain("/api/audit");
+        expect(detail).not.toContain("leaked_query_token_999");
+        expect(detail).not.toContain("ConfidentialData");
+        expect(detail).not.toContain("?");
+      });
+
+      it("auditWritePathsMiddleware strips query parameters from recorded detail and path", async () => {
+        // Use outer superAdminToken
+        await request(app)
+          .post("/api/clients/icb?token=sensitive_query_param_777&patient=SensitiveValue")
+          .set("Authorization", `Bearer ${superAdminToken}`)
+          .send({ name: "Test ICB Query Strip", code: `ICB_QS_${Date.now()}` });
+
+        const logs = await prisma.auditLog.findMany({
+          where: {
+            createdAt: { gte: new Date(Date.now() - 10000) },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 5,
+        });
+
+        for (const log of logs) {
+          const detail = (log.after as any)?.detail || "";
+          const path = (log.after as any)?.path || "";
+          expect(detail).not.toContain("sensitive_query_param_777");
+          expect(detail).not.toContain("SensitiveValue");
+          expect(path).not.toContain("sensitive_query_param_777");
+          expect(path).not.toContain("SensitiveValue");
+          if (path) {
+            expect(path).not.toContain("?");
+          }
+        }
+      });
+    });
+
   });
 });

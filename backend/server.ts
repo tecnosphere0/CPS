@@ -270,11 +270,12 @@ app.get("/", (req: Request, res: Response) => {
 
 /*   404   */
 app.use((req: Request, res: Response) => {
-  log.warn("Route not found:", req.method, req.originalUrl);
+  const cleanPath = (req.originalUrl || req.url || "").split("?")[0].split("#")[0];
+  log.warn("Route not found:", req.method, cleanPath);
   res.status(404).json({
     status: "error",
     code: "ROUTE_NOT_FOUND",
-    message: `Cannot ${req.method} ${req.originalUrl}`,
+    message: `Cannot ${req.method} ${cleanPath}`,
   });
 });
 
@@ -283,8 +284,9 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   const statusCode = err.statusCode || 500;
   const isDev = process.env.NODE_ENV !== "production";
 
+  const cleanPath = (req.originalUrl || req.url || "").split("?")[0].split("#")[0];
   log.error(err.message, {
-    path: req.originalUrl,
+    path: cleanPath,
     method: req.method,
     ...(isDev && { stack: err.stack }),
   });

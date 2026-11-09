@@ -40,6 +40,20 @@ export const getRequestIp = (req?: CustomRequest | null): string => {
   return getClientIp(req);
 };
 
+/**
+ * Extracts a clean path without query strings (?...) or hashes (#...)
+ * Guarantees query strings containing PII, tokens, or search parameters are NEVER recorded in audit logs (AUTH 09).
+ */
+export function getCleanPath(req?: CustomRequest | Request | null): string {
+  if (!req) return "";
+  const raw =
+    (typeof req.originalUrl === "string" && req.originalUrl) ||
+    (typeof req.url === "string" && req.url) ||
+    (typeof req.path === "string" && (req.baseUrl ? `${req.baseUrl}${req.path}` : req.path)) ||
+    "";
+  return raw.split("?")[0].split("#")[0].trim() || "/";
+}
+
 export interface AuditLogOptions {
   resourceId?: string | number | null;
   detail?: string;
@@ -82,7 +96,9 @@ export const logAudit = async (
     const userRole = req?.user?.role || ctx?.userRole || "system";
 
     const sanitizedDetail = opts.detail
-      ? String(opts.detail).replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+      ? String(opts.detail)
+          .replace(/(\/[^\s\?#]+)\?[^\s]*/g, "$1")
+          .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
       : "";
 
     const enrichedAfter = {
@@ -201,7 +217,9 @@ export async function logAuditTx(
   const userRole = req?.user?.role || ctx?.userRole || "system";
 
   const sanitizedDetail = opts.detail
-    ? String(opts.detail).replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+    ? String(opts.detail)
+        .replace(/(\/[^\s\?#]+)\?[^\s]*/g, "$1")
+        .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
     : "";
 
   const enrichedAfter = {
@@ -345,7 +363,7 @@ export function auditWritePathsMiddleware(req: Request, res: Response, next: Nex
   }
 
   // Exempt public auth endpoints that handle their own explicit specialized logging
-  const path = req.originalUrl || req.url;
+  const path = getCleanPath(req);
   if (path.startsWith("/api/auth/login") || path.startsWith("/api/auth/logout")) {
     return next();
   }

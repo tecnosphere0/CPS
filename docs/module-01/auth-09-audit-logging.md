@@ -59,7 +59,7 @@ Verified on scratch database `cps_migcheck`:
 
 ## 4. Automated Test Suite
 
-Suite: [`backend/tests/auditTrail.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auditTrail.test.ts) (26 passing tests):
+Suite: [`backend/tests/auditTrail.test.ts`](file:///d:/CPS/cps-intranet/backend/tests/auditTrail.test.ts) (29 passing tests):
 1. `should refuse PUT /api/audit with 404 (no update route exists)`
 2. `should refuse DELETE /api/audit with 404 (no delete route exists)`
 3. `should refuse PATCH /api/audit with 404 (no patch route exists)`
@@ -86,6 +86,17 @@ Suite: [`backend/tests/auditTrail.test.ts`](file:///d:/CPS/cps-intranet/backend/
 24. `should enforce ON DELETE RESTRICT on audit_logs.user_id foreign key`
 25. `should write audit transactionally via logAuditTx and roll back change if audit fails`
 26. `should track audit write failures in auditFailureCounter`
+27. `getCleanPath strips query parameters and hash fragments`
+28. `never persists query strings in audit trail on access denied`
+29. `auditWritePathsMiddleware strips query parameters from recorded detail and path`
+
+### Query String Sanitization (AUTH 09)
+- `getCleanPath(req)` extracts pure route paths without query strings (`?...`) or hashes (`#...`).
+- `logAudit` and `logAuditTx` strip query strings from embedded URLs in `detail`.
+- `roleCheck` middleware records `getCleanPath(req)` in access-denied audit entries.
+- `auditWritePathsMiddleware` records `getCleanPath(req)` as both `detail` and `after.path`.
+- Pino HTTP logger serializers redact `req.query` and strip `req.url` to path only.
+- 404 and global error handlers strip query parameters from logged paths.
 ## 5. Status & Open Point 8
 - **Status:** DONE
 - **Open Point 8**: Audit logs are retained indefinitely by the application. Any long-term purge procedure must be an offline script, disabled by default, requiring both non-null `AUDIT_RETENTION_DAYS` and an explicit `--execute` flag.

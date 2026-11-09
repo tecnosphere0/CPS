@@ -58,6 +58,13 @@ export function sanitizeAuditPayload(data: any): any {
   for (const [key, value] of Object.entries(data)) {
     if (sensitiveKeys.has(key)) {
       copy[key] = "[REDACTED]";
+    } else if (typeof value === "string") {
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === "url" || lowerKey === "path" || lowerKey === "originalurl" || lowerKey === "endpoint" || lowerKey === "route") {
+        copy[key] = value.split("?")[0].split("#")[0];
+      } else {
+        copy[key] = value.replace(/(\/[^\s\?#]+)\?[^\s]*/g, "$1");
+      }
     } else if (value && typeof value === "object") {
       copy[key] = sanitizeAuditPayload(value);
     } else {
