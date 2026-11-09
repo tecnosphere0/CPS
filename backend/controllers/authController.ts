@@ -34,6 +34,32 @@ const PASSWORD_ROUNDS = 12;
 // Constant-work dummy bcrypt hash for unknown email timing attack mitigation (AUTH 01)
 const DUMMY_BCRYPT_HASH = "$2a$12$e8uk7vWk7/sQx1y7bM9r3uDqM5i3pG7w6K3H8Y6N0W7z3vM9r3uDq";
 
+/**
+ * Validate password against configured password complexity policy (AUTH 02, Review N5)
+ */
+export function validatePasswordPolicy(password: string): { valid: boolean; reason?: string } {
+  const policy = authConfig.passwordPolicy;
+  if (!password || typeof password !== "string") {
+    return { valid: false, reason: "Password is required" };
+  }
+  if (password.length < policy.minLength) {
+    return { valid: false, reason: `Password must be at least ${policy.minLength} characters long` };
+  }
+  if (policy.requireUppercase && !/[A-Z]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one uppercase letter" };
+  }
+  if (policy.requireLowercase && !/[a-z]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one lowercase letter" };
+  }
+  if (policy.requireNumber && !/[0-9]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one number" };
+  }
+  if (policy.requireSpecialChar && !/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one special character" };
+  }
+  return { valid: true };
+}
+
 const ROLE_REDIRECTS: Record<string, string> = {
   super_admin: "/dashboard/super-admin",
   director: "/dashboard/director",
@@ -492,7 +518,11 @@ export const updateUser = async (req: Request, res: Response) => {
       }
     }
 
-    if (password && String(password).length >= 6) {
+    if (password !== undefined && password !== null) {
+      const policyCheck = validatePasswordPolicy(String(password));
+      if (!policyCheck.valid) {
+        return res.status(400).json({ message: policyCheck.reason });
+      }
       dataToUpdate.passwordHash = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
       dataToUpdate.tokenVersion = { increment: 1 };
     }

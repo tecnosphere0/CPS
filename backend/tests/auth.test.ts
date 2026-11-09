@@ -1031,7 +1031,18 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(resDupEmail.status).toBe(400);
       expect(resDupEmail.body.message).toContain("already registered");
 
-      // Successful update with new email, role mapping 'training', isActive, and new password
+      // Weak password rejection on PUT /api/auth/users/:id (Review N5)
+      const resWeakPass = await request(app)
+        .put(`/api/auth/users/${createdUserId}`)
+        .set("Authorization", `Bearer ${adminToken()}`)
+        .send({ password: "abcdef" });
+      expect(resWeakPass.status).toBe(400);
+
+      // Verify tokenVersion increments when compliant password is provided (Review N5)
+      const userBeforePass = await prisma.user.findUnique({ where: { id: createdUserId } });
+      const initialTv = userBeforePass?.tokenVersion ?? 0;
+
+      // Successful update with new email, role mapping 'training', isActive, and new compliant password
       const newEmailForUser = `updated.${Date.now()}@coreprescribing.co.uk`;
       const resFullUpdate = await request(app)
         .put(`/api/auth/users/${createdUserId}`)
@@ -1041,10 +1052,13 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
           email: newEmailForUser,
           role: "training",
           isActive: true,
-          password: "<redacted_test_password>",
+          password: testPassword,
         });
       expect(resFullUpdate.status).toBe(200);
       expect(resFullUpdate.body.user.role).toBe("compliance_training");
+
+      const userAfterPass = await prisma.user.findUnique({ where: { id: createdUserId } });
+      expect(userAfterPass?.tokenVersion).toBe(initialTv + 1);
 
       // Self profile GET (/me)
       const resGetMe = await request(app)
