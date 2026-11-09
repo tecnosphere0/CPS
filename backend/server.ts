@@ -284,7 +284,7 @@ app.get(
 );
 
 app.get("/", (req: Request, res: Response) => {
-  res.json({ status: "ok", message: "CPS API is running ðŸš€" });
+  res.json({ status: "ok", message: "CPS API is running 🚀" });
 });
 
 /*   404   */

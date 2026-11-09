@@ -11,12 +11,18 @@
 
 import request from "supertest";
 import jwt from "jsonwebtoken";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import app from "../server.js";
 import { generateMatrix } from "../scripts/route-matrix.js";
 import Clinician from "../models/Clinician.js";
 import { prisma } from "../lib/prisma.js";
 import { testOnlyCleanUsers } from "./testDbHelper.js";
 import { hashEmail, encryptEmail } from "../lib/crypto.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 
@@ -184,6 +190,11 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
     });
 
     it("public allowlist routes are accessible without token", async () => {
+      const rootRes = await request(app).get("/");
+      expect(rootRes.status).toBe(200);
+      expect(rootRes.body.message).toBe("CPS API is running 🚀");
+      expect(rootRes.body.message).not.toContain("ðŸ");
+
       const healthRes = await request(app).get("/health");
       expect(healthRes.status).toBe(200);
 
@@ -193,6 +204,26 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
       const lockStatusRes = await request(app).get("/api/auth/lock-status");
       expect(lockStatusRes.status).toBe(200);
       expect(lockStatusRes.body).toHaveProperty("locked");
+    });
+
+    it("verifies key source files contain zero corrupted mojibake UTF-8 sequences (Review N10)", () => {
+      const filesToCheck = [
+        path.resolve(__dirname, "../server.ts"),
+        path.resolve(__dirname, "../controllers/authController.ts"),
+        path.resolve(__dirname, "../middleware/auditLogger.ts"),
+        path.resolve(__dirname, "../middleware/auth.ts"),
+        path.resolve(__dirname, "../middleware/csrf.ts"),
+        path.resolve(__dirname, "../middleware/upload.ts"),
+        path.resolve(__dirname, "../lib/leaveSerializer.ts"),
+        path.resolve(__dirname, "../config/authConfig.ts"),
+      ];
+      const mojibakeRegex = /(ðŸ|â€|ï¿½)/;
+      for (const filePath of filesToCheck) {
+        if (fs.existsSync(filePath)) {
+          const content = fs.readFileSync(filePath, "utf8");
+          expect(mojibakeRegex.test(content)).toBe(false);
+        }
+      }
     });
   });
 
