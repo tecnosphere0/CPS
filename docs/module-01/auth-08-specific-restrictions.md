@@ -45,6 +45,7 @@ All tests run via Jest + Supertest in [`backend/tests/specificRestrictions.test.
 - `should identify all prohibited keys matching pattern`
 - `should deeply scan and redact nested balances for clinician role`
 - `should preserve full leave payload unredacted for management roles`
+- `should preserve Date, Decimal, null, and primitive values untouched while still stripping balance keys (AUTH 08)`
 - `clinician querying GET /api/clinicians is denied (403), while managers receive data with balances`
 - `clinician querying own leave receives entries without balance/entitlement fields`
 - `clinician querying another clinician's leave is blocked (403 Forbidden)`

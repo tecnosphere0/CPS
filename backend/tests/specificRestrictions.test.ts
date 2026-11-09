@@ -154,6 +154,62 @@ describe("AUTH 08: Specific Access Restrictions", () => {
       }
     });
 
+    it("should preserve Date, Decimal, null, and primitive values untouched while still stripping balance keys (AUTH 08)", () => {
+      const now = new Date("2026-11-09T10:00:00.000Z");
+      const start = new Date("2026-11-15T09:00:00.000Z");
+      const end = new Date("2026-11-16T17:00:00.000Z");
+      class Decimal {
+        toFixed() { return "12.50"; }
+      }
+      const mockDecimal = new Decimal();
+
+      const leaveEntry = {
+        id: "leave-entry-123",
+        clinicianId: "clin-456",
+        startDate: start,
+        endDate: end,
+        createdAt: now,
+        notes: null,
+        totalHours: mockDecimal,
+        balance: 25,
+        remainingDays: 14,
+        nested: {
+          approvedAt: now,
+          accruedDays: 5,
+          subNull: null,
+        },
+      };
+
+      // For clinician: Dates, Decimal, null preserved, balance keys removed
+      const forClinician = sanitizeLeavePayload(leaveEntry, "clinician");
+      expect(forClinician.startDate).toBe(start);
+      expect(forClinician.startDate instanceof Date).toBe(true);
+      expect(forClinician.endDate).toBe(end);
+      expect(forClinician.createdAt).toBe(now);
+      expect(forClinician.notes).toBeNull();
+      expect(forClinician.totalHours).toBe(mockDecimal);
+      expect((forClinician as any).balance).toBeUndefined();
+      expect((forClinician as any).remainingDays).toBeUndefined();
+      expect(forClinician.nested.approvedAt).toBe(now);
+      expect((forClinician.nested as any).accruedDays).toBeUndefined();
+      expect(forClinician.nested.subNull).toBeNull();
+
+      // Serialization check (what express res.json produces):
+      const jsonString = JSON.stringify(forClinician);
+      const parsed = JSON.parse(jsonString);
+      expect(parsed.startDate).toBe("2026-11-15T09:00:00.000Z");
+      expect(parsed.endDate).toBe("2026-11-16T17:00:00.000Z");
+      expect(parsed.createdAt).toBe("2026-11-09T10:00:00.000Z");
+      expect(parsed.balance).toBeUndefined();
+      expect(parsed.remainingDays).toBeUndefined();
+
+      // For management: everything including balances preserved
+      const forManager = sanitizeLeavePayload(leaveEntry, "ops_manager");
+      expect(forManager.startDate).toBe(start);
+      expect(forManager.balance).toBe(25);
+      expect(forManager.remainingDays).toBe(14);
+    });
+
     it("clinician querying GET /api/clinicians is denied (403), while managers receive data with balances", async () => {
       // Clinician denied 403
       const clinRes = await request(app)

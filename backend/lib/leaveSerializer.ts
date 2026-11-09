@@ -3,6 +3,7 @@
  *
  * Central Leave Balance Serializer with recursive deep key scan (AUTH 08).
  * Ensures clinician responses never contain entitlement, balance, remaining, or taken days/hours.
+ * Preserves Date, Decimal, Buffer, BigInt, and primitive values untouched.
  */
 
 import { Request, Response, NextFunction } from "express";
@@ -11,6 +12,15 @@ const REDACTED_KEY_PATTERN = /^(balances?|leavebalances?|albalances?|annualleave
 
 export function shouldRedactKey(key: string): boolean {
   return REDACTED_KEY_PATTERN.test(key.replace(/[-_]/g, ""));
+}
+
+function isPlainObject(val: unknown): boolean {
+  if (val === null || typeof val !== "object") return false;
+  if (val instanceof Date) return false;
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(val)) return false;
+  if ((val as any).constructor && (val as any).constructor.name === "Decimal") return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === null || proto === Object.prototype;
 }
 
 /**
@@ -26,23 +36,32 @@ export function sanitizeLeavePayload<T = any>(data: T, userRole?: string): T {
     return data;
   }
 
+  // Primitive types, Dates, Buffers, BigInt, and non-plain objects returned untouched
+  if (typeof data !== "object") {
+    return data;
+  }
+
+  if (data instanceof Date) {
+    return data;
+  }
+
   if (Array.isArray(data)) {
     return data.map((item) => sanitizeLeavePayload(item, userRole)) as unknown as T;
   }
 
-  if (typeof data === "object") {
-    const cleaned: any = {};
-    for (const [key, value] of Object.entries(data)) {
-      if (shouldRedactKey(key)) {
-        // Omit the sensitive balance/entitlement field entirely
-        continue;
-      }
-      cleaned[key] = sanitizeLeavePayload(value, userRole);
-    }
-    return cleaned as T;
+  if (!isPlainObject(data)) {
+    return data;
   }
 
-  return data;
+  const cleaned: any = {};
+  for (const [key, value] of Object.entries(data as Record<string, any>)) {
+    if (shouldRedactKey(key)) {
+      // Omit the sensitive balance/entitlement field entirely
+      continue;
+    }
+    cleaned[key] = sanitizeLeavePayload(value, userRole);
+  }
+  return cleaned as T;
 }
 
 /**
