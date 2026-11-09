@@ -44,6 +44,7 @@ services:
       COOKIE_NAME: ${COOKIE_NAME:-cps_docker_auth_token}
       ENABLE_COOKIE_AUTH: ${ENABLE_COOKIE_AUTH:-true}
       CSRF_ENABLED: ${CSRF_ENABLED:-true}
+      CSRF_SECRET: ${CSRF_SECRET:-your_docker_csrf_secret_min_32_characters_here}
     ports:
       - "${BACKEND_HOST_PORT:-5001}:5000"
     volumes:
