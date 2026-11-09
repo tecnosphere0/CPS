@@ -1,6 +1,6 @@
 import { Router } from "express";
 import * as xeroController from "../controllers/xeroController.js";
-import { verifyToken } from "../middleware/auth.js";
+import { verifyToken, optionalAuth } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { validateBody, validateQuery, genericListQuerySchema, xeroSyncContactSchema } from "../lib/validation.js";
 import { z } from "zod";
@@ -54,7 +54,7 @@ router.get("/connect", verifyToken, allowRoles("super_admin"), xeroController.co
  *       500:
  *         description: Server error
  */
-router.get("/callback", validateQuery(z.object({ code: z.string().optional() }).passthrough()), xeroController.callbackXero);
+router.get("/callback", optionalAuth, validateQuery(z.object({ code: z.string().optional(), state: z.string().optional() }).passthrough()), xeroController.callbackXero);
 
 /**
  * @swagger
