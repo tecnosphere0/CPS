@@ -31,7 +31,7 @@ import {
   resetAuditFailureCount,
   getCleanPath,
 } from "../middleware/auditLogger.js";
-import { auditStorage } from "../middleware/auditContext.js";
+import { auditStorage, sanitizeCorrelationId } from "../middleware/auditContext.js";
 import authConfig from "../config/authConfig.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
@@ -105,7 +105,7 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
       app.set("trust proxy", 1);
       const uniqueEmail = `audit.user.${Date.now()}@coreprescribing.co.uk`;
       const testIp = "198.51.100.99";
-      const correlationId = `corr-${Date.now()}`;
+      const correlationId = uuidv4();
 
       // 1. Create a user via admin API
       const createRes = await request(app)
@@ -417,7 +417,7 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
 
     it("trust proxy 0: ignores forged X-Forwarded-For header and logs socket address (127.0.0.1)", async () => {
       app.set("trust proxy", 0);
-      const corr0 = `corr-tp0-${Date.now()}`;
+      const corr0 = uuidv4();
       const res = await request(app)
         .get("/api/auth/permissions")
         .set("Authorization", `Bearer ${clinicianToken}`)
@@ -440,7 +440,7 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
 
     it("trust proxy 1: extracts trusted hop address and ignores forged leftmost IP", async () => {
       app.set("trust proxy", 1);
-      const corr1 = `corr-tp1-${Date.now()}`;
+      const corr1 = uuidv4();
       const res = await request(app)
         .get("/api/auth/permissions")
         .set("Authorization", `Bearer ${clinicianToken}`)
@@ -628,6 +628,44 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
             expect(path).not.toContain("?");
           }
         }
+      });
+    });
+
+    describe("AUTH 09 / Review #6: Correlation ID Validation & Anti-Injection", () => {
+      const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+      it("sanitizeCorrelationId helper accepts a valid UUID and converts to lowercase", () => {
+        const validId = "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D";
+        expect(sanitizeCorrelationId(validId)).toBe(validId.toLowerCase());
+      });
+
+      it("sanitizeCorrelationId helper rejects invalid, non-UUID, malformed, or array input and generates uuidv4", () => {
+        expect(UUID_REGEX.test(sanitizeCorrelationId("bad-id-123"))).toBe(true);
+        expect(sanitizeCorrelationId("bad-id-123")).not.toBe("bad-id-123");
+        expect(UUID_REGEX.test(sanitizeCorrelationId(["uuid1", "uuid2"]))).toBe(true);
+        expect(UUID_REGEX.test(sanitizeCorrelationId(""))).toBe(true);
+        expect(UUID_REGEX.test(sanitizeCorrelationId(null))).toBe(true);
+        expect(UUID_REGEX.test(sanitizeCorrelationId(undefined))).toBe(true);
+        expect(UUID_REGEX.test(sanitizeCorrelationId("foo\r\nBar: baz"))).toBe(true);
+      });
+
+      it("HTTP request preserves valid UUID in x-correlation-id response header", async () => {
+        const clientUuid = uuidv4();
+        const res = await request(app)
+          .get("/")
+          .set("x-correlation-id", clientUuid);
+
+        expect(res.headers["x-correlation-id"]).toBe(clientUuid);
+      });
+
+      it("HTTP request replaces invalid x-correlation-id with a clean uuidv4 without echoing malformed value", async () => {
+        const malformed = "not-a-uuid-attempted-header-injection";
+        const res = await request(app)
+          .get("/")
+          .set("x-correlation-id", malformed);
+
+        expect(res.headers["x-correlation-id"]).not.toBe(malformed);
+        expect(UUID_REGEX.test(res.headers["x-correlation-id"])).toBe(true);
       });
     });
 

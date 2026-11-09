@@ -90,7 +90,8 @@ Suite: [`backend/tests/auditTrail.test.ts`](file:///d:/CPS/cps-intranet/backend/
 28. `never persists query strings in audit trail on access denied`
 29. `auditWritePathsMiddleware strips query parameters from recorded detail and path`
 
-### Query String Sanitization (AUTH 09)
+### Query String Sanitization & Correlation ID Validation (AUTH 09 / Review #6)
+- sanitizeCorrelationId(headerValue) strictly accepts a single string matching UUID format; invalid, array, or malicious inputs fall back to new uuid, preventing header injection.
 - `getCleanPath(req)` extracts pure route paths without query strings (`?...`) or hashes (`#...`).
 - `logAudit` and `logAuditTx` strip query strings from embedded URLs in `detail`.
 - `roleCheck` middleware records `getCleanPath(req)` in access-denied audit entries.

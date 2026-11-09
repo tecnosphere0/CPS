@@ -14,7 +14,7 @@ import { query } from "../config/db.js";
 import { prisma, sanitizeAuditPayload } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { v4 as uuidv4 } from "uuid";
-import { getAuditContext, markAuditActionLogged } from "./auditContext.js";
+import { getAuditContext, markAuditActionLogged, sanitizeCorrelationId } from "./auditContext.js";
 import { hashEmail } from "../lib/crypto.js";
 import authConfig from "../config/authConfig.js";
 import { getClientIp } from "../lib/getClientIp.js";
@@ -90,7 +90,8 @@ export const logAudit = async (
     const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
     const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
     const ip = opts.ip ?? (req ? getRequestIp(req) : ctx?.ip ?? "127.0.0.1");
-    const correlationId = opts.correlationId || ctx?.correlationId || (req?.headers?.["x-correlation-id"] as string) || uuidv4();
+    const rawCorr = req?.headers?.["x-correlation-id"];
+    const correlationId = opts.correlationId || ctx?.correlationId || (rawCorr ? sanitizeCorrelationId(rawCorr) : uuidv4());
     const userAgent = (req?.headers?.["user-agent"] as string) || ctx?.userAgent || "";
     const userName = req?.user?.name || req?.user?.fullName || ctx?.userName || "System";
     const userRole = req?.user?.role || ctx?.userRole || "system";
@@ -211,7 +212,8 @@ export async function logAuditTx(
   const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
   const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
   const ip = opts.ip ?? (req ? getRequestIp(req) : ctx?.ip ?? "127.0.0.1");
-  const correlationId = opts.correlationId || ctx?.correlationId || (req?.headers?.["x-correlation-id"] as string) || uuidv4();
+  const rawCorr = req?.headers?.["x-correlation-id"];
+  const correlationId = opts.correlationId || ctx?.correlationId || (rawCorr ? sanitizeCorrelationId(rawCorr) : uuidv4());
   const userAgent = (req?.headers?.["user-agent"] as string) || ctx?.userAgent || "";
   const userName = req?.user?.name || req?.user?.fullName || ctx?.userName || "System";
   const userRole = req?.user?.role || ctx?.userRole || "system";
