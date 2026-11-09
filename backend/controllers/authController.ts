@@ -17,7 +17,6 @@ import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
 import { Role } from "@prisma/client";
 import { getRequestIp, logAudit, logAuditTx } from "../middleware/auditLogger.js";
-import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
 import authConfig from "../config/authConfig.js";
 import { setCsrfCookie, clearCsrfCookie, generateCsrfToken } from "../middleware/csrf.js";
 import { recordFailedLogin, recordFailedAttempt, clearFailedLogin, getClientIp, normalizeIp, getLockStatus, isCaptchaRequired } from "../middleware/authRateLimiter.js";
@@ -661,9 +660,6 @@ export const deactivateUser = async (req: Request, res: Response) => {
       return u;
     });
 
-    invalidateUserStatusCache(id);
-    setUserStatusCache(id, false);
-
     try {
       await query(`UPDATE clinicians SET is_active = false, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
     } catch (_) {}
@@ -710,9 +706,6 @@ export const reactivateUser = async (req: Request, res: Response) => {
 
       return u;
     });
-
-    invalidateUserStatusCache(id);
-    setUserStatusCache(id, true);
 
     try {
       await query(`UPDATE clinicians SET is_active = true, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
@@ -912,9 +905,6 @@ export const anonymiseUser = async (req: Request, res: Response) => {
       return u;
     });
 
-    invalidateUserStatusCache(id);
-    setUserStatusCache(id, false);
-
     try {
       await query(
         `UPDATE clinicians 
@@ -1068,7 +1058,7 @@ export const setPassword = async (req: Request, res: Response) => {
       });
     });
 
-    invalidateUserStatusCache(user.id);
+
 
     return res.json({
       success: true,

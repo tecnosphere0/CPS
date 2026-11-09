@@ -20,7 +20,6 @@ import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
 import { hashEmail, encryptEmail } from "../lib/crypto.js";
 import authConfig from "../config/authConfig.js";
-import { invalidateUserStatusCache, setUserStatusCache } from "../middleware/auth.js";
 import { logAudit, logAuditTx } from "../middleware/auditLogger.js";
 
 export interface AnonymiseOptions {
@@ -153,10 +152,6 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
         }
       );
     });
-
-    // 2. Invalidate status cache
-    invalidateUserStatusCache(u.id);
-    setUserStatusCache(u.id, false);
 
     // 3. Update linked clinician personal identifiers if exists
     // (columns anonymised: full_name, email, phone, address_line1, address_line2, city, postcode)

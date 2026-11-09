@@ -14,25 +14,6 @@ export interface AuthRequest extends Request {
   ability?: AppAbility;
 }
 
-interface UserStatusCacheEntry {
-  isActive: boolean;
-  cachedAt: number;
-}
-const userStatusCache = new Map<string, UserStatusCacheEntry>();
-const USER_STATUS_TTL_MS = 60 * 1000; // 60s in-memory status cache TTL
-
-export function invalidateUserStatusCache(userId?: string): void {
-  if (userId) {
-    userStatusCache.delete(userId);
-  } else {
-    userStatusCache.clear();
-  }
-}
-
-export function setUserStatusCache(userId: string, isActive: boolean): void {
-  userStatusCache.set(userId, { isActive, cachedAt: Date.now() });
-}
-
 export const verifyToken = async (req: AuthRequest, res: Response, next: NextFunction) => {
   let token: string | undefined;
 
