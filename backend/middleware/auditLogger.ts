@@ -85,6 +85,12 @@ export const logAudit = async (
 ): Promise<void> => {
   try {
     markAuditActionLogged();
+  if (req) {
+    (req as any)._auditActionLogged = true;
+  }
+    if (req) {
+      (req as any)._auditActionLogged = true;
+    }
     const ctx = getAuditContext();
 
     const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
@@ -207,6 +213,9 @@ export async function logAuditTx(
   opts: AuditLogOptions = {}
 ): Promise<void> {
   markAuditActionLogged();
+  if (req) {
+    (req as any)._auditActionLogged = true;
+  }
   const ctx = getAuditContext();
 
   const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
@@ -370,12 +379,19 @@ export function auditWritePathsMiddleware(req: Request, res: Response, next: Nex
     return next();
   }
 
+  // Synchronously capture audit context from ALS in middleware body (AUTH 09 / Review N8)
+  const ctx = getAuditContext();
+
   res.on("finish", () => {
     // Only capture successful or handled write operations
     if (res.statusCode >= 200 && res.statusCode < 400) {
-      const ctx = getAuditContext();
-      if (!ctx?.actionLogged) {
-        const resource = path.split("/")[2] || "System";
+      const alreadyLogged = Boolean(ctx?.actionLogged || (req as any)._auditActionLogged);
+      if (!alreadyLogged) {
+        const base = (req.baseUrl || "").replace(/^\/api\/?/, "");
+        const routePath = (req.route?.path ? `${req.baseUrl || ""}${req.route.path}` : "").replace(/^\/api\/?/, "");
+        const fallback = path.replace(/^\/api\/?/, "").split("/")[0];
+        const rawResource = base || routePath.split("/")[0] || fallback || "System";
+        const resource = rawResource.replace(/[^a-zA-Z0-9_-]/g, "") || "System";
         logAudit(req as CustomRequest, `HTTP_${method}`, resource, {
           detail: `${method} ${path} (${res.statusCode})`,
           status: "success",

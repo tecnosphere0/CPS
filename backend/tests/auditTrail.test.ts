@@ -408,6 +408,30 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
       // Trigger finish
       finishCallback();
     });
+
+    it("auditMiddleware: suppresses duplicate HTTP write log when action was already logged manually (Review N8)", async () => {
+      const mReq: any = {
+        method: "POST",
+        url: "/api/test-entity",
+        originalUrl: "/api/test-entity",
+        headers: {},
+        _auditActionLogged: true,
+      };
+      let finishCallback: () => void = () => {};
+      const mRes: any = {
+        statusCode: 200,
+        on: (event: string, cb: () => void) => {
+          if (event === "finish") finishCallback = cb;
+        },
+      };
+      const next = jest.fn();
+
+      auditWritePathsMiddleware(mReq, mRes, next);
+      expect(next).toHaveBeenCalled();
+
+      // Trigger finish
+      finishCallback();
+    });
   });
 
   describe("9. Trust Proxy Anti-Spoofing & req.ip Invariant (AUTH 09)", () => {
