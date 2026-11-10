@@ -57,8 +57,11 @@ npm run docker:rebuild   # Rebuilds container images and restarts
 
 From the project root:
 ```powershell
-# Start
+# Start production-configured stack
 docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker up -d
+
+# Start local development override (disables integrations, uses mock captcha, TRUST_PROXY=0)
+docker compose -f deployment/docker/docker-compose.yml -f deployment/docker/docker-compose.dev.yml --env-file deployment/docker/.env.docker up -d
 
 # Check Status
 docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker ps

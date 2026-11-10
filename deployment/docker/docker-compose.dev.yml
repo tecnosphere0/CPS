@@ -1,0 +1,11 @@
+# Local Development Override for Docker Compose (AUTH 04 / R4)
+# Usage:
+#   docker compose -f deployment/docker/docker-compose.yml -f deployment/docker/docker-compose.dev.yml --env-file deployment/docker/.env.docker up -d
+
+services:
+  backend:
+    environment:
+      NODE_ENV: development
+      CAPTCHA_PROVIDER: mock
+      DISABLE_INTEGRATIONS: "true"
+      TRUST_PROXY: 0

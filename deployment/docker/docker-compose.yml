@@ -27,7 +27,7 @@ services:
     container_name: cps-backend-dev
     restart: unless-stopped
     environment:
-      NODE_ENV: ${NODE_ENV:-development}
+      NODE_ENV: ${NODE_ENV:-production}
       PORT: 5000
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-cps-dev}?schema=public&sslmode=disable
       PGSSLMODE: disable
@@ -36,11 +36,12 @@ services:
       SEED_PASSWORD: ${SEED_PASSWORD}
       EMAIL_HASH_KEY: ${EMAIL_HASH_KEY:?EMAIL_HASH_KEY is required}
       EMAIL_ENC_KEY: ${EMAIL_ENC_KEY:?EMAIL_ENC_KEY is required}
+      # TRUST_PROXY defaults to 1 since container runs behind reverse proxy (nginx or AWS ALB)
       TRUST_PROXY: ${TRUST_PROXY:-1}
       CLIENT_URL: ${CLIENT_URL:-http://localhost:8080}
-      DISABLE_INTEGRATIONS: ${DISABLE_INTEGRATIONS}
+      DISABLE_INTEGRATIONS: ${DISABLE_INTEGRATIONS:?DISABLE_INTEGRATIONS is required (e.g. true or false)}
       RECAPTCHA_ENABLED: ${RECAPTCHA_ENABLED}
-      CAPTCHA_PROVIDER: ${CAPTCHA_PROVIDER}
+      CAPTCHA_PROVIDER: ${CAPTCHA_PROVIDER:?CAPTCHA_PROVIDER is required (e.g. mock, google_recaptcha_v3, cloudflare_turnstile, hcaptcha)}
       COOKIE_NAME: ${COOKIE_NAME:-cps_docker_auth_token}
       ENABLE_COOKIE_AUTH: ${ENABLE_COOKIE_AUTH:-true}
       CSRF_ENABLED: ${CSRF_ENABLED:-true}
