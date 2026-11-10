@@ -64,7 +64,7 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
   const email6y364d = `gdpr.6y364d.${Date.now()}@cps-test.local`;
 
   beforeAll(async () => {
-    superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin" } });
+    superAdminUser = await prisma.user.findFirst({ where: { role: "super_admin", isActive: true } });
     superAdminToken = superAdminUser
       ? makeToken("super_admin", superAdminUser.id, superAdminUser.tokenVersion ?? 0)
       : makeToken("super_admin", "00000000-0000-0000-0000-000000000001", 0);
@@ -258,6 +258,24 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       expect(result.anonymisedCount).toBe(0);
 
       // Verify DB was NOT mutated
+      const dbUser = await prisma.user.findUnique({ where: { id: oldLeaverUser.id } });
+      expect(dbUser?.fullName).toBe("Dr Historical Leaver");
+      expect(dbUser?.email).toBe(oldLeaverEmail);
+    });
+
+    it("should honor dryRun flag to only report eligible count and mutate 0 records", async () => {
+      const result = await runGdprAnonymise({
+        execute: true,
+        dryRun: true,
+        anonymiseAfterYears: 7,
+        userId: oldLeaverUser.id,
+        silent: true,
+      });
+
+      expect(result.dryRun).toBe(true);
+      expect(result.eligibleCount).toBe(1);
+      expect(result.anonymisedCount).toBe(0);
+
       const dbUser = await prisma.user.findUnique({ where: { id: oldLeaverUser.id } });
       expect(dbUser?.fullName).toBe("Dr Historical Leaver");
       expect(dbUser?.email).toBe(oldLeaverEmail);
@@ -532,6 +550,13 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       expect(checkUser?.email).toMatch(/^anonymised_[a-f0-9]+@redacted\.local$/);
 
       await prisma.user.delete({ where: { id: cronLeaver.id } });
+    });
+
+    it("should refuse GET requests on /api/auth/cron/anonymise-leavers (POST-only route)", async () => {
+      const res = await request(app)
+        .get("/api/auth/cron/anonymise-leavers")
+        .set("Authorization", `Bearer ${testCronSecret}`);
+      expect([404, 405]).toContain(res.status);
     });
   });
 });

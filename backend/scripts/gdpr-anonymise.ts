@@ -24,6 +24,7 @@ import { logAudit, logAuditTx } from "../middleware/auditLogger.js";
 
 export interface AnonymiseOptions {
   execute?: boolean;
+  dryRun?: boolean;
   anonymiseAfterYears?: number;
   userId?: string;
   silent?: boolean;
@@ -43,7 +44,7 @@ export interface AnonymiseResult {
 }
 
 export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<AnonymiseResult> {
-  const isExecute = Boolean(options.execute);
+  const isExecute = Boolean(options.execute) && !Boolean(options.dryRun);
   const anonymiseAfterYears = options.anonymiseAfterYears !== undefined
     ? options.anonymiseAfterYears
     : authConfig.gdpr.anonymiseAfterYears;
@@ -187,9 +188,14 @@ export async function runGdprAnonymise(options: AnonymiseOptions = {}): Promise<
 }
 
 // Direct CLI Execution
-if (process.argv[1]?.endsWith("gdpr-anonymise.ts") || process.argv[1]?.endsWith("gdpr-anonymise.js")) {
+if (
+  process.argv[1]?.endsWith("gdpr-anonymise.ts") ||
+  process.argv[1]?.endsWith("gdpr-anonymise.js") ||
+  process.argv[1]?.includes("gdpr-anonymise")
+) {
   const args = process.argv.slice(2);
-  const execute = args.includes("--execute");
+  const dryRun = args.includes("--dry-run");
+  const execute = args.includes("--execute") && !dryRun;
   const yearsArg = args.find((a) => a.startsWith("--years="));
   const years = yearsArg ? parseInt(yearsArg.split("=")[1], 10) : undefined;
   const userArg = args.find((a) => a.startsWith("--user-id="));
@@ -197,11 +203,17 @@ if (process.argv[1]?.endsWith("gdpr-anonymise.ts") || process.argv[1]?.endsWith(
 
   runGdprAnonymise({
     execute,
+    dryRun,
     anonymiseAfterYears: years,
     userId,
     silent: false,
   })
-    .then(() => process.exit(0))
+    .then((res) => {
+      if (dryRun || !execute) {
+        console.log(`[DRY-RUN COMPLETE] ${res.eligibleCount} users eligible for anonymisation (0 modified).`);
+      }
+      process.exit(0);
+    })
     .catch((err) => {
       console.error("[GDPR ERROR]", err);
       process.exit(1);
