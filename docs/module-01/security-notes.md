@@ -42,3 +42,46 @@ Prior to staging or production deployment:
   4. Immediate destruction of the nonce cookie upon receipt.
   5. One-time use replay protection via in-memory nonce eviction set.
   6. User binding verification: confirms that any authenticated session matches the initiator `userId` embedded in the signed state.
+
+## 6. Staging & Production Deployment Requirements (AUTH 12, AUTH 14, AUTH 15)
+
+### Required Environment Variables
+The application performs fail-fast boot validation (`validateSecurityConfig()`). In staging and production environments, the following environment variables must be configured with high-entropy non-placeholder values:
+
+| Variable | Requirement / Specification | Purpose |
+| :--- | :--- | :--- |
+| `JWT_SECRET` | Min 32 characters, high entropy | Signs session JWTs with `{ id, tv }` claims |
+| `CSRF_SECRET` | Min 32 characters, non-placeholder | Signs double-submit CSRF cookie tokens (`csrf-csrf`) |
+| `CRON_SECRET` | Min 32 characters, non-placeholder | Secures scheduled maintenance & sync endpoints (`/api/auth/cron/*`, `/api/hubspot/cron/*`) via constant-time `safeEqualSecret` |
+| `EMAIL_HASH_KEY` | Exactly 64 hex characters (32 bytes) | Blind index HMAC-SHA256 key for encrypted email search |
+| `EMAIL_ENC_KEY` | Exactly 64 hex characters (32 bytes) | AES-256-GCM authenticated encryption key for PII at rest |
+| `CAPTCHA_PROVIDER` | `recaptcha` (default), `turnstile`, or `hcaptcha` | CAPTCHA provider for login rate limiting defense |
+| `RECAPTCHA_SECRET_KEY` | Secret key from reCAPTCHA console | Server-side token verification with Google reCAPTCHA v3 |
+| `VITE_RECAPTCHA_SITE_KEY` | Client site key for frontend build | Frontend reCAPTCHA execution |
+
+### Required Scheduled Tasks / Cron Jobs
+1. **GDPR 7-Year Leaver Anonymisation (AUTH 12)**:
+   - **CLI / Container Task**: Run daily or weekly via:
+     ```bash
+     npm run gdpr:anonymise -- --execute
+     ```
+     *(Use `--dry-run` to audit candidate leavers without mutating records).*
+   - **HTTP Trigger**: Alternatively, call the POST-only endpoint with the cron secret:
+     ```bash
+     curl -X POST https://<api-domain>/api/auth/cron/anonymise-leavers \
+       -H "Authorization: Bearer ${CRON_SECRET}"
+     ```
+2. **HubSpot Sync Worker**:
+   - Run periodically via HTTP GET:
+     ```bash
+     curl https://<api-domain>/api/hubspot/cron/sync \
+       -H "Authorization: Bearer ${CRON_SECRET}"
+     ```
+
+### Database Migration & Email Backfill Command
+When initializing or rotating encryption keys on existing databases, populate blind indexes and encrypted ciphertexts:
+```bash
+npm run backfill:email-hashes
+```
+*(Workspace shortcut: `npm run backfill:email-hashes --workspace=backend`)*.
+
