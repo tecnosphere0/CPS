@@ -155,23 +155,8 @@ apiClient.interceptors.response.use(
     normalizeApiError(error);
 
     const originalRequest = error.config;
-    // 1. Double-submit CSRF retry: if 403 CSRF_TOKEN_INVALID, re-fetch CSRF token once and retry once
-    if (
-      error.response?.status === 403 &&
-      (error.response?.data?.code === "CSRF_TOKEN_INVALID" || error.response?.data?.code === "EBADCSRFTOKEN") &&
-      originalRequest &&
-      !originalRequest._csrfRetry
-    ) {
-      originalRequest._csrfRetry = true;
-      const freshToken = await getCsrfToken(true);
-      if (freshToken) {
-        if (!originalRequest.headers) originalRequest.headers = {};
-        originalRequest.headers["x-csrf-token"] = freshToken;
-        return apiClient(originalRequest);
-      }
-    }
 
-    // 2. 401 Unauthorized handling: clear session and redirect to /login?expired=1
+    // 401 Unauthorized handling: clear session and redirect to /login?expired=1
     if (error.response?.status === 401) {
       const reqUrl = originalRequest?.url || "";
       // Do not redirect if the failure is from login credentials or lock-status check

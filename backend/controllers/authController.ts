@@ -355,8 +355,20 @@ export const logout = async (req: Request, res: Response) => {
     path: authConfig.cookies.path || "/",
     domain: authConfig.cookies.domain,
   });
-  clearCsrfCookie(res);
-  return res.json({ success: true, message: "Logged out successfully" });
+
+  // Re-issue new CSRF token bound to pre-auth visitor identity (AUTH 04 / R6)
+  delete (req as any).user;
+  let csrfToken: string | undefined;
+  if (authConfig.features.enableCsrfValidation) {
+    csrfToken = generateCsrfToken(req, res);
+    setCsrfCookie(res, req);
+  }
+
+  return res.json({
+    success: true,
+    message: "Logged out successfully",
+    csrfToken,
+  });
 };
 
 /* ── GET /api/auth/users ──────────────────────────────────────────── */
