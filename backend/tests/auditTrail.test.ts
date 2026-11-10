@@ -116,7 +116,7 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
         .send({
           name: "Audit Test User",
           email: uniqueEmail,
-          password: "<redacted_test_password>",
+          password: "StrongValidPass123!",
           role: "clinician",
         });
 

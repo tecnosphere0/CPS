@@ -306,5 +306,22 @@ describe("AUTH 14: Upload Validation, Limits, and Ownership", () => {
 
       expect([400, 404]).toContain(res.status);
     });
+
+    it("should reject sibling-directory escapes (e.g. uploads-old) with 400 or 404", async () => {
+      const res = await request(app)
+        .get("/uploads/..%2fuploads-old%2ffile.txt")
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect([400, 404]).toContain(res.status);
+    });
+
+    it("should stream upload content correctly and asynchronously", async () => {
+      const res = await request(app)
+        .get("/uploads/test-attachment.csv")
+        .set("Authorization", `Bearer ${adminToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.text).toBe("col1,col2\nval1,val2\n");
+    });
   });
 });

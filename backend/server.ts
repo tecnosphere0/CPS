@@ -144,19 +144,36 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const uploadsDir = path.resolve(__dirname, "uploads");
 
-app.get("/uploads/:filename(*)", verifyToken, (req: Request, res: Response) => {
-  const rawPath = Array.isArray(req.params.filename) ? req.params.filename.join("/") : String(req.params.filename || "");
-  // Path traversal check
-  if (rawPath.includes("..") || rawPath.includes("\0")) {
+app.get("/uploads/:filename(*)", verifyToken, async (req: Request, res: Response) => {
+  const rawParam = Array.isArray(req.params.filename) ? req.params.filename.join("/") : String(req.params.filename || "");
+  let decodedParam = rawParam;
+  try {
+    decodedParam = decodeURIComponent(rawParam);
+  } catch {
     return res.status(400).json({ success: false, message: "Invalid file path" });
   }
-  const safePath = path.normalize(rawPath).replace(/^(\.\.[\/\\])+/, "");
-  const fullPath = path.join(uploadsDir, safePath);
-  if (!fullPath.startsWith(uploadsDir) || !fs.existsSync(fullPath)) {
+
+  // Path traversal check
+  if (
+    rawParam.includes("..") ||
+    rawParam.includes("\0") ||
+    decodedParam.includes("..") ||
+    decodedParam.includes("\0")
+  ) {
+    return res.status(400).json({ success: false, message: "Invalid file path" });
+  }
+
+  const safePath = path.normalize(decodedParam).replace(/^(\.\.[\/\\])+/, "");
+  const fullPath = path.resolve(uploadsDir, safePath);
+  const uploadsRoot = path.resolve(uploadsDir) + path.sep;
+
+  // Strictly require fullPath to reside within uploadsDir (rejects sibling directories and escapes)
+  if (!fullPath.startsWith(uploadsRoot) || !fs.existsSync(fullPath)) {
     return res.status(404).json({ success: false, message: "File not found" });
   }
+
   try {
-    const stat = fs.statSync(fullPath);
+    const stat = await fs.promises.stat(fullPath);
     if (!stat.isFile()) {
       return res.status(404).json({ success: false, message: "File not found" });
     }
@@ -164,15 +181,37 @@ app.get("/uploads/:filename(*)", verifyToken, (req: Request, res: Response) => {
     return res.status(404).json({ success: false, message: "File not found" });
   }
 
-  const fileBuffer = fs.readFileSync(fullPath);
-  const detected = detectFileSignature(fileBuffer, path.basename(fullPath));
+  // Asynchronously read only header bytes (up to 4096) for signature detection
+  let headerBuffer: Buffer;
+  let fileHandle: fs.promises.FileHandle | null = null;
+  try {
+    fileHandle = await fs.promises.open(fullPath, "r");
+    const buf = Buffer.alloc(4096);
+    const { bytesRead } = await fileHandle.read(buf, 0, 4096, 0);
+    headerBuffer = buf.subarray(0, bytesRead);
+  } catch {
+    return res.status(500).json({ success: false, message: "Failed to read file" });
+  } finally {
+    if (fileHandle) {
+      await fileHandle.close();
+    }
+  }
+
+  const detected = detectFileSignature(headerBuffer, path.basename(fullPath));
   const mimeType = detected?.mime || "application/octet-stream";
   const basename = path.basename(fullPath).replace(/[^a-zA-Z0-9._-]/g, "_");
 
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Content-Type", mimeType);
   res.setHeader("Content-Disposition", `attachment; filename="${basename}"`);
-  return res.sendFile(fullPath);
+
+  const stream = fs.createReadStream(fullPath);
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: "Stream error" });
+    }
+  });
+  return stream.pipe(res);
 });
 
 /*   INVALID JSON HANDLER   */

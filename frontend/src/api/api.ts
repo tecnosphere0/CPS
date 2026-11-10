@@ -16,7 +16,7 @@ export const authAPI = {
   getUserById:     (id: string | number): Promise<AxiosResponse>     => api.get(`/auth/users/${id}`),
   createUser:      authService.createUser,
   updateUser:      authService.updateUser,
-  deleteUser:      authService.deleteUser,
+  deleteUser:      authService.deactivateUser,
   deactivateUser:  authService.deactivateUser,
   reactivateUser:  authService.reactivateUser,
   anonymiseUser:   authService.anonymiseUser,

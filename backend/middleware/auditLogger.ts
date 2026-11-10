@@ -77,6 +77,90 @@ export function resetAuditFailureCount(): void {
   auditFailureCounter = 0;
 }
 
+interface PreparedAudit {
+  prismaData: {
+    id: string;
+    user?: { connect: { id: string } };
+    action: string;
+    entity: string;
+    entityId: string | null;
+    ipAddress: string;
+    before?: any;
+    after: any;
+    createdAt: Date;
+  };
+  legacyData: any;
+}
+
+function prepareAudit(
+  req: CustomRequest | null | undefined,
+  action: string,
+  resource: string,
+  opts: AuditLogOptions = {}
+): PreparedAudit {
+  markAuditActionLogged();
+  if (req) {
+    (req as any)._auditActionLogged = true;
+  }
+  const ctx = getAuditContext();
+
+  const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
+  const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
+  const ip = opts.ip ?? (req ? getRequestIp(req) : ctx?.ip ?? "127.0.0.1");
+  const rawCorr = req?.headers?.["x-correlation-id"];
+  const correlationId = opts.correlationId || ctx?.correlationId || (rawCorr ? sanitizeCorrelationId(rawCorr) : uuidv4());
+  const userAgent = (req?.headers?.["user-agent"] as string) || ctx?.userAgent || "";
+  const userName = req?.user?.name || req?.user?.fullName || ctx?.userName || "System";
+  const userRole = req?.user?.role || ctx?.userRole || "system";
+
+  const sanitizedDetail = opts.detail
+    ? String(opts.detail)
+        .replace(/(\/[^\s\?#]+)\?[^\s]*/g, "$1")
+        .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
+    : "";
+
+  const enrichedAfter = {
+    ...(opts.after ? sanitizeAuditPayload(opts.after) : {}),
+    correlationId,
+    status: opts.status ?? "success",
+    detail: sanitizedDetail || undefined,
+    clinician_id: opts.clinician_id ? String(opts.clinician_id) : undefined,
+  };
+
+  const id = uuidv4();
+  const prismaData = {
+    id,
+    user: isUuid ? { connect: { id: String(userIdVal) } } : undefined,
+    action,
+    entity: resource,
+    entityId: opts.resourceId != null ? String(opts.resourceId) : null,
+    ipAddress: ip,
+    before: opts.before ? sanitizeAuditPayload(opts.before) : undefined,
+    after: enrichedAfter,
+    createdAt: new Date(),
+  };
+
+  const legacyData = {
+    action,
+    resource,
+    resourceId: opts.resourceId != null ? String(opts.resourceId) : null,
+    detail: sanitizedDetail,
+    status: opts.status ?? "success",
+    userId: userIdVal,
+    user: userIdVal,
+    userName,
+    userRole,
+    before: opts.before ? sanitizeAuditPayload(opts.before) : null,
+    after: enrichedAfter,
+    ip,
+    correlationId,
+    userAgent,
+    createdAt: new Date().toISOString(),
+  };
+
+  return { prismaData, legacyData };
+}
+
 export const logAudit = async (
   req: CustomRequest | null | undefined,
   action: string,
@@ -84,53 +168,11 @@ export const logAudit = async (
   opts: AuditLogOptions = {}
 ): Promise<void> => {
   try {
-    markAuditActionLogged();
-  if (req) {
-    (req as any)._auditActionLogged = true;
-  }
-    if (req) {
-      (req as any)._auditActionLogged = true;
-    }
-    const ctx = getAuditContext();
-
-    const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
-    const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
-    const ip = opts.ip ?? (req ? getRequestIp(req) : ctx?.ip ?? "127.0.0.1");
-    const rawCorr = req?.headers?.["x-correlation-id"];
-    const correlationId = opts.correlationId || ctx?.correlationId || (rawCorr ? sanitizeCorrelationId(rawCorr) : uuidv4());
-    const userAgent = (req?.headers?.["user-agent"] as string) || ctx?.userAgent || "";
-    const userName = req?.user?.name || req?.user?.fullName || ctx?.userName || "System";
-    const userRole = req?.user?.role || ctx?.userRole || "system";
-
-    const sanitizedDetail = opts.detail
-      ? String(opts.detail)
-          .replace(/(\/[^\s\?#]+)\?[^\s]*/g, "$1")
-          .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
-      : "";
-
-    const enrichedAfter = {
-      ...(opts.after ? sanitizeAuditPayload(opts.after) : {}),
-      correlationId,
-      status: opts.status ?? "success",
-      detail: sanitizedDetail || undefined,
-      clinician_id: opts.clinician_id ? String(opts.clinician_id) : undefined,
-    };
+    const { prismaData, legacyData } = prepareAudit(req, action, resource, opts);
 
     // 1. Write to Module 01 Prisma audit_logs table (sanitized)
     try {
-      await prisma.auditLog.create({
-        data: {
-          id: uuidv4(),
-          user: isUuid ? { connect: { id: String(userIdVal) } } : undefined,
-          action,
-          entity: resource,
-          entityId: opts.resourceId != null ? String(opts.resourceId) : null,
-          ipAddress: ip,
-          before: opts.before ? sanitizeAuditPayload(opts.before) : undefined,
-          after: enrichedAfter,
-          createdAt: new Date(),
-        },
-      });
+      await prisma.auditLog.create({ data: prismaData });
     } catch (prismaErr: any) {
       auditFailureCounter++;
       logger.error(
@@ -144,30 +186,6 @@ export const logAudit = async (
     }
 
     // 2. Write to app_records for backward compatibility (sanitized)
-    const legacyData = {
-      action,
-      resource,
-      resourceId: opts.resourceId != null ? String(opts.resourceId) : null,
-      detail: sanitizedDetail,
-      status: opts.status ?? "success",
-
-      // Who
-      userId: userIdVal,
-      user: userIdVal,
-      userName,
-      userRole,
-
-      // Diff
-      before: opts.before ? sanitizeAuditPayload(opts.before) : null,
-      after: enrichedAfter,
-
-      // Context
-      ip,
-      correlationId,
-      userAgent,
-      createdAt: new Date().toISOString(),
-    };
-
     try {
       await query(
         `INSERT INTO app_records (model, id, data, created_at, updated_at)
@@ -212,69 +230,13 @@ export async function logAuditTx(
   resource: string,
   opts: AuditLogOptions = {}
 ): Promise<void> {
-  markAuditActionLogged();
-  if (req) {
-    (req as any)._auditActionLogged = true;
-  }
-  const ctx = getAuditContext();
-
-  const userIdVal = req?.user?._id || req?.user?.id || ctx?.userId || null;
-  const isUuid = userIdVal && /^[0-9a-f-]{36}$/i.test(String(userIdVal));
-  const ip = opts.ip ?? (req ? getRequestIp(req) : ctx?.ip ?? "127.0.0.1");
-  const rawCorr = req?.headers?.["x-correlation-id"];
-  const correlationId = opts.correlationId || ctx?.correlationId || (rawCorr ? sanitizeCorrelationId(rawCorr) : uuidv4());
-  const userAgent = (req?.headers?.["user-agent"] as string) || ctx?.userAgent || "";
-  const userName = req?.user?.name || req?.user?.fullName || ctx?.userName || "System";
-  const userRole = req?.user?.role || ctx?.userRole || "system";
-
-  const sanitizedDetail = opts.detail
-    ? String(opts.detail)
-        .replace(/(\/[^\s\?#]+)\?[^\s]*/g, "$1")
-        .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
-    : "";
-
-  const enrichedAfter = {
-    ...(opts.after ? sanitizeAuditPayload(opts.after) : {}),
-    correlationId,
-    status: opts.status ?? "success",
-    detail: sanitizedDetail || undefined,
-    clinician_id: opts.clinician_id ? String(opts.clinician_id) : undefined,
-  };
+  const { prismaData, legacyData } = prepareAudit(req, action, resource, opts);
 
   // Transactional write to Module 01 Prisma audit_logs table (failure rolls back tx)
-  await tx.auditLog.create({
-    data: {
-      id: uuidv4(),
-      user: isUuid ? { connect: { id: String(userIdVal) } } : undefined,
-      action,
-      entity: resource,
-      entityId: opts.resourceId != null ? String(opts.resourceId) : null,
-      ipAddress: ip,
-      before: opts.before ? sanitizeAuditPayload(opts.before) : undefined,
-      after: enrichedAfter,
-      createdAt: new Date(),
-    },
-  });
+  await tx.auditLog.create({ data: prismaData });
 
   // Best-effort write to app_records for legacy compatibility
   try {
-    const legacyData = {
-      action,
-      resource,
-      resourceId: opts.resourceId != null ? String(opts.resourceId) : null,
-      detail: sanitizedDetail,
-      status: opts.status ?? "success",
-      userId: userIdVal,
-      user: userIdVal,
-      userName,
-      userRole,
-      before: opts.before ? sanitizeAuditPayload(opts.before) : null,
-      after: enrichedAfter,
-      ip,
-      correlationId,
-      userAgent,
-      createdAt: new Date().toISOString(),
-    };
     await query(
       `INSERT INTO app_records (model, id, data, created_at, updated_at)
        VALUES ($1, $2, $3::jsonb, NOW(), NOW())`,
@@ -284,7 +246,6 @@ export async function logAuditTx(
     logger.warn({ err: { message: err?.message } }, "[logAuditTx app_records WARNING]");
   }
 }
-
 
 /**
  * Communications Audit Logger (AUTH 09):

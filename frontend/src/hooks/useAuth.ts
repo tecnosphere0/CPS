@@ -67,13 +67,6 @@ export const useDeleteUser = (): UseMutationResult<any, Error, string> => {
 
 export const useDeactivateUser = useDeleteUser;
 
-const _unusedDeleteUser = () => {
-  const queryClient = useQueryClient();
-  return useMutation<unknown, Error, string>({
-    mutationFn: (id) => authService.deleteUser(id).then((r: { data: any }) => r.data),
-    onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: QK.USERS }); },
-  });
-};
 
 export const useAnonymiseUser = (): UseMutationResult<any, Error, string> => {
   const queryClient = useQueryClient();

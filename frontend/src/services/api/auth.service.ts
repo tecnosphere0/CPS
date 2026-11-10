@@ -64,8 +64,6 @@ export const authService = {
 
   reactivateUser: (id: string | number): Promise<AxiosResponse<any>> => apiClient.patch(`/auth/users/${id}/reactivate`),
 
-  deleteUser: (id: string | number): Promise<AxiosResponse<any>> => apiClient.patch(`/auth/users/${id}/deactivate`),
-
   anonymiseUser: (id: string | number): Promise<AxiosResponse<void>> => apiClient.post(`/auth/users/${id}/gdpr`),
 
   adminChangeUserPassword: (id: string | number, password: string): Promise<AxiosResponse<void>> =>
