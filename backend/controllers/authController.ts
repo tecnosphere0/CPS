@@ -110,7 +110,7 @@ function sanitizeUser(user: any) {
   };
 }
 
-async function buildAuthUser(user: any) {
+async function buildAuthUser(user: any, isFirstLogin?: boolean) {
   const clinicianId =
     user.role === "clinician" ? await resolveClinicianIdForUser(user) : null;
 
@@ -133,7 +133,7 @@ async function buildAuthUser(user: any) {
     role: user.role,
     isActive: user.isActive ?? true,
     clinicianId,
-    mustChangePassword: user.mustChangePassword ?? false,
+    mustChangePassword: isFirstLogin !== undefined ? isFirstLogin : (user.mustChangePassword ?? (user.lastLoginAt === null)),
     redirectTo: ROLE_REDIRECTS[roleStr] || "/",
   };
 }
@@ -236,6 +236,9 @@ export const login = async (req: Request, res: Response) => {
     await clearFailedLogin(`ip:${normalizeIp(clientIp)}`);
     await clearFailedLogin(`account:${emailHashVal}`);
 
+    // Check if this is the user's first login
+    const isFirstLogin = user.lastLoginAt === null;
+
     // Update lastLoginAt
     const updatedUser = await prisma.user.update({
       where: { id: user.id },
@@ -256,7 +259,7 @@ export const login = async (req: Request, res: Response) => {
     });
 
     const token = signToken(user.id, updatedUser.tokenVersion ?? user.tokenVersion ?? 0);
-    const authUser = await buildAuthUser(authContext);
+    const authUser = await buildAuthUser(authContext, isFirstLogin);
 
     // Set httpOnly cookie if cookie auth enabled (AUTH 01, AUTH 04)
     if (authConfig.features.enableCookieAuth) {
@@ -272,16 +275,21 @@ export const login = async (req: Request, res: Response) => {
         cookieOpts.maxAge = authConfig.cookies.maxAge;
       }
       res.cookie(authConfig.cookies.name, token, cookieOpts);
+    }
 
-      if (authConfig.features.enableCsrfValidation) {
-        generateCsrfToken(req, res);
-      }
+    let csrfToken: string | undefined;
+    if (authConfig.features.enableCsrfValidation) {
+      csrfToken = generateCsrfToken(req, res);
+      setCsrfCookie(res, req);
     }
 
     const responseBody: any = {
       success: true,
       user: authUser,
     };
+    if (csrfToken) {
+      responseBody.csrfToken = csrfToken;
+    }
     if (authConfig.returnTokenInBody) {
       responseBody.token = token;
     }
@@ -1004,8 +1012,8 @@ export const changePassword = async (req: Request, res: Response) => {
     }
 
     const hashedPassword = await bcrypt.hash(String(newPassword), PASSWORD_ROUNDS);
-    await prisma.$transaction(async (tx) => {
-      await tx.user.update({
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
         where: { id: userId },
         data: {
           passwordHash: hashedPassword,
@@ -1017,9 +1025,42 @@ export const changePassword = async (req: Request, res: Response) => {
         resourceId: userId,
         detail: `${existingUser.fullName} changed their password`,
       });
+
+      return u;
     });
 
-    return res.json({ success: true, message: "Password changed successfully" });
+    const newJti = crypto.randomUUID();
+    const newToken = signToken(userId, updatedUser.tokenVersion, newJti);
+
+    if (authConfig.features.enableCookieAuth) {
+      const cookieOpts: any = {
+        httpOnly: authConfig.cookies.httpOnly,
+        secure: authConfig.cookies.secure,
+        sameSite: authConfig.cookies.sameSite,
+        path: authConfig.cookies.path || "/",
+        domain: authConfig.cookies.domain,
+      };
+      res.cookie(authConfig.cookies.name, newToken, cookieOpts);
+    }
+
+    req.user = {
+      ...updatedUser,
+      _id: updatedUser.id,
+      name: updatedUser.fullName,
+    };
+
+    let csrfToken: string | undefined;
+    if (authConfig.features.enableCsrfValidation) {
+      csrfToken = generateCsrfToken(req, res);
+      setCsrfCookie(res, req);
+    }
+
+    return res.json({
+      success: true,
+      message: "Password changed successfully",
+      token: newToken,
+      csrfToken,
+    });
   } catch (error: any) {
     return sendServerError(req, res, error, "changePassword");
   }
