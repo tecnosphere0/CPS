@@ -830,6 +830,34 @@ export const updateEntityDocumentUploadSchema = z.object({
   status: z.string().trim().max(50).optional(),
 }).passthrough();
 
+export const searchClientsQuerySchema = z.object({
+  q: z.string().trim().max(100).optional(),
+});
+
+export const upsertComplianceDocSchema = z.object({
+  fileName: z.string().trim().max(255).optional(),
+  mimeType: z.string().trim().max(100).optional(),
+  fileSize: z.union([z.number(), z.string()]).optional(),
+  expiryDate: z.string().trim().max(100).optional(),
+  renewalDate: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  status: z.string().trim().max(50).optional(),
+}).passthrough().optional();
+
+export const removeRestrictedClientSchema = z.object({
+  removeReason: z.string().trim().max(1000).optional(),
+  reason: z.string().trim().max(1000).optional(),
+}).passthrough().optional();
+
+export const checkRestrictedQuerySchema = z.object({
+  clinicianId: z.string().trim().min(1).max(100),
+  practiceId: z.string().trim().min(1).max(100),
+});
+
+export const checkComplianceQuerySchema = z.object({
+  clinicianId: z.string().trim().min(1).max(100),
+});
+
 export const duplicateDocumentGroupSchema = z.object({
   newName: z.string().trim().max(255).optional(),
 });

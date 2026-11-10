@@ -33,6 +33,8 @@ import {
   upsertEntityDocumentSchema,
   updateEntityDocumentUploadSchema,
   updateClientFacingDataSchema,
+  searchClientsQuerySchema,
+  upsertComplianceDocSchema,
 } from "../lib/validation.js";
 
 import {
@@ -167,7 +169,7 @@ router.get("/hierarchy", ...admin, getHierarchy);
  *       403:
  *         description: Forbidden
  */
-router.get("/search", ...adminFin, searchClients);
+router.get("/search", ...adminFin, validateQuery(searchClientsQuerySchema), searchClients);
 
 /**
  * @swagger
@@ -1747,6 +1749,7 @@ router.patch(
   validateParams(z.object({ entityType: z.string().trim().min(1).max(50), entityId: z.string().trim().min(1).max(100), docKey: z.string().trim().min(1).max(100) })),
   upload.single("file"),
   handleMulterError,
+  validateBody(upsertComplianceDocSchema),
   upsertComplianceDoc
 );
 

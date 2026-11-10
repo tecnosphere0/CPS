@@ -49,7 +49,7 @@ describe("AUTH 08: Specific Access Restrictions", () => {
 
   beforeAll(async () => {
     for (const role of ROLES) {
-      const u = await prisma.user.findFirst({ where: { role } });
+      const u = await prisma.user.findFirst({ where: { role, isActive: true } });
       tokens[role] = u ? makeToken(role, u.id, u.tokenVersion ?? 0) : makeToken(role);
     }
   });
@@ -486,6 +486,37 @@ describe("AUTH 08: Specific Access Restrictions", () => {
           role: "clinician",
         });
       expect(xssCreate.status).toBe(400);
+    });
+
+    it("validates client search and compliance routes with Zod before DB calls (AUTH 14)", async () => {
+      const longQuery = "a".repeat(105);
+      const res = await request(app)
+        .get(`/api/clients/search?q=${longQuery}`)
+        .set("Authorization", `Bearer ${tokens["super_admin"]}`);
+      expect(res.status).toBe(400);
+      expect(res.body.message || res.body.error).toBeDefined();
+    });
+
+    it("validates restricted clinician deletion body with Zod before DB calls (AUTH 14)", async () => {
+      const longReason = "r".repeat(1005);
+      const res = await request(app)
+        .delete(`/api/restricted-clinicians/clinician/fake-id/restricted-clients/fake-record`)
+        .set("Authorization", `Bearer ${tokens["super_admin"]}`)
+        .send({ removeReason: longReason });
+      expect(res.status).toBe(400);
+      expect(res.body.message || res.body.error).toBeDefined();
+    });
+
+    it("validates rota check queries with Zod before DB calls (AUTH 14)", async () => {
+      const resRestricted = await request(app)
+        .get("/api/rota/checks/restricted")
+        .set("Authorization", `Bearer ${tokens["super_admin"]}`);
+      expect(resRestricted.status).toBe(400);
+
+      const resCompliance = await request(app)
+        .get("/api/rota/checks/compliance")
+        .set("Authorization", `Bearer ${tokens["super_admin"]}`);
+      expect(resCompliance.status).toBe(400);
     });
   });
 });

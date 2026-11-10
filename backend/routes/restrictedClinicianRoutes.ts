@@ -12,7 +12,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { validateBody, validateParams, validateQuery, idParamSchema, entityParamsSchema, genericListQuerySchema } from "../lib/validation.js";
 import { z } from "zod";
-import { addRestrictedClientSchema } from "../lib/validation.js";
+import { addRestrictedClientSchema, removeRestrictedClientSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 
@@ -400,6 +400,7 @@ router.delete(
   "/clinician/:id/restricted-clients/:recordId",
   ...admin,
   validateParams(z.object({ id: z.string().trim().min(1).max(100), recordId: z.string().trim().min(1).max(100) })),
+  validateBody(removeRestrictedClientSchema),
   removeRestrictedClient
 );
 
