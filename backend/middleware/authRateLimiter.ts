@@ -365,19 +365,42 @@ export function isIpBlocked(ip: string): boolean {
 }
 
 export async function isCaptchaRequired(ip: string, emailHash?: string): Promise<boolean> {
-  const provider = process.env.CAPTCHA_PROVIDER || "mock";
-  if (provider !== "mock") {
-    return true;
-  }
+  const threshold = authConfig.rateLimiting.captchaThreshold || 5;
 
-  const ipStatus = await getLockStatus(`ip:${normalizeIp(ip)}`);
-  if (ipStatus.locked) {
+  const getCount = async (rawKey: string): Promise<number> => {
+    const key = rawKey.startsWith("ip:") || rawKey.startsWith("account:")
+      ? rawKey
+      : `ip:${normalizeIp(rawKey)}`;
+    const mem = memFailedAttempts.get(key);
+    if (mem) {
+      if (mem.blockedUntil && Date.now() >= mem.blockedUntil) return 0;
+      if (!mem.blockedUntil && Date.now() - mem.firstAttemptAt > authConfig.rateLimiting.windowMs) return 0;
+      return mem.count;
+    }
+    try {
+      const res = await query(
+        `SELECT count, blocked_until, first_attempt_at FROM auth_rate_limits WHERE key = $1`,
+        [key]
+      );
+      if (res.rows.length === 0) return 0;
+      const row = res.rows[0];
+      const now = Date.now();
+      if (row.blocked_until && new Date(row.blocked_until).getTime() <= now) return 0;
+      if (!row.blocked_until && now - new Date(row.first_attempt_at).getTime() > authConfig.rateLimiting.windowMs) return 0;
+      return row.count;
+    } catch (_) {
+      return 0;
+    }
+  };
+
+  const ipCount = await getCount(`ip:${normalizeIp(ip)}`);
+  if (ipCount >= threshold) {
     return true;
   }
 
   if (emailHash) {
-    const accStatus = await getLockStatus(`account:${emailHash}`);
-    if (accStatus.locked) {
+    const accCount = await getCount(`account:${emailHash}`);
+    if (accCount >= threshold) {
       return true;
     }
   }

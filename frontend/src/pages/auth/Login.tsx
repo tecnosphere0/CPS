@@ -17,16 +17,28 @@ const loginSchema = z.object({
 
 type LoginFormData = z.infer<typeof loginSchema>;
 
-const LoginForm: React.FC = () => {
+interface LoginFormProps {
+  captchaConfig?: { provider: string; siteKey: string; required: boolean } | null;
+}
+
+const LoginForm: React.FC<LoginFormProps> = ({ captchaConfig: initialConfig }) => {
   const { login } = useAuth();
   const navigate = useNavigate();
-  const { executeRecaptcha } = useGoogleReCaptcha();
+  let executeRecaptcha: any;
+  try {
+    const recaptcha = useGoogleReCaptcha();
+    executeRecaptcha = recaptcha.executeRecaptcha;
+  } catch {
+    executeRecaptcha = undefined;
+  }
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isRateLimited, setIsRateLimited] = useState(false);
   const [countdown, setCountdown] = useState(0);
+  const [captchaConfig, setCaptchaConfig] = useState(initialConfig);
+  const [captchaToken, setCaptchaToken] = useState("");
 
   // ── Force change password state ───────────────────────────────
   const [showForceChange, setShowForceChange] = useState(false);
@@ -70,8 +82,10 @@ const LoginForm: React.FC = () => {
   // Check on mount and on window focus (syncs tabs)
   useEffect(() => {
     checkLockStatus();
+    authService.getCaptchaConfig().then((res) => setCaptchaConfig(res.data)).catch(() => {});
     const handleFocus = () => {
       checkLockStatus();
+      authService.getCaptchaConfig().then((res) => setCaptchaConfig(res.data)).catch(() => {});
     };
     window.addEventListener("focus", handleFocus);
     return () => window.removeEventListener("focus", handleFocus);
@@ -105,17 +119,20 @@ const LoginForm: React.FC = () => {
   const onSubmit = async (data: LoginFormData) => {
     if (isRateLimited) return;
 
-    if (!executeRecaptcha) {
-      setError("reCAPTCHA not ready yet. Please try again in a moment.");
-      return;
-    }
-
     setLoading(true);
     setError("");
 
     try {
-      // v3: token is generated fresh per submit, scoped to the "login" action
-      const recaptchaToken = await executeRecaptcha("login");
+      let recaptchaToken: string | undefined = undefined;
+      if (captchaConfig?.required) {
+        if (executeRecaptcha && captchaConfig.provider === "google_recaptcha_v3") {
+          recaptchaToken = await executeRecaptcha("login");
+        } else if (captchaConfig.provider === "mock") {
+          recaptchaToken = captchaToken || "valid-mock-token";
+        } else if (captchaToken) {
+          recaptchaToken = captchaToken;
+        }
+      }
 
       const result = await login(data.email, data.password, recaptchaToken, data.rememberMe);
       if (result.mustChangePassword) {
@@ -130,6 +147,14 @@ const LoginForm: React.FC = () => {
     } catch (err: any) {
       const status = err.response?.status;
       const message = err.response?.data?.message || err.message || "Invalid email or password";
+
+      if (err.response?.data?.captchaRequired || err.response?.data?.code === "CAPTCHA_REQUIRED") {
+        setCaptchaConfig((prev) => ({
+          provider: prev?.provider || "mock",
+          siteKey: prev?.siteKey || "",
+          required: true,
+        }));
+      }
 
       // Show ONLY one error message (inline alert). No redundant toast.error on login failure.
       if (status === 429) {
@@ -344,8 +369,33 @@ const LoginForm: React.FC = () => {
                 </a>
               </div>
 
-              {/* CAPTCHA Widget Slot (AUTH 05) */}
-              <div id="captcha-container" className="my-2 empty:hidden" />
+              {/* CAPTCHA Widget Slot (AUTH 05 / R7) */}
+              {captchaConfig?.required && (
+                <div className="my-3 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-semibold text-slate-700">Security Verification</span>
+                    <span className="text-[10px] uppercase font-mono px-1.5 py-0.5 bg-slate-200 text-slate-700 rounded">
+                      {captchaConfig.provider}
+                    </span>
+                  </div>
+                  {captchaConfig.provider === "mock" && (
+                    <div className="text-xs text-blue-600 bg-blue-50 p-2 rounded border border-blue-100 flex items-center gap-2">
+                      <span className="font-medium">Dev/Mock Verification active</span>
+                    </div>
+                  )}
+                  {captchaConfig.provider === "cloudflare_turnstile" && (
+                    <div className="text-xs text-slate-500 text-center p-2 border border-dashed rounded bg-white">
+                      Cloudflare Turnstile Protected
+                    </div>
+                  )}
+                  {captchaConfig.provider === "hcaptcha" && (
+                    <div className="text-xs text-slate-500 text-center p-2 border border-dashed rounded bg-white">
+                      hCaptcha Protected
+                    </div>
+                  )}
+                  <div id="captcha-container" className="empty:hidden mt-2" />
+                </div>
+              )}
 
               {/* Submit */}
               <button
@@ -424,11 +474,25 @@ const LoginForm: React.FC = () => {
   );
 };
 
-// Wrap with the v3 provider so useGoogleReCaptcha() works inside LoginForm
-const Login: React.FC = () => (
-  <GoogleReCaptchaProvider reCaptchaKey={import.meta.env.VITE_RECAPTCHA_SITE_KEY || ""}>
-    <LoginForm />
-  </GoogleReCaptchaProvider>
-);
+// Provider-agnostic CAPTCHA wrapper (AUTH 05 / R7)
+const Login: React.FC = () => {
+  const [config, setConfig] = useState<{ provider: string; siteKey: string; required: boolean } | null>(null);
+
+  useEffect(() => {
+    authService.getCaptchaConfig()
+      .then((res) => setConfig(res.data))
+      .catch(() => setConfig({ provider: "mock", siteKey: "", required: false }));
+  }, []);
+
+  if (config?.provider === "google_recaptcha_v3" && config.siteKey) {
+    return (
+      <GoogleReCaptchaProvider reCaptchaKey={config.siteKey}>
+        <LoginForm captchaConfig={config} />
+      </GoogleReCaptchaProvider>
+    );
+  }
+
+  return <LoginForm captchaConfig={config} />;
+};
 
 export default Login;

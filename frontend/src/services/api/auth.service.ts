@@ -13,6 +13,12 @@ export interface LockStatusResponse {
   retryAfterSeconds: number;
 }
 
+export interface CaptchaConfigResponse {
+  provider: "google_recaptcha_v3" | "cloudflare_turnstile" | "hcaptcha" | "mock";
+  siteKey: string;
+  required: boolean;
+}
+
 export interface UserData {
   id?: string;
   email?: string;
@@ -29,6 +35,8 @@ export const authService = {
     apiClient.post("/auth/login", { email, password, recaptchaToken, rememberMe }),
 
   getLockStatus: (): Promise<AxiosResponse<LockStatusResponse>> => apiClient.get("/auth/lock-status"),
+
+  getCaptchaConfig: (): Promise<AxiosResponse<CaptchaConfigResponse>> => apiClient.get("/auth/captcha-config"),
 
   logout: (): Promise<AxiosResponse<void>> => apiClient.post("/auth/logout"),
 

@@ -36,6 +36,7 @@ import {
   login, loginLimiter,
   getMe, logout,
   getLockStatusHandler,
+  getCaptchaConfigHandler,
   getAllUsers,
   getUserById,
   createUser, updateUser,
@@ -89,6 +90,7 @@ const router = Router();
  *         description: Unauthorized
  */
 router.get("/lock-status", getLockStatusHandler);
+router.get("/captcha-config", getCaptchaConfigHandler);
 router.get("/csrf-token", (req: Request, res: Response) => {
   const token = generateCsrfToken(req, res);
   return res.json({ csrfToken: token });

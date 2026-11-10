@@ -171,16 +171,35 @@ export const login = async (req: Request, res: Response) => {
     const normalizedEmail = String(email).trim().toLowerCase();
     const emailHashVal = hashEmail(normalizedEmail);
 
-    // Provider-agnostic CAPTCHA verification (AUTH 05 / Review #8)
-    // Invoked only when required (IP or account hit threshold or real provider enabled) or when token is submitted
-    if ((await isCaptchaRequired(clientIp, emailHashVal)) || recaptchaToken) {
+    // Provider-agnostic CAPTCHA verification (AUTH 05 / R7)
+    const captchaRequired = await isCaptchaRequired(clientIp, emailHashVal);
+    if (captchaRequired) {
+      if (!recaptchaToken) {
+        return res.status(400).json({
+          code: "CAPTCHA_REQUIRED",
+          message: "CAPTCHA verification is required. Please complete the CAPTCHA.",
+          captchaRequired: true,
+        });
+      }
       const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
       if (!captchaValid) {
         await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
           detail: "CAPTCHA verification failed for login attempt",
           status: "fail",
         });
-        return res.status(400).json({ message: "CAPTCHA verification failed. Please try again." });
+        return res.status(400).json({
+          code: "CAPTCHA_INVALID",
+          message: "CAPTCHA verification failed. Please try again.",
+          captchaRequired: true,
+        });
+      }
+    } else if (recaptchaToken) {
+      const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
+      if (!captchaValid) {
+        return res.status(400).json({
+          code: "CAPTCHA_INVALID",
+          message: "CAPTCHA verification failed. Please try again.",
+        });
       }
     }
 
@@ -305,6 +324,30 @@ export const getLockStatusHandler = async (req: Request, res: Response) => {
   const clientIp = getClientIp(req);
   const status = await getLockStatus(clientIp);
   return res.json(status);
+};
+
+/* ── GET /api/auth/captcha-config ─────────────────────────────────── */
+export const getCaptchaConfigHandler = async (req: Request, res: Response) => {
+  const clientIp = getClientIp(req);
+  const provider = (process.env.CAPTCHA_PROVIDER as any) || authConfig.captcha.provider || "mock";
+  let siteKey = "";
+  if (provider === "google_recaptcha_v3") {
+    siteKey = process.env.RECAPTCHA_SITE_KEY || "";
+  } else if (provider === "cloudflare_turnstile") {
+    siteKey = process.env.TURNSTILE_SITE_KEY || "";
+  } else if (provider === "hcaptcha") {
+    siteKey = process.env.HCAPTCHA_SITE_KEY || "";
+  } else {
+    siteKey = "mock-site-key";
+  }
+
+  const required = await isCaptchaRequired(clientIp);
+
+  return res.json({
+    provider,
+    siteKey,
+    required,
+  });
 };
 
 /* ── GET /api/auth/me ─────────────────────────────────────────────── */
