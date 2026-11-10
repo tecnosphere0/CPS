@@ -480,4 +480,58 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       }
     });
   });
+
+  describe("6. Scheduled Leaver Anonymisation Cron Endpoint (AUTH 12 / AUTH 15)", () => {
+    const originalCronSecret = process.env.CRON_SECRET;
+    const testCronSecret = "cps_test_cron_secret_32_characters_ok_123";
+
+    beforeAll(() => {
+      process.env.CRON_SECRET = testCronSecret;
+    });
+
+    afterAll(() => {
+      process.env.CRON_SECRET = originalCronSecret;
+    });
+
+    it("should reject cron execution without valid CRON_SECRET with 401", async () => {
+      const resNoHeader = await request(app).post("/api/auth/cron/anonymise-leavers");
+      expect(resNoHeader.status).toBe(401);
+
+      const resWrongSecret = await request(app)
+        .post("/api/auth/cron/anonymise-leavers")
+        .set("Authorization", "Bearer invalid_cron_secret_wrong");
+      expect(resWrongSecret.status).toBe(401);
+    });
+
+    it("should execute 7-year leaver anonymisation when authenticated with CRON_SECRET", async () => {
+      const eightYearsAgo = new Date();
+      eightYearsAgo.setFullYear(eightYearsAgo.getFullYear() - 8);
+
+      const cronLeaver = await prisma.user.create({
+        data: {
+          fullName: "Scheduled Cron Leaver",
+          email: `cron.leaver.${Date.now()}@test.local`,
+          emailHash: hashEmail(`cron.leaver.${Date.now()}@test.local`),
+          passwordHash: "$2a$10$dummy",
+          role: "clinician",
+          isActive: false,
+          deactivatedAt: eightYearsAgo,
+        },
+      });
+
+      const res = await request(app)
+        .post("/api/auth/cron/anonymise-leavers")
+        .set("Authorization", `Bearer ${testCronSecret}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.anonymisedCount).toBeGreaterThanOrEqual(1);
+
+      const checkUser = await prisma.user.findUnique({ where: { id: cronLeaver.id } });
+      expect(checkUser?.fullName).toBe("Anonymised User");
+      expect(checkUser?.email).toMatch(/^anonymised_[a-f0-9]+@redacted\.local$/);
+
+      await prisma.user.delete({ where: { id: cronLeaver.id } });
+    });
+  });
 });

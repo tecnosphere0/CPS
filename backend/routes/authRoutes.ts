@@ -43,6 +43,7 @@ import {
   reactivateUser,
   exportUserData,
   anonymiseUser,
+  cronAnonymiseLeavers,
   changePassword,
   adminChangeUserPassword,
   setPassword,
@@ -283,6 +284,8 @@ router.post  ("/users",               verifyToken, allowRoles("super_admin"), va
  */
 router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
 router.post  ("/users/:id/anonymise", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
+router.get   ("/cron/anonymise-leavers", cronAnonymiseLeavers);
+router.post  ("/cron/anonymise-leavers", cronAnonymiseLeavers);
 router.post  ("/roles",               verifyToken, allowRoles("super_admin"), validateBody(createRoleSchema), postRole);
 router.post  ("/permissions/seed",    verifyToken, allowRoles("super_admin"), seedPermissions);
 

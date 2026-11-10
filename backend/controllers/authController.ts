@@ -28,6 +28,8 @@ import {
 } from "../lib/clinicianLink.js";
 import { verifyCaptcha } from "../lib/captcha/index.js";
 import { sendServerError } from "../lib/sendServerError.js";
+import { runGdprAnonymise } from "../scripts/gdpr-anonymise.js";
+import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 
 const PASSWORD_ROUNDS = 12;
 // Constant-work dummy bcrypt hash for unknown email timing attack mitigation (AUTH 01)
@@ -929,6 +931,28 @@ export const anonymiseUser = async (req: Request, res: Response) => {
       return res.status(400).json({ success: false, message: error.message });
     }
     return sendServerError(req, res, error, "anonymiseUser");
+  }
+};
+
+/* ── POST & GET /api/auth/cron/anonymise-leavers ──────────────────── */
+export const cronAnonymiseLeavers = async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  const expectedHeader = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
+  if (!safeEqualSecret(authHeader, expectedHeader)) {
+    return res.status(401).json({ success: false, error: "Unauthorized" });
+  }
+
+  try {
+    const result = await runGdprAnonymise({ execute: true, silent: true });
+    return res.json({
+      success: true,
+      eligibleCount: result.eligibleCount,
+      anonymisedCount: result.anonymisedCount,
+      cutoffDate: result.cutoffDate,
+      anonymiseAfterYears: result.anonymiseAfterYears,
+    });
+  } catch (error: any) {
+    return sendServerError(req, res, error, "cronAnonymiseLeavers");
   }
 };
 
