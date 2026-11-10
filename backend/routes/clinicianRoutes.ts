@@ -190,7 +190,7 @@ router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians)
  *       401:
  *         description: Unauthorized
  */
-router.get("/:id", ...reader, validateParams(idParamSchema), getClinicianById);
+router.get("/:id", ...reader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
 
 /**
  * @swagger
@@ -619,7 +619,7 @@ router.post("/:id/client-history", ...writer, validateParams(idParamSchema), val
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/leave", ...clinicianLeaveWriter, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
+router.post("/:id/leave", ...clinicianLeaveWriter, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
 
 /**
  * @swagger
@@ -1029,7 +1029,7 @@ router.put("/:id/client-history/:recordId", ...writer, validateParams(z.object({
  *       404:
  *         description: Leave entry or clinician not found
  */
-router.put("/:id/leave/:entryId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), validateBody(updateClinicianLeaveSchema), updateLeave);
+router.put("/:id/leave/:entryId", ...writer, leaveBalanceRedactionMiddleware, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), validateBody(updateClinicianLeaveSchema), updateLeave);
 
 /**
  * @swagger
@@ -1612,7 +1612,7 @@ router.delete("/:id", ...admin, validateParams(idParamSchema), deleteClinician);
  *       403:
  *         description: Insufficient permissions
  */
-router.delete("/:id/leave/:entryId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), deleteLeave);
+router.delete("/:id/leave/:entryId", ...writer, leaveBalanceRedactionMiddleware, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), deleteLeave);
 
 /**
  * @swagger

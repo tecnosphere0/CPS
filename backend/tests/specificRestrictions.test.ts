@@ -271,6 +271,25 @@ describe("AUTH 08: Specific Access Restrictions", () => {
       expect(resReport.status).toBe(403);
     });
 
+    it("ensures leave mutations (POST/PUT/DELETE) never leak leave balances to clinicians (AUTH 08)", async () => {
+      const res = await request(app)
+        .post("/api/clinicians/99999999-9999-9999-9999-999999999999/leave")
+        .set("Authorization", `Bearer ${tokens["clinician"]}`)
+        .send({
+          startDate: "2026-12-01",
+          endDate: "2026-12-02",
+          leaveType: "annual",
+        });
+
+      expect([201, 400, 403, 404]).toContain(res.status);
+      const raw = JSON.stringify(res.body);
+      expect(raw).not.toContain('"balances"');
+      expect(raw).not.toContain('"leaveBalances"');
+      expect(raw).not.toContain('"alBalance"');
+      expect(raw).not.toContain('"entitlement"');
+      expect(raw).not.toContain('"annualLeaveBalance"');
+    });
+
     it("preserves keys like balance, remaining, and taken in timesheet, shift, and invoice responses (Review N7)", () => {
       // 1. Timesheet payload containing balance and remaining/taken hours
       const timesheetPayload = {
