@@ -24,18 +24,20 @@
   4. Deployed migration to `cps-dev` and `cps_test`.
   5. Cleanly dropped `cps_migcheck`.
 
-### Session Revocation Architecture (`tokenVersion`)
-- **JWT Payload**: Issued tokens contain `{ id, role, email, tv: user.tokenVersion }`.
-- **Validation**: On every request, `verifyToken` checks that `decoded.tv !== undefined` and `decoded.tv === user.tokenVersion`. Tokens without a `tv` claim or with a mismatched `tokenVersion` are immediately rejected with HTTP 401 `TOKEN_INVALID`.
-- **Lifecycle Invalidation**: `tokenVersion` is automatically incremented in PostgreSQL on:
-  1. User logout (`POST /api/auth/logout`)
-  2. User password change (`POST /api/auth/change-password`)
-  3. Admin password reset (`PUT /api/auth/users/:id/password`)
-  4. User deactivation (`PATCH /api/auth/users/:id/deactivate`)
-  5. User reactivate (`PATCH /api/auth/users/:id/reactivate`)
-  6. Role change or password modification via `PUT /api/auth/users/:id`
-  7. GDPR anonymisation (`scripts/gdpr-anonymise.ts` and `POST /api/auth/users/:id/anonymise`)
-- **Multi-Server Consistency**: Dropping single-process in-memory blacklists / caches in favor of indexed primary key lookup on `users.id` guarantees instant, cluster-wide revocation across all horizontal ECS/ALB tasks without requiring Redis pub/sub.
+### Session Revocation Architecture (`tokenVersion` & `jti` Revocation)
+- **JWT Payload**: Issued tokens contain `{ id, tv: user.tokenVersion, jti: uuid }`.
+- **Validation**: On every request, `verifyToken` checks that `decoded.tv !== undefined` and `decoded.tv === user.tokenVersion`, and verifies that `decoded.jti` has not been revoked in the `revoked_tokens` table. Tokens with a mismatched `tokenVersion` or listed in `revoked_tokens` are immediately rejected with HTTP 401 `TOKEN_INVALID`.
+- **Lifecycle Invalidation**:
+  - Global user invalidation via `users.token_version` bump in PostgreSQL on:
+    1. User password change (`PUT /api/auth/change-password`)
+    2. Admin password reset (`PUT /api/auth/users/:id/password`)
+    3. User deactivation (`PATCH /api/auth/users/:id/deactivate`)
+    4. User reactivate (`PATCH /api/auth/users/:id/reactivate`)
+    5. Role change or password modification via `PUT /api/auth/users/:id`
+    6. GDPR anonymisation (`scripts/gdpr-anonymise.ts` and `POST /api/auth/users/:id/anonymise`)
+  - Single-session invalidation via `revoked_tokens` table on:
+    1. User logout (`POST /api/auth/logout`) — stores token `jti` in `revoked_tokens` table with `expires_at` cleanup; does NOT bump `tokenVersion`, so concurrent sessions on other devices remain valid.
+- **Multi-Server Consistency**: Cluster-wide revocation across all horizontal ECS/ALB tasks without requiring Redis pub/sub.
 
 ### Secure Cookie Sessions & CSRF Protection (`csrf-csrf`)
 - **Cookie Auth Enabled by Default**: `authConfig.features.enableCookieAuth = true` sets httpOnly `cps_auth_token` cookie on successful login.
@@ -66,7 +68,7 @@
 | **Session Lifetime (Provisional)**| Session token lifetime configured in `authConfig.session.jwtExpiresIn` (default: `"8h"`, configurable via `JWT_EXPIRES_IN`). Explicitly labelled as provisional awaiting CPS confirmation (Open Point 3). | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L30-L35) |
 | **Secure Cookie Defaults** | `enableCookieAuth: true`, `enableCsrfValidation: true`, `cookies.secure: NODE_ENV === 'production'`, `cookies.sameSite: 'lax'`, `path: '/'`. | [`backend/config/authConfig.ts`](file:///d:/CPS/cps-intranet/backend/config/authConfig.ts#L40-L75) |
 | **Stateful Invalidation (`tokenVersion`)** | `verifyToken` checks `user.tokenVersion === decoded.tv` on every request. Rejects revoked sessions with 401 `TOKEN_INVALID`. | [`backend/middleware/auth.ts`](file:///d:/CPS/cps-intranet/backend/middleware/auth.ts#L50-L100) |
-| **Logout Endpoint** | `POST /api/auth/logout` increments `tokenVersion`, clears auth and CSRF cookies, records audit event, and returns standard success response. | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L250-L280) |
+| **Logout Endpoint** | `POST /api/auth/logout` records token `jti` in `revoked_tokens` table, clears auth and CSRF cookies, records audit event, and returns standard success response (without incrementing `tokenVersion`). | [`backend/controllers/authController.ts`](file:///d:/CPS/cps-intranet/backend/controllers/authController.ts#L250-L280) |
 | **Frontend Zero Token Storage** | `storage.getToken()` returns `null`, `apiClient` uses `withCredentials: true`, CSRF memory caching and retry. | [`frontend/src/services/api/client.ts`](file:///d:/CPS/cps-intranet/frontend/src/services/api/client.ts) |
 
 ---
@@ -106,7 +108,7 @@ All tests run via Jest + Supertest in `backend/tests/`:
   12. Accepts mutating request with auth cookie when valid x-csrf-token matches cookie (200).
   13. Pure Bearer requests without auth cookie bypass CSRF validation (200).
   14. Rejects token missing tv claim with 401 TOKEN_INVALID.
-  15. Rejects token issued before user logout (tokenVersion mismatch, 401).
+  15. Logout revokes copied token via jti table without bumping tokenVersion, leaving second session active (401).
   16. Rejects token issued before user password change (401).
   17. Rejects token issued before admin changes user password (401).
   18. Rejects token issued before user deactivation with 403 AUTH_ACCOUNT_DEACTIVATED.

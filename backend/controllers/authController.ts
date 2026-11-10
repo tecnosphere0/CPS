@@ -16,6 +16,7 @@ import { v4 as uuidv4 } from "uuid";
 import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
 import { Role } from "@prisma/client";
+import { revokeToken, cleanupRevokedTokens } from "../services/revocationService.js";
 import { getRequestIp, logAudit, logAuditTx } from "../middleware/auditLogger.js";
 import authConfig from "../config/authConfig.js";
 import { setCsrfCookie, clearCsrfCookie, generateCsrfToken } from "../middleware/csrf.js";
@@ -137,8 +138,8 @@ async function buildAuthUser(user: any) {
   };
 }
 
-const signToken = (id: string, tv: number = 0) =>
-  jwt.sign({ id, tv }, process.env.JWT_SECRET as string, {
+export const signToken = (id: string, tv: number = 0, jti: string = crypto.randomUUID()) =>
+  jwt.sign({ id, tv, jti }, process.env.JWT_SECRET as string, {
     expiresIn: (authConfig.session.jwtExpiresIn as any) || "8h",
   });
 
@@ -305,6 +306,29 @@ export const getMe = async (req: Request, res: Response) => {
 
 /* ── POST /api/auth/logout ────────────────────────────────────────── */
 export const logout = async (req: Request, res: Response) => {
+  let token: string | undefined;
+  if (req.headers.authorization?.startsWith("Bearer ")) {
+    token = req.headers.authorization.split(" ")[1];
+  } else if ((req as any).cookies && (req as any).cookies[authConfig.cookies.name]) {
+    token = (req as any).cookies[authConfig.cookies.name];
+  }
+
+  if (token) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & {
+        jti?: string;
+        exp?: number;
+      };
+      if (decoded.jti) {
+        const expiresAt = decoded.exp ? new Date(decoded.exp * 1000) : new Date(Date.now() + 8 * 3600 * 1000);
+        await revokeToken(decoded.jti, expiresAt);
+        cleanupRevokedTokens().catch(() => {});
+      }
+    } catch {
+      // Ignore token decoding/verification errors during logout revocation
+    }
+  }
+
   try {
     if (req.user) {
       await logAudit(req, "LOGOUT", "User", {

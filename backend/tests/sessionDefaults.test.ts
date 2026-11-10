@@ -7,6 +7,8 @@ import { authConfig } from "../config/authConfig.js";
 import { validateSecurityConfig } from "../lib/crypto.js";
 import { validateCsrfSecret, getSessionIdentifier, VISITOR_COOKIE_NAME } from "../middleware/csrf.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
+import { v4 as uuidv4 } from "uuid";
+import { cleanupRevokedTokens } from "../services/revocationService.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "default_test_jwt_secret_must_be_at_least_32_chars";
 const testPassword = process.env.TEST_PASSWORD || "TestPassword123!";
@@ -276,30 +278,82 @@ describe("AUTH 04: Secure Session Defaults, Cookie Auth, CSRF & tokenVersion Rev
       expect(res.body.code).toBe("TOKEN_INVALID");
     });
 
-    it("preserves tokenVersion on normal logout and clears cookies (does not invalidate concurrent sessions)", async () => {
+    it("logout revokes specific session via jti table without bumping tokenVersion, leaving second session active (R3)", async () => {
       const user = await prisma.user.findFirst({ where: { role: "super_admin" } });
       const initialTv = user!.tokenVersion;
-      const preLogoutToken = jwt.sign(
-        { id: user!.id, tv: user!.tokenVersion },
+      const jtiSession1 = uuidv4();
+      const jtiSession2 = uuidv4();
+
+      const session1Token = jwt.sign(
+        { id: user!.id, tv: user!.tokenVersion, jti: jtiSession1 },
+        JWT_SECRET,
+        { expiresIn: "1h" }
+      );
+      const session2Token = jwt.sign(
+        { id: user!.id, tv: user!.tokenVersion, jti: jtiSession2 },
         JWT_SECRET,
         { expiresIn: "1h" }
       );
 
-      // Perform logout
+      // Verify both sessions work before logout
+      const me1Before = await request(app).get("/api/auth/me").set("Authorization", `Bearer ${session1Token}`);
+      expect(me1Before.status).toBe(200);
+      const me2Before = await request(app).get("/api/auth/me").set("Authorization", `Bearer ${session2Token}`);
+      expect(me2Before.status).toBe(200);
+
+      // Perform logout on session 1
       const logoutRes = await request(app)
         .post("/api/auth/logout")
-        .set("Authorization", `Bearer ${preLogoutToken}`);
+        .set("Authorization", `Bearer ${session1Token}`);
       expect(logoutRes.status).toBe(200);
 
       // Verify tokenVersion was NOT incremented on user record
       const refreshedUser = await prisma.user.findUnique({ where: { id: user!.id } });
       expect(refreshedUser!.tokenVersion).toBe(initialTv);
 
-      // Token remains valid across other sessions / devices
-      const meRes = await request(app)
+      // Copied token for session 1 is now rejected (401)
+      const me1After = await request(app)
         .get("/api/auth/me")
-        .set("Authorization", `Bearer ${preLogoutToken}`);
-      expect(meRes.status).toBe(200);
+        .set("Authorization", `Bearer ${session1Token}`);
+      expect(me1After.status).toBe(401);
+      expect(me1After.body.code).toBe("TOKEN_INVALID");
+
+      // Second session's token STILL WORKS
+      const me2After = await request(app)
+        .get("/api/auth/me")
+        .set("Authorization", `Bearer ${session2Token}`);
+      expect(me2After.status).toBe(200);
+    });
+
+    it("cleans up expired revoked rows from database (R3)", async () => {
+      const expiredJti = `expired_${uuidv4()}`;
+      const activeJti = `active_${uuidv4()}`;
+
+      // Insert one expired entry and one active entry
+      await prisma.revokedToken.create({
+        data: {
+          jti: expiredJti,
+          expiresAt: new Date(Date.now() - 60000), // 1 minute ago
+        },
+      });
+      await prisma.revokedToken.create({
+        data: {
+          jti: activeJti,
+          expiresAt: new Date(Date.now() + 3600000), // 1 hour future
+        },
+      });
+
+      const cleaned = await cleanupRevokedTokens();
+      expect(cleaned).toBeGreaterThanOrEqual(1);
+
+      const expiredCheck = await prisma.revokedToken.findUnique({ where: { jti: expiredJti } });
+      expect(expiredCheck).toBeNull();
+
+      const activeCheck = await prisma.revokedToken.findUnique({ where: { jti: activeJti } });
+      expect(activeCheck).not.toBeNull();
+
+      // Clean up active entry
+      await prisma.revokedToken.delete({ where: { jti: activeJti } });
     });
 
     it("rejects token issued before user password change", async () => {

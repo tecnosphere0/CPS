@@ -8,6 +8,7 @@ import authConfig from "../config/authConfig.js";
 import { logger } from "../lib/logger.js";
 import { setAuthenticatedAuditContext } from "./auditContext.js";
 import { sendServerError } from "../lib/sendServerError.js";
+import { isTokenRevoked } from "../services/revocationService.js";
 
 export interface AuthRequest extends Request {
   user?: any;
@@ -36,7 +37,16 @@ export const verifyToken = async (req: AuthRequest, res: Response, next: NextFun
       role?: string;
       email?: string;
       tv?: number;
+      jti?: string;
     };
+
+    // Check if individual token has been revoked by jti on logout (AUTH 04 / R3)
+    if (decoded.jti && (await isTokenRevoked(decoded.jti))) {
+      return res.status(401).json({
+        code: "TOKEN_INVALID",
+        message: "Token has been revoked",
+      });
+    }
 
     // Reject tokens missing tv (tokenVersion) claim (AUTH 04)
     if (decoded.tv === undefined || typeof decoded.tv !== "number") {
@@ -132,7 +142,11 @@ export const optionalAuth = async (req: AuthRequest, res: Response, next: NextFu
       role?: string;
       email?: string;
       tv?: number;
+      jti?: string;
     };
+    if (decoded.jti && (await isTokenRevoked(decoded.jti))) {
+      return next();
+    }
     if (decoded.tv === undefined || typeof decoded.tv !== "number") {
       return next();
     }

@@ -475,6 +475,16 @@ export async function ensureSchema() {
     await createIndexSafe("idx_time_entries_clinician", `CREATE INDEX idx_time_entries_clinician ON time_entries(clinician_id);`);
     await createIndexSafe("idx_time_entries_shift",     `CREATE INDEX idx_time_entries_shift     ON time_entries(shift_id);`);
 
+    // revoked_tokens (AUTH 04 / R3)
+    await rawQuery(`
+      CREATE TABLE IF NOT EXISTS revoked_tokens (
+        jti VARCHAR(255) PRIMARY KEY,
+        expires_at TIMESTAMPTZ(6) NOT NULL,
+        created_at TIMESTAMPTZ(6) NOT NULL DEFAULT now()
+      );
+    `);
+    await createIndexSafe("idx_revoked_tokens_expires_at", `CREATE INDEX idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);`);
+
     await ensureProjectMappingsTable();
 
     console.log("[DB] Schema ensured — all tables ready");
