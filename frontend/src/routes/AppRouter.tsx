@@ -12,6 +12,7 @@ import NotFound from "../pages/errors/NotFound";
 
 // ── Super Admin
 const SuperAdminDashboard = lazy(() => import("../pages/super-admin/SuperAdminDashboard"));
+const ChangePasswordPage = lazy(() => import("../pages/auth/ChangePasswordPage"));
 const ManageUsers = lazy(() => import("../pages/super-admin/ManageUsers"));
 const AuditTrail = lazy(() => import("../pages/super-admin/AuditTrail"));
 const AuditDetailPage = lazy(() => import("../pages/super-admin/AuditDetailPage"));
@@ -96,6 +97,7 @@ const CM_ROLES = ["super_admin", "director", "ops_manager", "training_manager", 
 const LEAVE_ADMIN_ROLES = ["super_admin", "director", "ops_manager", "finance"];
 const CLINICIAN_ROLES = ["clinician", "super_admin"];
 const TS_ROLES = ["super_admin", "ops_manager", "finance", "director"];
+const ALL_AUTHENTICATED_ROLES = ["super_admin", "director", "ops_manager", "finance", "compliance_training", "training", "training_manager", "workforce", "workforce_manager", "clinician"];
 
 const AppRouter = () => (
   <Routes>
@@ -105,6 +107,9 @@ const AppRouter = () => (
     <Route path="/forgot-password" element={<ForgotPassword />} />
     <Route path="/set-password" element={<SetPassword />} />
     <Route path="/unauthorized" element={<Unauthorized />} />
+
+    {/* ── Authenticated Account Settings ───────────────── */}
+    <Route path="/change-password" element={<P roles={ALL_AUTHENTICATED_ROLES}><ChangePasswordPage /></P>} />
 
     {/* ── Super Admin ──────────────────────────────────── */}
     <Route path="/dashboard/super-admin" element={<P roles={["super_admin"]}><SuperAdminDashboard /></P>} />

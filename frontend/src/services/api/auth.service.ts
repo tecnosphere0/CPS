@@ -34,8 +34,15 @@ export const authService = {
 
   getMe: (): Promise<AxiosResponse<UserData>> => apiClient.get("/auth/me"),
 
-  changePassword: (newPassword: string, config?: AxiosRequestConfig): Promise<AxiosResponse<void>> =>
-    apiClient.put("/auth/change-password", { newPassword }, config),
+  changePassword: (
+    payload: string | { currentPassword?: string; oldPassword?: string; newPassword: string },
+    config?: AxiosRequestConfig
+  ): Promise<AxiosResponse<any>> =>
+    apiClient.put(
+      "/auth/change-password",
+      typeof payload === "string" ? { newPassword: payload } : payload,
+      config
+    ),
 
   getAllUsers: (): Promise<AxiosResponse<UserData[]>> => apiClient.get("/auth/users"),
 
