@@ -32,6 +32,14 @@ export const resetPasswordSchema = z.object({
     .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character"),
 });
 
+export const passwordPolicySchema = z
+  .string()
+  .min(8, "Password must be at least 8 characters long")
+  .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
+  .regex(/[a-z]/, "Password must contain at least one lowercase letter")
+  .regex(/[0-9]/, "Password must contain at least one digit")
+  .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character");
+
 export const setPasswordSchema = resetPasswordSchema;
 
 export const changePasswordSchema = z
@@ -47,7 +55,7 @@ export const changePasswordSchema = z
 
 export const createUserSchema = z.object({
   email: z.string().trim().email("Invalid email address").toLowerCase(),
-  password: z.string().min(6, "Password must be at least 6 characters long").optional(),
+  password: passwordPolicySchema.optional(),
   role: z.enum([
     "super_admin",
     "director",
@@ -83,7 +91,7 @@ export const updateUserSchema = z.object({
     "clinician",
   ]).optional(),
   isActive: z.boolean().optional(),
-  password: z.string().min(6).optional(),
+  password: passwordPolicySchema.optional(),
   linkedClinicianId: z.string().nullable().optional(),
   clinicianId: z.string().nullable().optional(),
   clinician_id: z.string().nullable().optional(),

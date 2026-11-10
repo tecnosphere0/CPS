@@ -491,6 +491,13 @@ export const createUser = async (req: Request, res: Response) => {
     let mappedRole = String(role).trim().toLowerCase();
     if (mappedRole === "training") mappedRole = "compliance_training";
 
+    if (password !== undefined && password !== null && String(password).trim() !== "") {
+      const policyCheck = validatePasswordPolicy(String(password));
+      if (!policyCheck.valid) {
+        return res.status(400).json({ message: policyCheck.reason });
+      }
+    }
+
     const rawSetPasswordToken = crypto.randomBytes(32).toString("hex");
     const tokenHash = crypto.createHash("sha256").update(rawSetPasswordToken).digest("hex");
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
