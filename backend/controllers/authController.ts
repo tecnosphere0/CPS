@@ -279,6 +279,7 @@ export const login = async (req: Request, res: Response) => {
 
     const token = signToken(user.id, updatedUser.tokenVersion ?? user.tokenVersion ?? 0);
     const authUser = await buildAuthUser(authContext, isFirstLogin);
+    (req as any).user = authUser;
 
     // Set httpOnly cookie if cookie auth enabled (AUTH 01, AUTH 04)
     if (authConfig.features.enableCookieAuth) {
@@ -299,7 +300,6 @@ export const login = async (req: Request, res: Response) => {
     let csrfToken: string | undefined;
     if (authConfig.features.enableCsrfValidation) {
       csrfToken = generateCsrfToken(req, res);
-      setCsrfCookie(res, req);
     }
 
     const responseBody: any = {
@@ -404,7 +404,6 @@ export const logout = async (req: Request, res: Response) => {
   let csrfToken: string | undefined;
   if (authConfig.features.enableCsrfValidation) {
     csrfToken = generateCsrfToken(req, res);
-    setCsrfCookie(res, req);
   }
 
   return res.json({
@@ -1114,7 +1113,6 @@ export const changePassword = async (req: Request, res: Response) => {
     let csrfToken: string | undefined;
     if (authConfig.features.enableCsrfValidation) {
       csrfToken = generateCsrfToken(req, res);
-      setCsrfCookie(res, req);
     }
 
     return res.json({

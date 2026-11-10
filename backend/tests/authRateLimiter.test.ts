@@ -12,7 +12,11 @@ import {
 } from "../middleware/authRateLimiter.js";
 
 describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shared Store", () => {
+  let origMaxAttempts: number;
+
   beforeAll(async () => {
+    origMaxAttempts = authConfig.rateLimiting.maxFailedAttempts;
+    authConfig.rateLimiting.maxFailedAttempts = 5;
     app.set("trust proxy", 1);
     await query(`
       CREATE TABLE IF NOT EXISTS auth_rate_limits (
@@ -30,6 +34,7 @@ describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shar
   });
 
   afterAll(async () => {
+    authConfig.rateLimiting.maxFailedAttempts = origMaxAttempts;
     app.set("trust proxy", authConfig.trustProxy);
     await resetAllFailedLogins();
   });

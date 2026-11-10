@@ -122,7 +122,7 @@ describe("authController Defense-in-Depth Unit Tests", () => {
       body: {
         name: "Welcome Unit",
         email: uniqueEmail,
-        password: "<redacted_test_password>",
+        password: "StrongPassword123!",
         role: "clinician",
       },
       headers: {},
@@ -149,7 +149,7 @@ describe("authController Defense-in-Depth Unit Tests", () => {
       body: {
         name: "Clinician Link Unit",
         email: uniqueEmail,
-        password: "<redacted_test_password>",
+        password: "StrongPassword123!",
         role: "clinician",
         linkedClinicianId: clinicianId,
       },

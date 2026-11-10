@@ -17,6 +17,7 @@ import jwt from "jsonwebtoken";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import { sanitizeLeavePayload, shouldRedactKey } from "../lib/leaveSerializer.js";
+import { resetAllFailedLogins } from "../middleware/authRateLimiter.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
 
@@ -478,6 +479,7 @@ describe("AUTH 08: Specific Access Restrictions", () => {
     });
 
     it("rejects injection and script payloads in input parameters before any DB operation (AUTH 14)", async () => {
+      await resetAllFailedLogins();
       // 1. Script injection in email on login -> rejected by Zod email schema (400)
       const xssLogin = await request(app)
         .post("/api/auth/login")

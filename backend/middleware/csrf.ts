@@ -96,17 +96,17 @@ const {
   getSessionIdentifier,
 });
 
-export const generateCsrfToken = (req: Request, res: Response): string => {
+export const generateCsrfToken = (req: Request, res: Response, options?: any): string => {
   (req as any).res = res;
   getSessionIdentifier(req);
-  return doubleCsrfGenerate(req, res);
+  return doubleCsrfGenerate(req, res, { overwrite: true, ...options });
 };
 
 export const setCsrfCookie = (res: Response, req?: Request): string => {
   const dummyReq = req || ({ cookies: {}, headers: {} } as any);
   (dummyReq as any).res = res;
   getSessionIdentifier(dummyReq);
-  return doubleCsrfGenerate(dummyReq, res);
+  return doubleCsrfGenerate(dummyReq, res, { overwrite: true });
 };
 
 export const clearCsrfCookie = (res: Response): void => {

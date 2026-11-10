@@ -32,7 +32,7 @@ if (!testPassword) {
   throw new Error("TEST_PASSWORD environment variable is required for tests");
 }
 const wrongPassword = "<redacted_wrong_password>";
-const newPassword = process.env.TEST_NEW_PASSWORD || "<redacted_new_password>";
+const newPassword = process.env.TEST_NEW_PASSWORD || "NewValidP@ssw0rd123!";
 
 const TEST_ROLES = [
   { role: "super_admin", email: "superadmin@coreprescribing.co.uk", pass: testPassword },
@@ -701,6 +701,17 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
   });
 
   describe("9. Rate Limiting, Trust Proxy & Testable Lockout (AUTH 05)", () => {
+    let origMaxAttempts: number;
+
+    beforeAll(() => {
+      origMaxAttempts = authConfig.rateLimiting.maxFailedAttempts;
+      authConfig.rateLimiting.maxFailedAttempts = 5;
+    });
+
+    afterAll(() => {
+      authConfig.rateLimiting.maxFailedAttempts = origMaxAttempts;
+    });
+
     afterEach(() => {
       resetAllFailedLogins();
       app.set("trust proxy", 0);
