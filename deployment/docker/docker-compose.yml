@@ -45,6 +45,7 @@ services:
       ENABLE_COOKIE_AUTH: ${ENABLE_COOKIE_AUTH:-true}
       CSRF_ENABLED: ${CSRF_ENABLED:-true}
       CSRF_SECRET: ${CSRF_SECRET:?CSRF_SECRET is required}
+      CRON_SECRET: ${CRON_SECRET:?CRON_SECRET is required}
     ports:
       - "${BACKEND_HOST_PORT:-5001}:5000"
     volumes:

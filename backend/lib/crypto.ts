@@ -47,6 +47,28 @@ export function validateHexKey(name: string, value: string | undefined): Buffer 
 }
 
 /**
+ * Validates CRON_SECRET at boot (AUTH 15).
+ * Must be present, at least 32 characters, and not contain placeholder strings.
+ */
+export function validateCronSecret(secretVal?: string): string {
+  const secret = secretVal !== undefined ? secretVal : process.env.CRON_SECRET;
+  if (!secret || secret.trim().length < 32) {
+    throw new Error("[BOOT] CRON_SECRET environment variable is required and must be at least 32 characters long.");
+  }
+  const trimmed = secret.trim();
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes("your_") ||
+    lower.includes("changeme") ||
+    lower.includes("change_me") ||
+    lower.includes("placeholder")
+  ) {
+    throw new Error("[BOOT] CRON_SECRET contains a placeholder value. Set a cryptographically secure secret.");
+  }
+  return trimmed;
+}
+
+/**
  * validateSecurityConfig — call once at server startup BEFORE listening.
  * Validates EMAIL_HASH_KEY and EMAIL_ENC_KEY for length, entropy, and distinctness,
  * and validates JWT_SECRET.
@@ -68,6 +90,9 @@ export function validateSecurityConfig(): void {
 
   // Validate CSRF_SECRET at boot (Review Round 2 N1)
   validateCsrfSecret();
+
+  // Validate CRON_SECRET at boot (AUTH 15)
+  validateCronSecret();
 
   // Validate CAPTCHA configuration at boot (AUTH 05)
   validateCaptchaConfig();

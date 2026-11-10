@@ -9,6 +9,7 @@ import {
   maskEmail,
   validateHexKey,
   validateSecurityConfig,
+  validateCronSecret,
 } from "../lib/crypto.js";
 import { validateJwtSecret } from "../config/authConfig.js";
 import { safeEqualSecret } from "../lib/safeEqualSecret.js";
@@ -112,6 +113,36 @@ describe("Crypto Helper: Email Hashing & Field-Level Encryption (AUTH 01, AUTH 1
 
     it("should throw when JWT_SECRET is shorter than 32 characters", () => {
       expect(() => validateJwtSecret("short_secret")).toThrow(/at least 32 characters long/);
+    });
+  });
+
+  describe("validateCronSecret (AUTH 15)", () => {
+    it("should succeed for valid secret of at least 32 characters", () => {
+      const validSecret = "cps_cron_worker_secret_key_32_chars_ok";
+      expect(validateCronSecret(validSecret)).toBe(validSecret);
+    });
+
+    it("should throw when CRON_SECRET is missing or empty", () => {
+      expect(() => validateCronSecret("")).toThrow(/CRON_SECRET environment variable is required/);
+      expect(() => validateCronSecret("   ")).toThrow(/CRON_SECRET environment variable is required/);
+      const orig = process.env.CRON_SECRET;
+      try {
+        delete process.env.CRON_SECRET;
+        expect(() => validateCronSecret()).toThrow(/CRON_SECRET environment variable is required/);
+      } finally {
+        process.env.CRON_SECRET = orig;
+      }
+    });
+
+    it("should throw when CRON_SECRET is shorter than 32 characters", () => {
+      expect(() => validateCronSecret("short_cron_secret")).toThrow(/at least 32 characters long/);
+    });
+
+    it("should reject placeholder values (e.g. contains 'your_', 'changeme', 'placeholder')", () => {
+      expect(() => validateCronSecret("your_cron_secret_min_32_characters_here")).toThrow(/placeholder/);
+      expect(() => validateCronSecret("changeme_0123456789abcdef0123456789")).toThrow(/placeholder/);
+      expect(() => validateCronSecret("my_secret_change_me_0123456789abcdef")).toThrow(/placeholder/);
+      expect(() => validateCronSecret("some_placeholder_secret_0123456789a")).toThrow(/placeholder/);
     });
   });
 
