@@ -450,4 +450,42 @@ describe("AUTH 08: Specific Access Restrictions", () => {
       }
     });
   });
+
+  describe("6. Input Validation & Security Headers (AUTH 14)", () => {
+    it("enables Helmet with Strict-Transport-Security (HSTS) on API responses", async () => {
+      const res = await request(app).get("/health");
+      expect(res.headers["strict-transport-security"]).toBeDefined();
+      expect(res.headers["strict-transport-security"]).toContain("max-age=31536000");
+    });
+
+    it("rejects injection and script payloads in input parameters before any DB operation (AUTH 14)", async () => {
+      // 1. Script injection in email on login -> rejected by Zod email schema (400)
+      const xssLogin = await request(app)
+        .post("/api/auth/login")
+        .send({
+          email: "<script>alert('xss')</script>@evil.com",
+          password: "ValidPassword123!",
+        });
+      expect(xssLogin.status).toBe(400);
+
+      // 2. SQL injection payload in login email -> rejected by Zod email schema (400)
+      const sqliLogin = await request(app)
+        .post("/api/auth/login")
+        .send({
+          email: "' OR '1'='1' --",
+          password: "password123",
+        });
+      expect(sqliLogin.status).toBe(400);
+
+      // 3. Script injection in user create -> rejected by Zod (400)
+      const xssCreate = await request(app)
+        .post("/api/auth/users")
+        .set("Authorization", `Bearer ${tokens["super_admin"]}`)
+        .send({
+          email: "<img src=x onerror=alert(1)>",
+          role: "clinician",
+        });
+      expect(xssCreate.status).toBe(400);
+    });
+  });
 });
