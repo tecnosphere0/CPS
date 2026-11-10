@@ -2,28 +2,52 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { GoogleReCaptchaProvider, useGoogleReCaptcha } from "react-google-recaptcha-v3";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
 import { useAuth } from "../../context/AuthContext";
 import { authService } from "../../services/api";
 import ForceChangePassword from "./ForceChangePassword";
 
+const loginSchema = z.object({
+  email: z.string().trim().min(1, "Email is required").email("Invalid email address"),
+  password: z.string().min(1, "Password is required"),
+  rememberMe: z.boolean().default(false),
+});
+
+type LoginFormData = z.infer<typeof loginSchema>;
+
 const LoginForm: React.FC = () => {
-  const { login }  = useAuth();
-  const navigate   = useNavigate();
+  const { login } = useAuth();
+  const navigate = useNavigate();
   const { executeRecaptcha } = useGoogleReCaptcha();
 
-  const [formData,       setFormData]      = useState({ email: "", password: "", rememberMe: false });
-  const [loading,        setLoading]       = useState(false);
-  const [error,          setError]         = useState("");
-  const [showPassword,   setShowPassword]  = useState(false);
-  const [isRateLimited,  setIsRateLimited] = useState(false);
-  const [countdown,      setCountdown]     = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [isRateLimited, setIsRateLimited] = useState(false);
+  const [countdown, setCountdown] = useState(0);
 
   // ── Force change password state ───────────────────────────────
   const [showForceChange, setShowForceChange] = useState(false);
-  const [tempToken,       setTempToken]       = useState("");
+  const [tempToken, setTempToken] = useState("");
   const [pendingRedirect, setPendingRedirect] = useState("");
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    formState: { errors: formErrors },
+  } = useForm<LoginFormData>({
+    resolver: zodResolver(loginSchema),
+    defaultValues: {
+      email: "",
+      password: "",
+      rememberMe: false,
+    },
+    mode: "onTouched",
+  });
 
   // Poll server lock status (source of truth across tabs and page reloads)
   const checkLockStatus = useCallback(async () => {
@@ -56,7 +80,7 @@ const LoginForm: React.FC = () => {
   useEffect(() => {
     if (isRateLimited && countdown > 0) {
       timerRef.current = setInterval(() => {
-        setCountdown(c => {
+        setCountdown((c) => {
           if (c <= 1) {
             if (timerRef.current) clearInterval(timerRef.current);
             // Verify with server that lockout is actually released
@@ -78,14 +102,7 @@ const LoginForm: React.FC = () => {
     return `${m}:${s}`;
   };
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const { name, value, type, checked } = e.target;
-    setFormData(prev => ({ ...prev, [name]: type === "checkbox" ? checked : value }));
-    if (error && !isRateLimited) setError("");
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const onSubmit = async (data: LoginFormData) => {
     if (isRateLimited) return;
 
     if (!executeRecaptcha) {
@@ -100,7 +117,7 @@ const LoginForm: React.FC = () => {
       // v3: token is generated fresh per submit, scoped to the "login" action
       const recaptchaToken = await executeRecaptcha("login");
 
-      const result = await login(formData.email, formData.password, recaptchaToken, formData.rememberMe);
+      const result = await login(data.email, data.password, recaptchaToken, data.rememberMe);
       if (result.mustChangePassword) {
         toast.success("Login successful. Please change your password.");
         setTempToken(result.token);
@@ -111,7 +128,7 @@ const LoginForm: React.FC = () => {
         navigate(result.redirectTo || "/dashboard");
       }
     } catch (err: any) {
-      const status  = err.response?.status;
+      const status = err.response?.status;
       const message = err.response?.data?.message || err.message || "Invalid email or password";
 
       // Show ONLY one error message (inline alert). No redundant toast.error on login failure.
@@ -166,7 +183,6 @@ const LoginForm: React.FC = () => {
       )}
 
       <div className="fn min-h-screen flex bg-gray-50 overflow-hidden">
-
         {/* LEFT PANEL */}
         <div
           className="hidden lg:flex lg:w-1/2 relative overflow-hidden flex-col justify-end p-12"
@@ -183,7 +199,7 @@ const LoginForm: React.FC = () => {
           <div className="grid-overlay absolute inset-0 z-20" />
           <div className="relative z-30">
             <div className="flex items-center gap-3 mb-32">
-              <img src="https://coreprescribingsolutions.co.uk/wp-content/themes/core-prescribing/images/core-prescribing-logo.png" alt="CPS" className="h-28 w-auto object-contain" />
+              <img src="https://coreprescribing.co.uk/wp-content/themes/core-prescribing/images/core-prescribing-logo.png" alt="CPS" className="h-28 w-auto object-contain" />
             </div>
             <h1 className="fp text-4xl font-bold text-white leading-tight mb-5 tracking-tight" style={{ textShadow: "0 2px 4px rgba(0,0,0,0.5)" }}>
               Delivering <em className="italic text-blue-200">clinical excellence</em> across primary care.
@@ -206,7 +222,7 @@ const LoginForm: React.FC = () => {
           </div>
         </div>
 
-        {/* RIGHT PANEL - BUG C FIX: Uses flex-col items-center without justify-center on the scroll wrapper, and my-auto on the card to prevent top clipping */}
+        {/* RIGHT PANEL */}
         <div className="flex-1 flex flex-col items-center px-5 sm:px-8 md:px-12 py-8 bg-white relative overflow-y-auto min-h-screen">
           <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(ellipse 80% 60% at 70% 10%,rgba(37,99,235,0.04) 0%,transparent 60%)" }} />
           <div className="w-full max-w-md relative z-10 my-auto py-6">
@@ -253,22 +269,27 @@ const LoginForm: React.FC = () => {
               ) : null}
             </div>
 
-            <form onSubmit={handleSubmit}>
+            <form onSubmit={handleSubmit(onSubmit)}>
               {/* Email */}
               <div className="mb-5">
                 <label className="block text-xs font-bold text-slate-700 mb-2 uppercase tracking-widest">Email Address</label>
                 <div className="relative">
                   <input
-                    name="email" type="email" required
-                    value={formData.email} onChange={handleChange}
+                    {...register("email")}
+                    type="email"
                     disabled={isRateLimited}
                     placeholder="you@coreprescribing.co.uk"
-                    className="ci w-full pl-4 pr-11 py-3 border border-slate-200 rounded-xl text-sm text-slate-800 bg-slate-50 placeholder-slate-400 transition-all duration-200"
+                    className={`ci w-full pl-4 pr-11 py-3 border ${
+                      formErrors.email ? "border-red-300" : "border-slate-200"
+                    } rounded-xl text-sm text-slate-800 bg-slate-50 placeholder-slate-400 transition-all duration-200`}
                   />
                   <svg className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
                   </svg>
                 </div>
+                {formErrors.email && (
+                  <p className="text-xs text-red-500 mt-1 font-medium">{formErrors.email.message}</p>
+                )}
               </div>
 
               {/* Password */}
@@ -276,32 +297,51 @@ const LoginForm: React.FC = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-2 uppercase tracking-widest">Password</label>
                 <div className="relative">
                   <input
-                    name="password" type={showPassword ? "text" : "password"} required
-                    value={formData.password} onChange={handleChange}
+                    {...register("password")}
+                    type={showPassword ? "text" : "password"}
                     disabled={isRateLimited}
                     placeholder="Enter your password"
-                    className="ci w-full pl-4 pr-11 py-3 border border-slate-200 rounded-xl text-sm text-slate-800 bg-slate-50 placeholder-slate-400 transition-all duration-200"
+                    className={`ci w-full pl-4 pr-11 py-3 border ${
+                      formErrors.password ? "border-red-300" : "border-slate-200"
+                    } rounded-xl text-sm text-slate-800 bg-slate-50 placeholder-slate-400 transition-all duration-200`}
                   />
                   <button
-                    type="button" onClick={() => setShowPassword(!showPassword)}
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
                     disabled={isRateLimited}
                     className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-blue-600 transition-colors bg-transparent border-none cursor-pointer flex items-center disabled:cursor-not-allowed"
                   >
-                    {showPassword
-                      ? <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.878 9.878L3 3m6.878 6.878L21 21" /></svg>
-                      : <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" /></svg>
-                    }
+                    {showPassword ? (
+                      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.878 9.878L3 3m6.878 6.878L21 21" />
+                      </svg>
+                    ) : (
+                      <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                    )}
                   </button>
                 </div>
+                {formErrors.password && (
+                  <p className="text-xs text-red-500 mt-1 font-medium">{formErrors.password.message}</p>
+                )}
               </div>
 
               {/* Remember me + Forgot password */}
               <div className="flex items-center justify-between mb-6">
                 <div className="flex items-center gap-2">
-                  <input name="rememberMe" type="checkbox" checked={formData.rememberMe} onChange={handleChange} className="w-4 h-4 cursor-pointer accent-blue-600" />
+                  <input
+                    {...register("rememberMe")}
+                    type="checkbox"
+                    disabled={isRateLimited}
+                    className="w-4 h-4 cursor-pointer accent-blue-600"
+                  />
                   <label className="text-sm text-slate-500 cursor-pointer font-medium">Remember me</label>
                 </div>
-                <a href="/forgot-password" className="text-sm text-blue-600 font-semibold hover:text-blue-800 hover:underline transition-colors">Forgot password?</a>
+                <a href="/forgot-password" className="text-sm text-blue-600 font-semibold hover:text-blue-800 hover:underline transition-colors">
+                  Forgot password?
+                </a>
               </div>
 
               {/* CAPTCHA Widget Slot (AUTH 05) */}
@@ -316,12 +356,15 @@ const LoginForm: React.FC = () => {
                   background: isRateLimited
                     ? "linear-gradient(135deg,#9ca3af 0%,#6b7280 100%)"
                     : "linear-gradient(135deg,#2563eb 0%,#1d4ed8 100%)",
-                  boxShadow: (loading || isRateLimited) ? "none" : "0 4px 14px rgba(37,99,235,0.3)",
+                  boxShadow: loading || isRateLimited ? "none" : "0 4px 14px rgba(37,99,235,0.3)",
                 }}
               >
                 <div className="flex items-center justify-center gap-2 relative z-10">
                   {loading ? (
-                    <><div className="spinner" /><span>Signing in…</span></>
+                    <>
+                      <div className="spinner" />
+                      <span>Signing in…</span>
+                    </>
                   ) : isRateLimited ? (
                     <>
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -341,12 +384,16 @@ const LoginForm: React.FC = () => {
               </button>
 
               <div className="flex items-center gap-3 my-7 text-slate-400 text-xs font-semibold tracking-widest">
-                <div className="flex-1 h-px bg-slate-200" />OR<div className="flex-1 h-px bg-slate-200" />
+                <div className="flex-1 h-px bg-slate-200" />
+                OR
+                <div className="flex-1 h-px bg-slate-200" />
               </div>
 
               <div className="text-center px-4 py-4 bg-blue-50 border border-blue-100 rounded-xl text-sm text-slate-500">
                 Don't have access?{" "}
-                <a href="mailto:admin@coreprescribingsolutions.co.uk" className="text-blue-600 font-bold hover:underline">Contact your administrator</a>
+                <a href="mailto:admin@coreprescribingsolutions.co.uk" className="text-blue-600 font-bold hover:underline">
+                  Contact your administrator
+                </a>
               </div>
             </form>
 
@@ -354,9 +401,13 @@ const LoginForm: React.FC = () => {
               <span className="shiny text-xs font-semibold text-slate-400 uppercase tracking-widest">Powered by TecnoSphere</span>
               <p className="text-[10px] text-slate-400 mt-3">
                 This site is protected by reCAPTCHA and the Google{" "}
-                <a href="https://policies.google.com/privacy" className="underline" target="_blank" rel="noreferrer">Privacy Policy</a>{" "}
+                <a href="https://policies.google.com/privacy" className="underline" target="_blank" rel="noreferrer">
+                  Privacy Policy
+                </a>{" "}
                 and{" "}
-                <a href="https://policies.google.com/terms" className="underline" target="_blank" rel="noreferrer">Terms of Service</a>{" "}
+                <a href="https://policies.google.com/terms" className="underline" target="_blank" rel="noreferrer">
+                  Terms of Service
+                </a>{" "}
                 apply.
               </p>
               <div className="flex justify-center mt-4">
