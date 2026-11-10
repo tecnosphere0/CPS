@@ -93,7 +93,7 @@ Once started:
 ## 5. Database Management & Migrations
 
 ### Automatic Migrations
-The backend container runs `npx prisma migrate deploy` in its entrypoint (`deployment/docker/docker-entrypoint.sh`) before launching `node dist/server.js`. Any pending baseline or incremental Prisma migrations are automatically applied on container startup.
+The backend container runs `npm run db:deploy` (Prisma migrations plus email hash backfill) in its entrypoint (`deployment/docker/docker-entrypoint.sh`) before launching `node dist/server.js`. Any pending baseline or incremental Prisma migrations are automatically applied on container startup.
 
 ### Resetting the Database
 To wipe container data and start from a clean state:

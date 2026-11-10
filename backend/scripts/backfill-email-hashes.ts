@@ -27,7 +27,7 @@ interface DatabaseTarget {
   config: pg.ClientConfig;
 }
 
-async function backfillDatabase(target: DatabaseTarget) {
+export async function backfillDatabase(target: DatabaseTarget) {
   console.log(`\n=== Backfilling Database: ${target.name} ===`);
   const client = new Client(target.config);
 
@@ -101,8 +101,31 @@ async function backfillDatabase(target: DatabaseTarget) {
   }
 }
 
-async function run() {
+export async function runBackfill(connectionString?: string) {
+  if (connectionString) {
+    await backfillDatabase({
+      name: "Explicit Connection Target",
+      config: { connectionString },
+    });
+    return;
+  }
+
   const targets: DatabaseTarget[] = [];
+
+  // In production or single-target mode, ONLY backfill DATABASE_URL
+  if (process.env.NODE_ENV === "production" || process.env.TARGET_DB_ONLY === "true") {
+    if (process.env.DATABASE_URL) {
+      targets.push({
+        name: "Production Database (DATABASE_URL)",
+        config: { connectionString: process.env.DATABASE_URL },
+      });
+    }
+    for (const t of targets) {
+      await backfillDatabase(t);
+    }
+    console.log("\n[SUCCESS] Idempotent backfill completed for target database.");
+    return;
+  }
 
   // 1. Local Windows PostgreSQL (cps-dev on port 5432)
   if (process.env.DATABASE_URL) {
@@ -116,7 +139,7 @@ async function run() {
   const testDbUrl =
     process.env.TEST_DATABASE_URL ||
     (process.env.DATABASE_URL ? process.env.DATABASE_URL.replace("/cps-dev", "/cps_test") : "");
-  if (testDbUrl) {
+  if (testDbUrl && testDbUrl !== process.env.DATABASE_URL) {
     targets.push({
       name: "Local Windows PostgreSQL Test DB (port 5432, database cps_test)",
       config: { connectionString: testDbUrl },
@@ -147,13 +170,24 @@ async function run() {
   }
 
   for (const t of targets) {
-    await backfillDatabase(t);
+    try {
+      await backfillDatabase(t);
+    } catch (err: any) {
+      if (t.name.includes("Docker") || t.name.includes("Test DB")) {
+        console.warn(`[WARN] Optional local dev target ${t.name} skipped: ${err.message}`);
+      } else {
+        throw err;
+      }
+    }
   }
 
   console.log("\n[SUCCESS] Idempotent backfill completed across all target databases.");
 }
 
-run().catch((e) => {
-  console.error("Backfill failed:", e);
-  process.exit(1);
-});
+const isMainScript = fileURLToPath(import.meta.url) === process.argv[1];
+if (isMainScript) {
+  runBackfill().catch((e) => {
+    console.error("Backfill failed:", e);
+    process.exit(1);
+  });
+}

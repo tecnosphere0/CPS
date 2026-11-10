@@ -40,6 +40,7 @@ import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 import authConfig from "./config/authConfig.js";
 import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
 import { validateSecurityConfig } from "./lib/crypto.js";
+import { verifyEmailHashBootGuard } from "./lib/bootGuard.js";
 import { detectFileSignature } from "./middleware/upload.js";
 
 dotenv.config();
@@ -333,6 +334,8 @@ async function startServer() {
     log.ok("Security config validated");
     await initDB();
     log.ok("DB connected");
+    await verifyEmailHashBootGuard();
+    log.ok("Email hash boot guard passed");
 
     if (process.env.NODE_ENV !== "test") {
       startGapDetectionScheduler();
