@@ -6,6 +6,7 @@ import DashboardLayout from "../layouts/DashboardLayout";
 
 import Login from "../pages/auth/Login";
 import ForgotPassword from "../pages/auth/ForgotPassword";
+import SetPassword from "../pages/auth/SetPassword";
 import Unauthorized from "../pages/errors/Unauthorized";
 import NotFound from "../pages/errors/NotFound";
 
@@ -102,6 +103,7 @@ const AppRouter = () => (
     <Route path="/" element={<Navigate to="/login" replace />} />
     <Route path="/login" element={<Login />} />
     <Route path="/forgot-password" element={<ForgotPassword />} />
+    <Route path="/set-password" element={<SetPassword />} />
     <Route path="/unauthorized" element={<Unauthorized />} />
 
     {/* ── Super Admin ──────────────────────────────────── */}

@@ -20,6 +20,7 @@ export const authAPI = {
   deactivateUser:  authService.deactivateUser,
   reactivateUser:  authService.reactivateUser,
   anonymiseUser:   authService.anonymiseUser,
+  setPassword:     authService.setPassword,
 };
 
 export const auditAPI = {

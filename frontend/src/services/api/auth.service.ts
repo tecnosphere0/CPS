@@ -55,6 +55,9 @@ export const authService = {
 
   adminChangeUserPassword: (id: string | number, password: string): Promise<AxiosResponse<void>> =>
     apiClient.put(`/auth/users/${id}/password`, { password }),
+
+  setPassword: (token: string, password: string): Promise<AxiosResponse<{ success: boolean; message: string }>> =>
+    apiClient.post("/auth/set-password", { token, password }),
 };
 
 export default authService;
