@@ -398,9 +398,85 @@ describe("AUTH 07: Configurable Permissions & Dynamic Roles", () => {
       const perms = await getPermissionsForRole("finance");
       expect(perms.length).toBeGreaterThan(0);
       expect(findUniqueSpy).toHaveBeenCalledWith(expect.objectContaining({
-        include: { permissions: true }
+        include: expect.objectContaining({
+          permissions: expect.anything(),
+        }),
       }));
       findUniqueSpy.mockRestore();
+    });
+  });
+
+  describe("R2: Stable ordering and inverted cannot rules placement", () => {
+    afterEach(async () => {
+      // Restore ops_manager to canonical defaults
+      await seedDefaultRolesAndPermissions({ force: true });
+    });
+
+    it("rules inserted in reverse order (cannot read FinanceDashboard first, read all second) still deny ops_manager; also after delete-and-recreate", async () => {
+      const opsRole = await prisma.roleDefinition.findUnique({ where: { key: "ops_manager" } });
+      expect(opsRole).toBeTruthy();
+
+      // 1. Delete all permissions for ops_manager
+      await prisma.rolePermission.deleteMany({ where: { roleId: opsRole!.id } });
+      invalidatePermissionsCache();
+
+      // 2. Insert in reverse order:
+      // First: inverted cannot read FinanceDashboard
+      await prisma.rolePermission.create({
+        data: {
+          roleId: opsRole!.id,
+          action: "read",
+          subject: "FinanceDashboard",
+          inverted: true,
+          conditions: {},
+        },
+      });
+
+      // Second: non-inverted read all
+      await prisma.rolePermission.create({
+        data: {
+          roleId: opsRole!.id,
+          action: "read",
+          subject: "all",
+          inverted: false,
+          conditions: {},
+        },
+      });
+
+      invalidatePermissionsCache();
+
+      // Build ability and verify cannot read FinanceDashboard still denies
+      const ability = await defineAbilityForUserAsync({ role: "ops_manager" });
+      expect(ability.can("read", "Shift")).toBe(true);
+      expect(ability.can("read", "FinanceDashboard")).toBe(false);
+
+      // 3. Delete and recreate in reverse order again to ensure persistence & stability
+      await prisma.rolePermission.deleteMany({ where: { roleId: opsRole!.id } });
+      invalidatePermissionsCache();
+
+      await prisma.rolePermission.create({
+        data: {
+          roleId: opsRole!.id,
+          action: "read",
+          subject: "FinanceDashboard",
+          inverted: true,
+          conditions: {},
+        },
+      });
+      await prisma.rolePermission.create({
+        data: {
+          roleId: opsRole!.id,
+          action: "read",
+          subject: "all",
+          inverted: false,
+          conditions: {},
+        },
+      });
+
+      invalidatePermissionsCache();
+      const abilityRecreated = await defineAbilityForUserAsync({ role: "ops_manager" });
+      expect(abilityRecreated.can("read", "Shift")).toBe(true);
+      expect(abilityRecreated.can("read", "FinanceDashboard")).toBe(false);
     });
   });
 });

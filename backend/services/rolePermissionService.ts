@@ -207,6 +207,7 @@ export async function seedDefaultRolesAndPermissions(options: { force?: boolean 
     } else {
       const existing = await prisma.rolePermission.findMany({
         where: { roleId: role.id },
+        orderBy: [{ id: "asc" }],
       });
 
       // If no permissions exist for this role (fresh install or new role), seed defaults.
@@ -253,7 +254,16 @@ export async function getPermissionsForRole(roleKey: string): Promise<Permission
 
     const role = await prisma.roleDefinition.findUnique({
       where: { key: normalizedKey },
-      include: { permissions: true },
+      include: {
+        permissions: {
+          orderBy: [
+            { inverted: "asc" },
+            { action: "asc" },
+            { subject: "asc" },
+            { id: "asc" },
+          ],
+        },
+      },
     });
 
     if (role && role.permissions && role.permissions.length > 0) {
@@ -319,12 +329,18 @@ export async function getPermissionsForRole(roleKey: string): Promise<Permission
 export function buildAbilityFromRules(rules: PermissionRule[]): AppAbility {
   const { can, cannot, build } = new AbilityBuilder<AppAbility>(createMongoAbility);
 
-  for (const r of rules) {
-    if (r.inverted) {
-      cannot(r.action, r.subject, r.conditions);
-    } else {
-      can(r.action, r.subject, r.conditions);
-    }
+  // In CASL, rules evaluated later take precedence.
+  // Inverted (cannot) rules must always be placed AFTER non-inverted (can) rules
+  // so that negative exceptions properly restrict broader allow rules (R2).
+  const nonInverted = rules.filter((r) => !r.inverted);
+  const inverted = rules.filter((r) => r.inverted);
+
+  for (const r of nonInverted) {
+    can(r.action, r.subject, r.conditions);
+  }
+
+  for (const r of inverted) {
+    cannot(r.action, r.subject, r.conditions);
   }
 
   return build();
