@@ -15,7 +15,8 @@ const loginSchema = z.object({
   rememberMe: z.boolean().default(false),
 });
 
-type LoginFormData = z.infer<typeof loginSchema>;
+type LoginFormInput = z.input<typeof loginSchema>;
+type LoginFormData = z.output<typeof loginSchema>;
 
 interface LoginFormProps {
   captchaConfig?: { provider: string; siteKey: string; required: boolean } | null;
@@ -51,7 +52,7 @@ const LoginForm: React.FC<LoginFormProps> = ({ captchaConfig: initialConfig }) =
     register,
     handleSubmit,
     formState: { errors: formErrors },
-  } = useForm<LoginFormData>({
+  } = useForm<LoginFormInput, unknown, LoginFormData>({
     resolver: zodResolver(loginSchema),
     defaultValues: {
       email: "",
