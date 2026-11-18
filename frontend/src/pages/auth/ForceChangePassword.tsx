@@ -16,8 +16,24 @@ export default function ForceChangePassword({ token, onDone }: ForceChangePasswo
   const changePassword = useChangePassword();
 
   const handleSubmit = async () => {
-    if (newPassword.length < 6) {
-      setError("Password must be at least 6 characters");
+    if (newPassword.length < 8) {
+      setError("Password must be at least 8 characters long");
+      return;
+    }
+    if (!/[A-Z]/.test(newPassword)) {
+      setError("Password must contain at least one uppercase letter");
+      return;
+    }
+    if (!/[a-z]/.test(newPassword)) {
+      setError("Password must contain at least one lowercase letter");
+      return;
+    }
+    if (!/[0-9]/.test(newPassword)) {
+      setError("Password must contain at least one digit");
+      return;
+    }
+    if (!/[^A-Za-z0-9]/.test(newPassword)) {
+      setError("Password must contain at least one special character");
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -69,7 +85,7 @@ export default function ForceChangePassword({ token, onDone }: ForceChangePasswo
                 type={showPwd ? "text" : "password"}
                 value={newPassword}
                 onChange={(event) => setNewPassword(event.target.value)}
-                placeholder="Min 6 characters"
+                placeholder="Min 8 chars: upper, lower, number & symbol"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 pr-10 text-sm focus:border-blue-500 focus:bg-white focus:outline-none"
               />
               <button
