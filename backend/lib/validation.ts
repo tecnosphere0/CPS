@@ -46,7 +46,7 @@ export const changePasswordSchema = z
   .object({
     currentPassword: z.string().optional(),
     oldPassword: z.string().optional(),
-    newPassword: z.string().min(6, "Password must be at least 6 characters long"),
+    newPassword: passwordPolicySchema,
   })
   .refine((data) => data.currentPassword || data.oldPassword, {
     message: "Current password is required",
@@ -98,7 +98,7 @@ export const updateUserSchema = z.object({
 });
 
 export const adminResetPasswordSchema = z.object({
-  password: z.string().min(6, "Password must be at least 6 characters long"),
+  password: passwordPolicySchema,
 });
 
 export const idParamSchema = z.object({

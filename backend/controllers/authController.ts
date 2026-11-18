@@ -1068,10 +1068,6 @@ export const changePassword = async (req: Request, res: Response) => {
       return res.status(401).json({ message: "Current password is incorrect" });
     }
 
-    if (!newPassword || String(newPassword).length < 6) {
-      return res.status(400).json({ message: "Password must be at least 6 characters" });
-    }
-
     const hashedPassword = await bcrypt.hash(String(newPassword), PASSWORD_ROUNDS);
     const updatedUser = await prisma.$transaction(async (tx) => {
       const u = await tx.user.update({
@@ -1131,10 +1127,6 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { password } = req.body;
-
-    if (!password || String(password).length < 6) {
-      return res.status(400).json({ message: "Password must be at least 6 characters" });
-    }
 
     const existingUser = await prisma.user.findUnique({ where: { id } });
     if (!existingUser) return res.status(404).json({ message: "User not found" });
