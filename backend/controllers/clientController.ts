@@ -394,6 +394,82 @@ export const deleteFromReportingArchive = async (req: Request, res: Response) =>
 };
 
 /* ══════════════════════════════════════════════════════════════════
+   DOCUMENT ACCESS LOG (CLI 05) — "who accessed any document, and when"
+   Appends to a documentAccessLog[] array on the client entity's own
+   app_records record. DISPLAY/AUDIT metadata only; file storage/serving
+   is untouched. Works for ICB / Federation / PCN / Practice.
+══════════════════════════════════════════════════════════════════ */
+
+export const logDocumentAccess = async (req: Request, res: Response) => {
+  try {
+    // @ts-ignore
+    const entityType = normalizeEntityType(req.params.entityType);
+    const Model      = getEntityModelByType(entityType);
+    const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
+
+    const entity = await Model.findById(entityId).lean();
+    if (!entity) return res.status(404).json({ message: `${entityType} not found` });
+
+    const documentId = String(req.params.docRef || "").trim();
+    if (!documentId) return res.status(400).json({ message: "documentId is required" });
+    // @ts-ignore
+    const documentName = (req.body?.documentName && String(req.body.documentName).trim()) || "";
+
+    const entry = {
+      // @ts-ignore
+      user:         req.user._id,
+      // @ts-ignore
+      userName:     req.user.name || req.user.fullName || "",
+      documentId,
+      documentName,
+      openedAt:     new Date(),
+    };
+
+    await Model.findByIdAndUpdate(
+      entityId,
+      { $push: { documentAccessLog: entry } },
+      { new: true, runValidators: false }
+    );
+
+    // Best-effort audit; never blocks the open.
+    logAudit(req, "DOCUMENT_ACCESS", entityType, {
+      resourceId: entityId,
+      detail:     `Document opened: ${documentName || documentId}`,
+      after:      { entityType, entityId, documentId, documentName },
+    }).catch(() => {});
+
+    return res.status(201).json({ message: "Document access logged", entry });
+  } catch (err) {
+    // @ts-ignore
+    return res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : "Failed to log document access" });
+  }
+};
+
+export const getDocumentAccessLog = async (req: Request, res: Response) => {
+  try {
+    // @ts-ignore
+    const entityType = normalizeEntityType(req.params.entityType);
+    const Model      = getEntityModelByType(entityType);
+    const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
+
+    const entity = await Model.findById(entityId).lean();
+    if (!entity) return res.status(404).json({ message: `${entityType} not found` });
+
+    const documentId = typeof req.query.documentId === "string" ? req.query.documentId.trim() : "";
+    // @ts-ignore
+    let log = Array.isArray(entity.documentAccessLog) ? [...entity.documentAccessLog] : [];
+    if (documentId) log = log.filter((e: any) => String(e.documentId) === documentId);
+    // Most recent first.
+    log.sort((a: any, b: any) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
+
+    return res.json({ accessLog: log });
+  } catch (err) {
+    // @ts-ignore
+    return res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : "Failed to fetch document access log" });
+  }
+};
+
+/* ══════════════════════════════════════════════════════════════════
    DECISION MAKERS
 ══════════════════════════════════════════════════════════════════ */
 

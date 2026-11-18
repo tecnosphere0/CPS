@@ -66,6 +66,10 @@ import {
   //   NEW — Rate & Contract History (Jun 2026)
   getPCNRateHistory,
   getAllPCNRateSummary,
+
+  //   NEW — Document access log (CLI 05)
+  logDocumentAccess,
+  getDocumentAccessLog,
 } from "../controllers/clientController.js";
 
 import {
@@ -619,6 +623,28 @@ router.get(
   ...adminFin,
   validateParams(entityParamsSchema),
   getEntityDocuments
+);
+
+/* Document access log (CLI 05): read the log (optional ?documentId filter). */
+router.get(
+  "/:entityType/:entityId/documents/access-log",
+  ...adminFin,
+  validateParams(entityParamsSchema),
+  validateQuery(z.object({ documentId: z.string().trim().max(200).optional() })),
+  getDocumentAccessLog
+);
+
+/* Document access log (CLI 05): record that a user opened a document. */
+router.post(
+  "/:entityType/:entityId/documents/:docRef/access",
+  ...adminFin,
+  validateParams(z.object({
+    entityType: z.string().trim().min(1).max(50),
+    entityId:   z.string().trim().min(1).max(100),
+    docRef:     z.string().trim().min(1).max(200),
+  })),
+  validateBody(z.object({ documentName: z.string().trim().max(255).optional() })),
+  logDocumentAccess
 );
 
 /**
