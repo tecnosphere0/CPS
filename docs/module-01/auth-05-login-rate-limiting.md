@@ -39,7 +39,7 @@
    - The 15-minute lockout is an **absolute server-enforced hard block**. During the 15-minute window (`now < blockedUntil`), `authRateLimiter` middleware returns HTTP 429 (`ACCOUNT_TEMPORARILY_BLOCKED`) on any login attempt without evaluating credentials.
    - Solving a CAPTCHA alone does **NOT** prematurely unlock a locked IP; the block expires only when `blockedUntil` elapses (or is reset by an administrator via `clearFailedLogin`).
 4. **Cloudflare Turnstile & hCaptcha Status**:
-   - Backend verification providers (`CloudflareTurnstileProvider` and `HCaptchaProvider`) are fully implemented and verified via unit tests with mocked `fetch`. Frontend widget integration awaits CPS provider selection.
+   - Backend verification providers (`CloudflareTurnstileProvider` and `HCaptchaProvider`) are fully implemented and verified via unit tests with mocked `fetch`. Frontend widget integration is now implemented for all four providers (`mock`, `google_recaptcha_v3`, `cloudflare_turnstile`, `hcaptcha`) in [`frontend/src/pages/auth/Login.tsx`](file:///d:/CPS/cps-intranet/frontend/src/pages/auth/Login.tsx): the active provider is driven by `GET /api/auth/captcha-config` (which returns the PUBLIC `siteKey`), and Turnstile/hCaptcha scripts are loaded on demand with the token passed to login via the existing `recaptchaToken` field. Which provider is enabled in production remains a CPS decision (see Open Point 5).
 
 ---
 
