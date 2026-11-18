@@ -93,7 +93,7 @@ const PracticeModal: React.FC<PracticeModalProps> = ({ existing, pcns, groups, o
     if (!form.pcn)         { setError("PCN / Client is required");  return; }
     setSaving(true); setError("");
     try   { await onSave(form); onClose(); }
-    catch (e: any) { setError(e.message); }
+    catch (e: any) { setError(e?.response?.data?.message || e?.message || "Failed to save practice. Please try again."); }
     finally   { setSaving(false); }
   };
 
@@ -123,7 +123,11 @@ return (
       }
     >
       <div className="space-y-4">
-        {error ? <div>{error}</div> : null}
+        {error ? (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-[13px] font-medium text-red-700">
+            {error}
+          </div>
+        ) : null}
 
         <F label="Practice Name *">{input("name", "e.g. Pendleton Medical Centre")}</F>
 
