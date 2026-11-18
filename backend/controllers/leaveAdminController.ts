@@ -5,7 +5,7 @@ import { Request, Response, NextFunction } from "express";
 import Clinician from "../models/Clinician.js";
 import ClinicianLeaveEntry from "../models/ClinicianLeaveEntry.js";
 import User from "../models/User.js";
-import { logAudit } from "../middleware/auditLogger.js";
+import { logAudit, logManualOverride } from "../middleware/auditLogger.js";
 import { calcAllBalances, dayCount } from "../lib/leaveCalc.js";
 import { syncLeaveToRota } from "./leaveController.js";
 
@@ -119,6 +119,17 @@ export const reviewLeave = async (req: Request, res: Response, next: NextFunctio
 
     if (action !== "approve") {
       return res.status(400).json({ message: "action must be approve or reject" });
+    }
+
+    if (req.body?.overrideReason || req.body?.isOverride) {
+      await logManualOverride({
+        resource: "ClinicianLeaveEntry",
+        resourceId: String(leaveId),
+        reason: req.body?.overrideReason || "Manager manual leave approval override",
+        before: safeJson(before),
+        after: { approved: true, action: "approve" },
+        req: req as any,
+      });
     }
 
     const updated: any = await ClinicianLeaveEntry.findByIdAndUpdate(

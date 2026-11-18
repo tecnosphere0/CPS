@@ -3,6 +3,7 @@ import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { Provider } from "react-redux";
 import store from "../store";
 import { ReactNode } from "react";
+import { AuthProvider } from "../context/AuthContext";
 import { ConfirmDialogProvider } from "../contexts/ConfirmContext";
 import { Toaster } from "sonner";
 import IdleSessionManager from "../components/layout/IdleSessionManager";
@@ -25,11 +26,13 @@ interface AppProvidersProps {
 const AppProviders = ({ children }: AppProvidersProps) => (
   <Provider store={store}>
     <QueryClientProvider client={queryClient}>
-      <ConfirmDialogProvider>
-        {children}
-        <IdleSessionManager />
-        <Toaster richColors position="top-right" />
-      </ConfirmDialogProvider>
+      <AuthProvider>
+        <ConfirmDialogProvider>
+          {children}
+          <IdleSessionManager />
+          <Toaster richColors position="top-right" />
+        </ConfirmDialogProvider>
+      </AuthProvider>
       <ReactQueryDevtools initialIsOpen={false} />
     </QueryClientProvider>
   </Provider>

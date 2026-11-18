@@ -18,7 +18,8 @@ import { z } from "zod";
 import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
-import { upload } from "../middleware/upload.js";
+import { upload, handleMulterError } from "../middleware/upload.js";
+import { leaveBalanceRedactionMiddleware } from "../lib/leaveSerializer.js";
 
 import {
   getClinicians,
@@ -189,7 +190,7 @@ router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians)
  *       401:
  *         description: Unauthorized
  */
-router.get("/:id", ...reader, validateParams(idParamSchema), getClinicianById);
+router.get("/:id", ...reader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
 
 /**
  * @swagger
@@ -213,7 +214,7 @@ router.get("/:id", ...reader, validateParams(idParamSchema), getClinicianById);
  *       401:
  *         description: Unauthorized
  */
-router.get("/me/leave", ...clinicianSelf, getMyLeave);
+router.get("/me/leave", ...clinicianSelf, leaveBalanceRedactionMiddleware, getMyLeave);
 
 /**
  * @swagger
@@ -352,7 +353,7 @@ router.get("/:id/client-history", ...reader, validateParams(idParamSchema), getC
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/leave", ...leaveReader, validateParams(idParamSchema), getLeave);
+router.get("/:id/leave", ...leaveReader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getLeave);
 
 /**
  * @swagger
@@ -618,7 +619,7 @@ router.post("/:id/client-history", ...writer, validateParams(idParamSchema), val
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/leave", ...clinicianLeaveWriter, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
+router.post("/:id/leave", ...clinicianLeaveWriter, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
 
 /**
  * @swagger
@@ -1028,7 +1029,7 @@ router.put("/:id/client-history/:recordId", ...writer, validateParams(z.object({
  *       404:
  *         description: Leave entry or clinician not found
  */
-router.put("/:id/leave/:entryId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), validateBody(updateClinicianLeaveSchema), updateLeave);
+router.put("/:id/leave/:entryId", ...writer, leaveBalanceRedactionMiddleware, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), validateBody(updateClinicianLeaveSchema), updateLeave);
 
 /**
  * @swagger
@@ -1189,7 +1190,7 @@ router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, validateParams(z.
  *       404:
  *         description: Document or clinician not found
  */
-router.patch("/:id/compliance/:docId", ...complianceUploadAuth, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), upsertDoc);
+router.patch("/:id/compliance/:docId", ...complianceUploadAuth, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), handleMulterError, upsertDoc);
 
 /**
  * @swagger
@@ -1611,7 +1612,7 @@ router.delete("/:id", ...admin, validateParams(idParamSchema), deleteClinician);
  *       403:
  *         description: Insufficient permissions
  */
-router.delete("/:id/leave/:entryId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), deleteLeave);
+router.delete("/:id/leave/:entryId", ...writer, leaveBalanceRedactionMiddleware, validateParams(z.object({ id: z.string().trim().min(1).max(100), entryId: z.string().trim().min(1).max(100) })), deleteLeave);
 
 /**
  * @swagger

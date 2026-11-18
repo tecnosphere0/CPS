@@ -31,13 +31,6 @@ interface ContractConfig {
   tag: string;
 }
 
-interface Balance {
-  contract: string;
-  total?: number;
-  used?: number;
-  remaining?: number;
-}
-
 interface LeaveEntry {
   _id?: string;
   id?: string;
@@ -132,7 +125,7 @@ const LeaveTypeCard = ({ type, selected, onClick }: { type: LeaveTypeOption, sel
   );
 };
 
-const DayPreviewBanner = ({ days, calDays, contract }: { days: number, calDays: number, contract: string, balance?: Balance }) => {
+const DayPreviewBanner = ({ days, calDays, contract }: { days: number, calDays: number, contract: string }) => {
   if (!days) return null;
   return (
     <div className="animate-scale-in rounded-xl border px-4 py-3.5 transition-all bg-blue-50 border-blue-200">
@@ -249,10 +242,6 @@ export default function ApplyForLeavePage() {
   const calDays     = useMemo(() => dayCount(form.startDate, form.endDate),    [form.startDate, form.endDate]);
   const wDays       = useMemo(() => workingDays(form.startDate, form.endDate), [form.startDate, form.endDate]);
 
-  const balance = useMemo(
-    () => (data?.balances || []).find((b: Balance) => b.contract === form.contract),
-    [data, form.contract]
-  );
 
   /* ── Weekend warning ── */
   const startIsWeekend = form.startDate && isWeekend(form.startDate);
@@ -518,7 +507,6 @@ export default function ApplyForLeavePage() {
               days={wDays}
               calDays={calDays}
               contract={form.contract}
-              balance={balance}
             />
 
             {/* Notes */}

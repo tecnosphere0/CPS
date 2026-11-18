@@ -12,7 +12,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
 import { z } from "zod";
-import { generateRotaSchema, bulkRotaSchema, createShiftSchema, createCoverRequestSchema, assignCoverRequestSchema, sendRotaSchema, updateShiftSchema, updateTimesheetEntrySchema, rejectTimesheetSchema } from "../lib/validation.js";
+import { generateRotaSchema, bulkRotaSchema, createShiftSchema, createCoverRequestSchema, assignCoverRequestSchema, sendRotaSchema, updateShiftSchema, updateTimesheetEntrySchema, rejectTimesheetSchema, checkRestrictedQuerySchema, checkComplianceQuerySchema } from "../lib/validation.js";
 import { readFile } from "fs/promises";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -408,6 +408,7 @@ router.get(
     "training",
     "workforce"
   ),
+  validateQuery(checkRestrictedQuerySchema),
   checkRestrictedClinicianEntry
 );
 
@@ -456,6 +457,7 @@ router.get(
     "training",
     "workforce"
   ),
+  validateQuery(checkComplianceQuerySchema),
   checkMandatoryComplianceEntry
 );
 

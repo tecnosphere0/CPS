@@ -1,6 +1,8 @@
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
+import { detectFileSignature, FileValidationError } from "../middleware/upload.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -65,25 +67,43 @@ class LocalDiskStorageService implements IStorageService {
     mimeType: string = "application/octet-stream",
     subfolder: string = ""
   ): Promise<StorageUploadResult> {
-    const targetDir = subfolder ? path.join(this.baseDir, subfolder) : this.baseDir;
+    const detected = detectFileSignature(buffer, originalName);
+    if (!detected) {
+      throw new FileValidationError("File content does not match allowed types (pdf, png, jpg, docx, xlsx, csv, txt) or contains prohibited content.");
+    }
+
+    // Strip any directory traversal components from subfolder (AUTH 14)
+    const safeSubfolder = subfolder ? path.normalize(subfolder).replace(/^(\.\.[\/\\])+/, "").replace(/\.\./g, "") : "";
+    const targetDir = safeSubfolder ? path.join(this.baseDir, safeSubfolder) : this.baseDir;
     if (!fs.existsSync(targetDir)) {
       fs.mkdirSync(targetDir, { recursive: true });
     }
 
-    const ext = path.extname(originalName);
-    const sanitizedBase = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]/g, "_");
-    const uniqueName = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}-${sanitizedBase}${ext}`;
+    // Derive stored filename extension strictly from detected file signature (AUTH 14 / Review N2)
+    const ext = detected.ext;
+    // Random server-generated stored name (AUTH 14: never user-supplied name or path)
+    const randomHex = crypto.randomBytes(16).toString("hex");
+    const uniqueName = `${Date.now()}-${randomHex}${ext}`;
     const fullPath = path.join(targetDir, uniqueName);
 
-    await fs.promises.writeFile(fullPath, buffer);
+    try {
+      await fs.promises.writeFile(fullPath, buffer);
+    } catch (err) {
+      try {
+        if (fs.existsSync(fullPath)) {
+          await fs.promises.unlink(fullPath);
+        }
+      } catch (_) {}
+      throw err;
+    }
 
-    const relativePath = subfolder ? `${subfolder}/${uniqueName}` : uniqueName;
+    const relativePath = safeSubfolder ? `${safeSubfolder}/${uniqueName}` : uniqueName;
     const fileUrl = `${this.baseUrl}/${relativePath.replace(/\\/g, "/")}`;
 
     return {
       fileUrl,
       fileName: uniqueName,
-      mimeType,
+      mimeType: detected.mime,
       fileSize: buffer.length,
       storedPath: relativePath,
     };

@@ -2,6 +2,9 @@ import { Request, Response } from "express";
 import * as xeroService from "../services/xeroService.js";
 import { query } from "../config/db.js";
 import crypto from "crypto";
+import jwt from "jsonwebtoken";
+import authConfig from "../config/authConfig.js";
+import { sendServerError } from "../lib/sendServerError.js";
 
 // Helper for normalize
 function normalizeName(name: string | null | undefined): string {
@@ -9,28 +12,120 @@ function normalizeName(name: string | null | undefined): string {
   return name.trim().toLowerCase();
 }
 
+export const xeroClientDelegate = {
+  getAuthUrl: (state: string) => xeroService.getAuthUrl(state),
+  exchangeCode: (code: string, userId: string) => xeroService.exchangeCode(code, userId),
+};
+
+export const XERO_OAUTH_COOKIE = "xero_oauth_nonce";
+export const usedOAuthNonces = new Set<string>();
+
 export async function connectXero(req: Request, res: Response) {
   try {
-    const state = crypto.randomBytes(16).toString("hex");
-    const url = await xeroService.getAuthUrl(state);
-    res.json({ url });
+    const userId = (req as any).user?.id || (req as any).user?._id;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Authentication required to connect Xero" });
+    }
+
+    const nonce = crypto.randomBytes(32).toString("hex");
+    const state = jwt.sign(
+      { nonce, userId, type: "xero_oauth" },
+      (process.env.JWT_SECRET as string),
+      { expiresIn: "10m" }
+    );
+
+    res.cookie(XERO_OAUTH_COOKIE, nonce, {
+      httpOnly: true,
+      secure: authConfig.cookies.secure,
+      sameSite: "lax",
+      signed: true,
+      maxAge: 10 * 60 * 1000,
+      path: "/",
+    });
+
+    const url = await xeroClientDelegate.getAuthUrl(state);
+    return res.json({ url, state });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "connectXero");
   }
 }
 
 export async function callbackXero(req: Request, res: Response) {
   try {
-    const { code } = req.query;
-    if (!code) {
+    const { code, state } = req.query;
+
+    if (!state || typeof state !== "string") {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: Missing OAuth state parameter.",
+      });
+    }
+
+    let decoded: any;
+    try {
+      decoded = jwt.verify(state, (process.env.JWT_SECRET as string));
+    } catch (err: any) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: Invalid or expired OAuth state.",
+      });
+    }
+
+    if (!decoded || !decoded.nonce || !decoded.userId || decoded.type !== "xero_oauth") {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: Malformed OAuth state payload.",
+      });
+    }
+
+    const cookieNonce =
+      (req.signedCookies && req.signedCookies[XERO_OAUTH_COOKIE]) ||
+      (req.cookies && req.cookies[XERO_OAUTH_COOKIE]);
+
+    if (!cookieNonce || cookieNonce !== decoded.nonce) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: OAuth state nonce mismatch or missing session cookie.",
+      });
+    }
+
+    // Clear cookie immediately
+    res.clearCookie(XERO_OAUTH_COOKIE, {
+      httpOnly: true,
+      secure: authConfig.cookies.secure,
+      sameSite: "lax",
+      path: "/",
+    });
+
+    // Enforce one-time use (replay protection)
+    if (usedOAuthNonces.has(decoded.nonce)) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: OAuth state has already been used (replay detected).",
+      });
+    }
+    usedOAuthNonces.add(decoded.nonce);
+    setTimeout(() => usedOAuthNonces.delete(decoded.nonce), 15 * 60 * 1000);
+
+    // Bind flow to the authenticated user if present
+    const loggedInUserId = (req as any).user?.id || (req as any).user?._id;
+    if (loggedInUserId && loggedInUserId !== decoded.userId) {
+      return res.status(403).json({
+        success: false,
+        message: "Forbidden: OAuth flow bound to a different user.",
+      });
+    }
+
+    if (!code || typeof code !== "string") {
       return res.status(400).send("No code provided by Xero.");
     }
-    const userId = (req as any).user?.id || null;
-    await xeroService.exchangeCode(code as string, userId);
 
-    res.redirect(`${process.env.FRONTEND_URL || "http://localhost:5173"}/dashboard/xero`);
+    const effectiveUserId = loggedInUserId || decoded.userId;
+    await xeroClientDelegate.exchangeCode(code, effectiveUserId);
+
+    return res.redirect(`${process.env.FRONTEND_URL || "http://localhost:5173"}/dashboard/xero`);
   } catch (error: any) {
-    res.status(500).send(`Failed to connect to Xero: ${error.message}`);
+    return sendServerError(req, res, error, "callbackXero");
   }
 }
 
@@ -52,7 +147,7 @@ export async function getXeroStatus(req: Request, res: Response) {
       isValid,
     });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getXeroStatus");
   }
 }
 
@@ -62,7 +157,7 @@ export async function disconnectXero(req: Request, res: Response) {
     await xeroService.disconnectXero(userId);
     res.json({ success: true });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "disconnectXero");
   }
 }
 
@@ -71,7 +166,7 @@ export async function getContacts(req: Request, res: Response) {
     const contacts = await xeroService.getContacts();
     res.json(contacts);
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getContacts");
   }
 }
 
@@ -153,7 +248,7 @@ export async function getSyncStatus(req: Request, res: Response) {
       }
     });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getSyncStatus");
   }
 }
 
@@ -179,7 +274,7 @@ export async function syncContact(req: Request, res: Response) {
 
     res.json({ success: true, contact });
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "syncContact");
   }
 }
 
@@ -200,6 +295,6 @@ export async function getAuditLog(req: Request, res: Response) {
 
     res.json(logs);
   } catch (error: any) {
-    res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getAuditLog");
   }
 }

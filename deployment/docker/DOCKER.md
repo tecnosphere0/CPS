@@ -57,8 +57,11 @@ npm run docker:rebuild   # Rebuilds container images and restarts
 
 From the project root:
 ```powershell
-# Start
+# Start production-configured stack
 docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker up -d
+
+# Start local development override (disables integrations, uses mock captcha, TRUST_PROXY=0)
+docker compose -f deployment/docker/docker-compose.yml -f deployment/docker/docker-compose.dev.yml --env-file deployment/docker/.env.docker up -d
 
 # Check Status
 docker compose -f deployment/docker/docker-compose.yml --env-file deployment/docker/.env.docker ps
@@ -93,7 +96,7 @@ Once started:
 ## 5. Database Management & Migrations
 
 ### Automatic Migrations
-The backend container runs `npx prisma migrate deploy` in its entrypoint (`deployment/docker/docker-entrypoint.sh`) before launching `node dist/server.js`. Any pending baseline or incremental Prisma migrations are automatically applied on container startup.
+The backend container runs `npm run db:deploy` (Prisma migrations plus email hash backfill) in its entrypoint (`deployment/docker/docker-entrypoint.sh`) before launching `node dist/server.js`. Any pending baseline or incremental Prisma migrations are automatically applied on container startup.
 
 ### Resetting the Database
 To wipe container data and start from a clean state:

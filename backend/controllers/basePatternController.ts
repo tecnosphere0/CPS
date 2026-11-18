@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from "express";
 import { asyncHandler } from "../lib/asyncHandler.js";
 import BasePattern from "../models/BasePattern.js";
+import { assertClinicianAccess } from "../lib/clinicianAccess.js";
 
 const ok = (res: Response, data: any, message = "OK", status = 200) => res.status(status).json({ success: true, data, message });
 
@@ -14,7 +15,8 @@ export const createBasePattern = asyncHandler(async (req: Request, res: Response
 });
 
 export const getClinicianBasePatterns = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
-  const patterns = await BasePattern.findByClinician(req.params.clinician_id);
+  await assertClinicianAccess(req as any, String(req.params.clinician_id));
+  const patterns = await BasePattern.findByClinician(String(req.params.clinician_id));
   return ok(res, patterns);
 });
 

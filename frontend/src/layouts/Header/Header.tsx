@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Menu, Search, Bell, Sun, Moon, LogOut, User, Settings, ChevronDown, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Menu, Search, Bell, Sun, Moon, LogOut, User, Settings, ChevronDown, X, KeyRound } from 'lucide-react';
 
 export interface UserData {
   name?: string;
@@ -17,6 +18,7 @@ export interface HeaderProps {
 }
 
 const Header = ({ onMenuClick, onThemeToggle, isDark, user, onLogout }: HeaderProps) => {
+  const navigate = useNavigate();
   const [profileOpen, setProfileOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [query, setQuery] = useState('');
@@ -246,10 +248,12 @@ const Header = ({ onMenuClick, onThemeToggle, isDark, user, onLogout }: HeaderPr
               {/* Menu items */}
               <div className="py-1.5">
                 {[
-                  { icon: User,     label: 'My Profile' },
-                  { icon: Settings, label: 'Settings'   },
-                ].map(({ icon: Icon, label }) => (
+                  { icon: User,     label: 'My Profile', onClick: undefined },
+                  { icon: KeyRound, label: 'Change Password', onClick: () => { setProfileOpen(false); navigate('/change-password'); } },
+                  { icon: Settings, label: 'Settings',   onClick: undefined },
+                ].map(({ icon: Icon, label, onClick }) => (
                   <button key={label}
+                    onClick={onClick}
                     className={`w-full flex items-center gap-3 px-4 py-[9px] text-[13px] transition-colors
                       ${isDark ? 'text-slate-300 hover:bg-slate-700/70' : 'text-slate-600 hover:bg-slate-50'}`}>
                     <span className={`w-7 h-7 rounded-lg flex items-center justify-center

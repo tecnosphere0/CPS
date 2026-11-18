@@ -1,6 +1,7 @@
 import { resolveClinicianIdForUser, ClinicianUser } from "./clinicianLink.js";
 import { normalizeId } from "./ids.js";
 import { Request } from "express";
+import { logAudit } from "../middleware/auditLogger.js";
 
 export interface CustomError extends Error {
   statusCode?: number;
@@ -25,6 +26,8 @@ export async function assertClinicianAccess(req: RequestWithUser, clinicianId: s
     "director",
     "ops_manager",
     "finance",
+    "workforce",
+    "compliance_training",
     "training_manager",
     "workforce_manager",
   ];
@@ -33,6 +36,13 @@ export async function assertClinicianAccess(req: RequestWithUser, clinicianId: s
   if (role === "clinician") {
     const ownId = await resolveClinicianIdForUser(req.user);
     if (ownId && String(ownId) === String(id)) return id;
+    await logAudit(req, "CLINICIAN_IDOR_ATTEMPT", "ClinicianScope", {
+      resourceId: String(id),
+      clinician_id: ownId ? String(ownId) : undefined,
+      detail: `IDOR attempt: clinician ${ownId} attempted to access clinician record ${id}`,
+      status: "forbidden",
+      before: { clinicianId: ownId, targetClinicianId: id },
+    }).catch(() => {});
     const err = new Error("Forbidden") as CustomError;
     err.statusCode = 403;
     throw err;

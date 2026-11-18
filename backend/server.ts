@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from "express";
+import fs from "fs";
 import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
@@ -32,7 +33,15 @@ import uploadRoutes from "./routes/uploadRoutes.js";
 import { verifyToken } from "./middleware/auth.js";
 import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
+import { auditContextMiddleware } from "./middleware/auditContext.js";
+import { auditWritePathsMiddleware } from "./middleware/auditLogger.js";
 import { startGapDetectionScheduler } from "./services/rotaGapService.js";
+
+import authConfig from "./config/authConfig.js";
+import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
+import { validateSecurityConfig } from "./lib/crypto.js";
+import { verifyEmailHashBootGuard } from "./lib/bootGuard.js";
+import { detectFileSignature } from "./middleware/upload.js";
 
 dotenv.config();
 
@@ -61,7 +70,7 @@ class AppError extends Error {
 }
 
 /*   CONFIG   */
-app.set("trust proxy", 1);
+app.set("trust proxy", authConfig.trustProxy);
 log.info("NODE_ENV:", process.env.NODE_ENV);
 
 /*   SECURITY HEADERS (HELMET)   */
@@ -69,6 +78,11 @@ app.use(
   helmet({
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false,
+    hsts: {
+      maxAge: 31536000,
+      includeSubDomains: true,
+      preload: true,
+    },
   })
 );
 
@@ -117,16 +131,88 @@ app.options("*", cors(corsOptionsDelegate));
 /*   BODY PARSER   */
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
-app.use(cookieParser());
+app.use(cookieParser(process.env.COOKIE_SECRET || process.env.JWT_SECRET));
+app.use(auditContextMiddleware);
+app.use(auditWritePathsMiddleware);
 app.use(csrfProtection);
 if (process.env.NODE_ENV !== "test") {
   app.use(httpLogger);
 }
 
-/*   STATIC STORAGE (UPLOADS)   */
+/*   AUTHENTICATED STORAGE (UPLOADS)   */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+const uploadsDir = path.resolve(__dirname, "uploads");
+
+app.get("/uploads/:filename(*)", verifyToken, async (req: Request, res: Response) => {
+  const rawParam = Array.isArray(req.params.filename) ? req.params.filename.join("/") : String(req.params.filename || "");
+  let decodedParam = rawParam;
+  try {
+    decodedParam = decodeURIComponent(rawParam);
+  } catch {
+    return res.status(400).json({ success: false, message: "Invalid file path" });
+  }
+
+  // Path traversal check
+  if (
+    rawParam.includes("..") ||
+    rawParam.includes("\0") ||
+    decodedParam.includes("..") ||
+    decodedParam.includes("\0")
+  ) {
+    return res.status(400).json({ success: false, message: "Invalid file path" });
+  }
+
+  const safePath = path.normalize(decodedParam).replace(/^(\.\.[\/\\])+/, "");
+  const fullPath = path.resolve(uploadsDir, safePath);
+  const uploadsRoot = path.resolve(uploadsDir) + path.sep;
+
+  // Strictly require fullPath to reside within uploadsDir (rejects sibling directories and escapes)
+  if (!fullPath.startsWith(uploadsRoot) || !fs.existsSync(fullPath)) {
+    return res.status(404).json({ success: false, message: "File not found" });
+  }
+
+  try {
+    const stat = await fs.promises.stat(fullPath);
+    if (!stat.isFile()) {
+      return res.status(404).json({ success: false, message: "File not found" });
+    }
+  } catch {
+    return res.status(404).json({ success: false, message: "File not found" });
+  }
+
+  // Asynchronously read only header bytes (up to 4096) for signature detection
+  let headerBuffer: Buffer;
+  let fileHandle: fs.promises.FileHandle | null = null;
+  try {
+    fileHandle = await fs.promises.open(fullPath, "r");
+    const buf = Buffer.alloc(4096);
+    const { bytesRead } = await fileHandle.read(buf, 0, 4096, 0);
+    headerBuffer = buf.subarray(0, bytesRead);
+  } catch {
+    return res.status(500).json({ success: false, message: "Failed to read file" });
+  } finally {
+    if (fileHandle) {
+      await fileHandle.close();
+    }
+  }
+
+  const detected = detectFileSignature(headerBuffer, path.basename(fullPath));
+  const mimeType = detected?.mime || "application/octet-stream";
+  const basename = path.basename(fullPath).replace(/[^a-zA-Z0-9._-]/g, "_");
+
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Type", mimeType);
+  res.setHeader("Content-Disposition", `attachment; filename="${basename}"`);
+
+  const stream = fs.createReadStream(fullPath);
+  stream.on("error", () => {
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: "Stream error" });
+    }
+  });
+  return stream.pipe(res);
+});
 
 /*   INVALID JSON HANDLER   */
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
@@ -189,7 +275,7 @@ app.use("/api/audit", auditRoutes);
 app.use("/api/clients", clientRoutes);
 app.use("/api/compliance", complianceDocRoutes);
 app.use("/api/clinicians", clinicianRoutes);
-app.use("/api/leaves", leaveRoutes);
+app.use("/api/leaves", leaveBalanceRedactionMiddleware, leaveRoutes);
 app.use("/api/restricted-clinicians", restrictedClinicianRoutes);
 app.use("/api/rota", rotaRoutes);
 app.use("/api/time-entries", timeEntryRoutes);
@@ -248,11 +334,12 @@ app.get("/", (req: Request, res: Response) => {
 
 /*   404   */
 app.use((req: Request, res: Response) => {
-  log.warn("Route not found:", req.method, req.originalUrl);
+  const cleanPath = (req.originalUrl || req.url || "").split("?")[0].split("#")[0];
+  log.warn("Route not found:", req.method, cleanPath);
   res.status(404).json({
     status: "error",
     code: "ROUTE_NOT_FOUND",
-    message: `Cannot ${req.method} ${req.originalUrl}`,
+    message: `Cannot ${req.method} ${cleanPath}`,
   });
 });
 
@@ -261,8 +348,9 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   const statusCode = err.statusCode || 500;
   const isDev = process.env.NODE_ENV !== "production";
 
+  const cleanPath = (req.originalUrl || req.url || "").split("?")[0].split("#")[0];
   log.error(err.message, {
-    path: req.originalUrl,
+    path: cleanPath,
     method: req.method,
     ...(isDev && { stack: err.stack }),
   });
@@ -280,8 +368,13 @@ const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
+    // AUTH 01: validate cryptographic keys before accepting any connections
+    validateSecurityConfig();
+    log.ok("Security config validated");
     await initDB();
     log.ok("DB connected");
+    await verifyEmailHashBootGuard();
+    log.ok("Email hash boot guard passed");
 
     if (process.env.NODE_ENV !== "test") {
       startGapDetectionScheduler();
@@ -308,3 +401,4 @@ if (isMain && process.env.NODE_ENV !== "test") {
 export { AppError };
 export { asyncHandler };
 export default app;
+

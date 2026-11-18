@@ -1,5 +1,8 @@
 // @ts-nocheck
+import crypto from "crypto";
+import { hashEmail, encryptEmail, decryptEmail } from "../lib/crypto.js";
 import { Request, Response, NextFunction } from "express";
+import { logger } from "../lib/logger.js";
 /**
  * authController.ts - Module 01 Authentication & User Management
  *
@@ -11,19 +14,53 @@ import bcrypt from "bcryptjs";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { v4 as uuidv4 } from "uuid";
 import { prisma } from "../lib/prisma.js";
+import { query } from "../config/db.js";
 import { Role } from "@prisma/client";
-import { getRequestIp, logAudit } from "../middleware/auditLogger.js";
+import { revokeToken, cleanupRevokedTokens } from "../services/revocationService.js";
+import { getRequestIp, logAudit, logAuditTx } from "../middleware/auditLogger.js";
 import authConfig from "../config/authConfig.js";
-import { setCsrfCookie, clearCsrfCookie } from "../middleware/csrf.js";
-import { recordFailedLogin, clearFailedLogin, getClientIp } from "../middleware/authRateLimiter.js";
+import { setCsrfCookie, clearCsrfCookie, generateCsrfToken } from "../middleware/csrf.js";
+import { recordFailedLogin, recordFailedAttempt, clearFailedLogin, getClientIp, normalizeIp, getLockStatus, isCaptchaRequired } from "../middleware/authRateLimiter.js";
 import { sendWelcomeEmail } from "../utils/sendEmail.js";
 import {
   resolveClinicianIdForUser,
   linkUserToClinician,
   unlinkUserFromClinician,
 } from "../lib/clinicianLink.js";
+import { verifyCaptcha } from "../lib/captcha/index.js";
+import { sendServerError } from "../lib/sendServerError.js";
+import { runGdprAnonymise } from "../scripts/gdpr-anonymise.js";
+import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 
 const PASSWORD_ROUNDS = 12;
+// Constant-work dummy bcrypt hash for unknown email timing attack mitigation (AUTH 01)
+const DUMMY_BCRYPT_HASH = "$2a$12$e8uk7vWk7/sQx1y7bM9r3uDqM5i3pG7w6K3H8Y6N0W7z3vM9r3uDq";
+
+/**
+ * Validate password against configured password complexity policy (AUTH 02, Review N5)
+ */
+export function validatePasswordPolicy(password: string): { valid: boolean; reason?: string } {
+  const policy = authConfig.passwordPolicy;
+  if (!password || typeof password !== "string") {
+    return { valid: false, reason: "Password is required" };
+  }
+  if (password.length < policy.minLength) {
+    return { valid: false, reason: `Password must be at least ${policy.minLength} characters long` };
+  }
+  if (policy.requireUppercase && !/[A-Z]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one uppercase letter" };
+  }
+  if (policy.requireLowercase && !/[a-z]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one lowercase letter" };
+  }
+  if (policy.requireNumber && !/[0-9]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one number" };
+  }
+  if (policy.requireSpecialChar && !/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(password)) {
+    return { valid: false, reason: "Password must contain at least one special character" };
+  }
+  return { valid: true };
+}
 
 const ROLE_REDIRECTS: Record<string, string> = {
   super_admin: "/dashboard/super-admin",
@@ -36,50 +73,36 @@ const ROLE_REDIRECTS: Record<string, string> = {
   clinician: "/portal/clinician",
 };
 
-/* ── reCAPTCHA v3 verification ─────────────────────────────────────── */
-const RECAPTCHA_VERIFY_URL = "https://www.google.com/recaptcha/api/siteverify";
-const RECAPTCHA_SCORE_THRESHOLD = parseFloat(process.env.RECAPTCHA_SCORE_THRESHOLD || "0.5");
-
-async function verifyRecaptcha(token?: string, expectedAction = "login"): Promise<boolean> {
-  if (process.env.RECAPTCHA_ENABLED === "false" || process.env.DISABLE_INTEGRATIONS === "true") {
-    return true;
-  }
-  if (!token) return false;
-
-  try {
-    const params = new URLSearchParams({
-      secret: process.env.RECAPTCHA_SECRET_KEY || "",
-      response: token,
-    });
-
-    const res = await fetch(`${RECAPTCHA_VERIFY_URL}?${params}`, { method: "POST" });
-    const data = await res.json();
-
-    if (!data.success) {
-      console.warn("[reCAPTCHA] Verification failed:", data["error-codes"]);
-      return false;
-    }
-    if (expectedAction && data.action && data.action !== expectedAction) {
-      console.warn(`[reCAPTCHA] Action mismatch: expected "${expectedAction}", got "${data.action}"`);
-      return false;
-    }
-    if (typeof data.score === "number" && data.score < RECAPTCHA_SCORE_THRESHOLD) {
-      console.warn(`[reCAPTCHA] Score too low: ${data.score} (threshold ${RECAPTCHA_SCORE_THRESHOLD})`);
-      return false;
-    }
-    return true;
-  } catch (err: any) {
-    console.error("[reCAPTCHA] Network error during verification:", err.message);
-    return false;
-  }
-}
+/* ── CAPTCHA Verification is delegated to lib/captcha (AUTH 05) ────── */
 
 /* ── User formatting & sanitization helpers ────────────────────────── */
 function sanitizeUser(user: any) {
   if (!user) return null;
-  const { passwordHash, password, ...safeUser } = user;
+  const {
+    passwordHash,
+    password,
+    password_hash,
+    emailEncrypted,
+    email_encrypted,
+    emailHash,
+    email_hash,
+    passwordResetTokenHash,
+    password_reset_token_hash,
+    passwordResetTokenExpiresAt,
+    password_reset_token_expires_at,
+    ...safeUser
+  } = user;
+  let email = user.email;
+  if (emailEncrypted) {
+    try {
+      email = decryptEmail(emailEncrypted, user?.id, { fieldName: "emailEncrypted", recordId: user?.id });
+    } catch {
+      email = user.email;
+    }
+  }
   return {
     ...safeUser,
+    email,
     _id: user.id || user._id,
     id: user.id || user._id,
     name: user.fullName || user.name,
@@ -87,91 +110,133 @@ function sanitizeUser(user: any) {
   };
 }
 
-async function buildAuthUser(user: any) {
+async function buildAuthUser(user: any, isFirstLogin?: boolean) {
   const clinicianId =
     user.role === "clinician" ? await resolveClinicianIdForUser(user) : null;
 
   const roleStr = String(user.role || "");
+  let email = user.email;
+  if (user.emailEncrypted) {
+    try {
+      email = decryptEmail(user.emailEncrypted, user?.id, { fieldName: "emailEncrypted", recordId: user?.id });
+    } catch {
+      email = user.email;
+    }
+  }
 
   return {
     id: user.id || user._id,
     _id: user.id || user._id,
     name: user.fullName || user.name,
     fullName: user.fullName || user.name,
-    email: user.email,
+    email,
     role: user.role,
+    isActive: user.isActive ?? true,
     clinicianId,
-    mustChangePassword: user.mustChangePassword ?? false,
+    mustChangePassword: isFirstLogin !== undefined ? isFirstLogin : (user.mustChangePassword ?? (user.lastLoginAt === null)),
     redirectTo: ROLE_REDIRECTS[roleStr] || "/",
   };
 }
 
-const signToken = (id: string) =>
-  jwt.sign({ id }, process.env.JWT_SECRET as string, {
-    expiresIn: (process.env.JWT_EXPIRES_IN as any) || "7d",
+export const signToken = (id: string, tv: number = 0, jti: string = crypto.randomUUID()) =>
+  jwt.sign({ id, tv, jti }, process.env.JWT_SECRET as string, {
+    expiresIn: (authConfig.session.jwtExpiresIn as any) || "8h",
   });
 
 /* ── Rate Limiter for Login ───────────────────────────────────────── */
 export const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
-  keyGenerator: ipKeyGenerator,
+  keyGenerator: (req: Request) => getClientIp(req),
   skipSuccessfulRequests: true,
   standardHeaders: "draft-7",
   legacyHeaders: false,
+  validate: false,
   handler: (req: Request, res: Response) => {
-    res.status(429).json({ message: "Too many failed login attempts. Please try again in 15 minutes." });
+    res.status(429).json({ message: "Too many failed login attempts." });
   },
 });
 
 /* ── POST /api/auth/login ─────────────────────────────────────────── */
 export const login = async (req: Request, res: Response) => {
   try {
-    const { email, password, recaptchaToken } = req.body;
+    const { email, password, recaptchaToken, rememberMe } = req.body;
 
     if (!email || !password) {
       return res.status(400).json({ message: "Email and password are required" });
     }
 
-    // reCAPTCHA verification
-    const recaptchaValid = await verifyRecaptcha(recaptchaToken, "login");
-    if (!recaptchaValid) {
-      await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
-        detail: `reCAPTCHA failed for: ${String(email).trim().toLowerCase()}`,
-        status: "fail",
-      });
-      return res.status(400).json({ message: "reCAPTCHA verification failed. Please try again." });
-    }
+    const clientIp = getClientIp(req);
 
     const normalizedEmail = String(email).trim().toLowerCase();
+    const emailHashVal = hashEmail(normalizedEmail);
 
-    // Query user from local PostgreSQL users table using Prisma
-    const user = await prisma.user.findUnique({
-      where: { email: normalizedEmail },
+    // Provider-agnostic CAPTCHA verification (AUTH 05 / R7)
+    const captchaRequired = await isCaptchaRequired(clientIp, emailHashVal);
+    if (captchaRequired) {
+      if (!recaptchaToken) {
+        return res.status(400).json({
+          code: "CAPTCHA_REQUIRED",
+          message: "CAPTCHA verification is required. Please complete the CAPTCHA.",
+          captchaRequired: true,
+        });
+      }
+      const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
+      if (!captchaValid) {
+        await logAudit(req, "LOGIN_RECAPTCHA_FAILED", "User", {
+          detail: "CAPTCHA verification failed for login attempt",
+          status: "fail",
+        });
+        return res.status(400).json({
+          code: "CAPTCHA_INVALID",
+          message: "CAPTCHA verification failed. Please try again.",
+          captchaRequired: true,
+        });
+      }
+    } else if (recaptchaToken) {
+      const captchaValid = await verifyCaptcha(recaptchaToken, clientIp, "login");
+      if (!captchaValid) {
+        return res.status(400).json({
+          code: "CAPTCHA_INVALID",
+          message: "CAPTCHA verification failed. Please try again.",
+        });
+      }
+    }
+
+    // Query user from local PostgreSQL users table strictly by emailHash (AUTH 01, AUTH 13 / Review #13)
+    const user = await prisma.user.findFirst({
+      where: { emailHash: emailHashVal },
     });
 
-    const passwordMatches = user
-      ? await bcrypt.compare(String(password), user.passwordHash)
-      : false;
+    // Constant-work password verification: run bcrypt comparison even if user does not exist (AUTH 01)
+    const hashToCompare = user ? user.passwordHash : DUMMY_BCRYPT_HASH;
+    const passwordMatches = await bcrypt.compare(String(password), hashToCompare);
 
     if (!user || !passwordMatches) {
-      const clientIp = getClientIp(req);
-      const { blocked, attemptsLeft } = recordFailedLogin(clientIp);
+      const ipKey = `ip:${normalizeIp(clientIp)}`;
+      const accountKey = `account:${emailHashVal}`;
+
+      const ipResult = await recordFailedAttempt(ipKey, "ip");
+      const accountResult = await recordFailedAttempt(accountKey, "account");
+
+      const isBlocked = ipResult.blocked || accountResult.blocked;
+      const minAttemptsLeft = Math.min(ipResult.attemptsLeft, accountResult.attemptsLeft);
+      const blockedUntil = ipResult.blockedUntil || accountResult.blockedUntil || null;
+      const retryAfterSeconds = Math.max(ipResult.retryAfterSeconds, accountResult.retryAfterSeconds || 0);
 
       await logAudit(req, "LOGIN_FAILED", "User", {
-        detail: `Failed login attempt for: ${normalizedEmail} (Attempts left: ${attemptsLeft})`,
+        detail: `Failed login attempt (Attempts left: ${minAttemptsLeft})`,
         status: "fail",
       });
 
-      if (blocked) {
-        return res.status(429).json({
-          status: "error",
-          code: "ACCOUNT_TEMPORARILY_BLOCKED",
-          message: "Too many failed login attempts. Your IP has been temporarily blocked for 15 minutes.",
-          requiresCaptcha: true,
-        });
-      }
-      return res.status(401).json({ message: "Invalid email or password", attemptsLeft });
+      return res.status(401).json({
+        message: "Invalid email or password",
+        attemptsLeft: minAttemptsLeft,
+        blocked: Boolean(isBlocked),
+        blockedUntil,
+        retryAfterSeconds,
+        captchaRequired: Boolean(isBlocked) || minAttemptsLeft === 0,
+      });
     }
 
     if (user.isActive === false) {
@@ -186,9 +251,12 @@ export const login = async (req: Request, res: Response) => {
       });
     }
 
-    // Clear failed login tracking for this IP
-    const clientIp = getClientIp(req);
-    clearFailedLogin(clientIp);
+    // Clear failed login tracking for this IP and account (AUTH 05 / Review #8)
+    await clearFailedLogin(`ip:${normalizeIp(clientIp)}`);
+    await clearFailedLogin(`account:${emailHashVal}`);
+
+    // Check if this is the user's first login
+    const isFirstLogin = user.lastLoginAt === null;
 
     // Update lastLoginAt
     const updatedUser = await prisma.user.update({
@@ -209,24 +277,77 @@ export const login = async (req: Request, res: Response) => {
       detail: `${user.fullName} logged in (${user.role})`,
     });
 
-    const token = signToken(user.id);
-    const authUser = await buildAuthUser(authContext);
+    const token = signToken(user.id, updatedUser.tokenVersion ?? user.tokenVersion ?? 0);
+    const authUser = await buildAuthUser(authContext, isFirstLogin);
+    (req as any).user = authUser;
 
-    // Set httpOnly cookie (AUTH 01, AUTH 04)
-    res.cookie(authConfig.cookies.name, token, authConfig.cookies);
-    if (authConfig.features.enableCsrfValidation) {
-      setCsrfCookie(res);
+    // Set httpOnly cookie if cookie auth enabled (AUTH 01, AUTH 04)
+    if (authConfig.features.enableCookieAuth) {
+      const cookieOpts: any = {
+        httpOnly: authConfig.cookies.httpOnly,
+        secure: authConfig.cookies.secure,
+        sameSite: authConfig.cookies.sameSite,
+        path: authConfig.cookies.path || "/",
+        domain: authConfig.cookies.domain,
+      };
+      // If rememberMe is true, set 8h maxAge; if false/omitted, omit maxAge (pure browser session cookie)
+      if (rememberMe === true) {
+        cookieOpts.maxAge = authConfig.cookies.maxAge;
+      }
+      res.cookie(authConfig.cookies.name, token, cookieOpts);
     }
 
-    return res.status(200).json({
+    let csrfToken: string | undefined;
+    if (authConfig.features.enableCsrfValidation) {
+      csrfToken = generateCsrfToken(req, res);
+    }
+
+    const responseBody: any = {
       success: true,
-      token,
       user: authUser,
-    });
+    };
+    if (csrfToken) {
+      responseBody.csrfToken = csrfToken;
+    }
+    if (authConfig.returnTokenInBody) {
+      responseBody.token = token;
+    }
+
+    return res.status(200).json(responseBody);
   } catch (error: any) {
-    console.error("[login ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "login");
   }
+};
+
+/* ── GET /api/auth/lock-status ────────────────────────────────────── */
+export const getLockStatusHandler = async (req: Request, res: Response) => {
+  const clientIp = getClientIp(req);
+  const status = await getLockStatus(clientIp);
+  return res.json(status);
+};
+
+/* ── GET /api/auth/captcha-config ─────────────────────────────────── */
+export const getCaptchaConfigHandler = async (req: Request, res: Response) => {
+  const clientIp = getClientIp(req);
+  const provider = (process.env.CAPTCHA_PROVIDER as any) || authConfig.captcha.provider || "mock";
+  let siteKey = "";
+  if (provider === "google_recaptcha_v3") {
+    siteKey = process.env.RECAPTCHA_SITE_KEY || "";
+  } else if (provider === "cloudflare_turnstile") {
+    siteKey = process.env.TURNSTILE_SITE_KEY || "";
+  } else if (provider === "hcaptcha") {
+    siteKey = process.env.HCAPTCHA_SITE_KEY || "";
+  } else {
+    siteKey = "mock-site-key";
+  }
+
+  const required = await isCaptchaRequired(clientIp);
+
+  return res.json({
+    provider,
+    siteKey,
+    required,
+  });
 };
 
 /* ── GET /api/auth/me ─────────────────────────────────────────────── */
@@ -236,19 +357,60 @@ export const getMe = async (req: Request, res: Response) => {
 
 /* ── POST /api/auth/logout ────────────────────────────────────────── */
 export const logout = async (req: Request, res: Response) => {
-  if (req.user) {
-    await logAudit(req, "LOGOUT", "User", {
-      resourceId: req.user._id || req.user.id,
-      detail: `${req.user.name || req.user.fullName} logged out`,
-    });
+  let token: string | undefined;
+  if (req.headers.authorization?.startsWith("Bearer ")) {
+    token = req.headers.authorization.split(" ")[1];
+  } else if ((req as any).cookies && (req as any).cookies[authConfig.cookies.name]) {
+    token = (req as any).cookies[authConfig.cookies.name];
   }
+
+  if (token) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as jwt.JwtPayload & {
+        jti?: string;
+        exp?: number;
+      };
+      if (decoded.jti) {
+        const expiresAt = decoded.exp ? new Date(decoded.exp * 1000) : new Date(Date.now() + 8 * 3600 * 1000);
+        await revokeToken(decoded.jti, expiresAt);
+        cleanupRevokedTokens().catch(() => {});
+      }
+    } catch {
+      // Ignore token decoding/verification errors during logout revocation
+    }
+  }
+
+  try {
+    if (req.user) {
+      await logAudit(req, "LOGOUT", "User", {
+        resourceId: req.user._id || req.user.id,
+        detail: `${req.user.name || req.user.fullName} logged out`,
+      });
+    }
+  } catch (err: any) {
+    logger.error("Failed to audit logout event", { error: err?.message || err });
+  }
+
   res.clearCookie(authConfig.cookies.name, {
     httpOnly: authConfig.cookies.httpOnly,
     secure: authConfig.cookies.secure,
     sameSite: authConfig.cookies.sameSite,
+    path: authConfig.cookies.path || "/",
+    domain: authConfig.cookies.domain,
   });
-  clearCsrfCookie(res);
-  return res.json({ success: true, message: "Logged out successfully" });
+
+  // Re-issue new CSRF token bound to pre-auth visitor identity (AUTH 04 / R6)
+  delete (req as any).user;
+  let csrfToken: string | undefined;
+  if (authConfig.features.enableCsrfValidation) {
+    csrfToken = generateCsrfToken(req, res);
+  }
+
+  return res.json({
+    success: true,
+    message: "Logged out successfully",
+    csrfToken,
+  });
 };
 
 /* ── GET /api/auth/users ──────────────────────────────────────────── */
@@ -280,8 +442,7 @@ export const getAllUsers = async (req: Request, res: Response) => {
 
     return res.json({ success: true, users: formattedUsers });
   } catch (error: any) {
-    console.error("[getAllUsers ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getAllUsers");
   }
 };
 
@@ -300,8 +461,7 @@ export const getUserById = async (req: Request, res: Response) => {
     }
     return res.json({ success: true, user: safe });
   } catch (error: any) {
-    console.error("[getUserById ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "getUserById");
   }
 };
 
@@ -309,14 +469,18 @@ export const getUserById = async (req: Request, res: Response) => {
 export const createUser = async (req: Request, res: Response) => {
   try {
     const { name, email, password, role } = req.body;
+    const userName = name || req.body.fullName;
 
-    if (!name || !email || !password || !role) {
+    if (!userName || !email || !role) {
       return res.status(400).json({ message: "All fields required" });
     }
 
     const normalizedEmail = String(email).trim().toLowerCase();
-    const existingUser = await prisma.user.findUnique({
-      where: { email: normalizedEmail },
+    const emailHashVal = hashEmail(normalizedEmail);
+    const emailEncryptedVal = encryptEmail(normalizedEmail);
+
+    const existingUser = await prisma.user.findFirst({
+      where: { emailHash: emailHashVal },
     });
 
     if (existingUser) {
@@ -326,25 +490,56 @@ export const createUser = async (req: Request, res: Response) => {
     let mappedRole = String(role).trim().toLowerCase();
     if (mappedRole === "training") mappedRole = "compliance_training";
 
-    const hashedPassword = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
+    if (password !== undefined && password !== null && String(password).trim() !== "") {
+      const policyCheck = validatePasswordPolicy(String(password));
+      if (!policyCheck.valid) {
+        return res.status(400).json({ message: policyCheck.reason });
+      }
+    }
 
-    const user = await prisma.user.create({
-      data: {
-        id: uuidv4(),
-        fullName: String(name).trim(),
-        email: normalizedEmail,
-        passwordHash: hashedPassword,
-        role: mappedRole as Role,
-        isActive: true,
-      },
+    const rawSetPasswordToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = crypto.createHash("sha256").update(rawSetPasswordToken).digest("hex");
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+
+    const initialPassword = password ? String(password) : crypto.randomBytes(32).toString("hex");
+    const hashedPassword = await bcrypt.hash(initialPassword, PASSWORD_ROUNDS);
+
+    const user = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.create({
+        data: {
+          id: uuidv4(),
+          fullName: String(userName).trim(),
+          email: normalizedEmail,
+          emailHash: emailHashVal,
+          emailEncrypted: emailEncryptedVal,
+          passwordHash: hashedPassword,
+          passwordResetTokenHash: tokenHash,
+          passwordResetTokenExpiresAt: expiresAt,
+          role: mappedRole as Role,
+          isActive: true,
+        },
+      });
+
+      await logAuditTx(tx, req, "CREATE_USER", "User", {
+        resourceId: u.id,
+        detail: `Created user ${u.fullName} with role ${u.role}`,
+        after: { name: u.fullName, email: u.email, role: u.role, isActive: u.isActive },
+      });
+
+      return u;
     });
 
     try {
       if (process.env.DISABLE_INTEGRATIONS !== "true") {
-        await sendWelcomeEmail({ name: user.fullName, email: user.email, password, role: user.role });
+        await sendWelcomeEmail({
+          name: user.fullName,
+          email: user.email,
+          setPasswordToken: rawSetPasswordToken,
+          role: user.role,
+        });
       }
     } catch (emailError: any) {
-      console.warn("[createUser EMAIL WARNING]", emailError.message);
+      logger.warn({ err: emailError }, "[createUser EMAIL WARNING]");
     }
 
     const linkedClinicianId =
@@ -353,20 +548,17 @@ export const createUser = async (req: Request, res: Response) => {
       await linkUserToClinician(user.id, linkedClinicianId);
     }
 
-    await logAudit(req, "CREATE_USER", "User", {
-      resourceId: user.id,
-      detail: `Created user ${user.fullName} with role ${user.role}`,
-      after: { name: user.fullName, email: user.email, role: user.role, isActive: user.isActive },
-    });
-
     const safe = sanitizeUser(user);
     if (safe.role === "clinician") {
       safe.clinicianId = await resolveClinicianIdForUser(user);
     }
-    return res.status(201).json({ success: true, user: safe });
+    return res.status(201).json({
+      success: true,
+      user: safe,
+      ...(process.env.NODE_ENV === "test" ? { _testSetPasswordToken: rawSetPasswordToken } : {}),
+    });
   } catch (error: any) {
-    console.error("[createUser ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "createUser");
   }
 };
 
@@ -391,13 +583,16 @@ export const updateUser = async (req: Request, res: Response) => {
     if (typeof email === "string" && email.trim()) {
       const normalizedEmail = email.trim().toLowerCase();
       if (normalizedEmail !== existingUser.email) {
-        const duplicate = await prisma.user.findUnique({
-          where: { email: normalizedEmail },
+        const emailHashVal = hashEmail(normalizedEmail);
+        const duplicate = await prisma.user.findFirst({
+          where: { emailHash: emailHashVal },
         });
-        if (duplicate) {
+        if (duplicate && duplicate.id !== id) {
           return res.status(400).json({ message: "Email already registered" });
         }
         dataToUpdate.email = normalizedEmail;
+        dataToUpdate.emailHash = emailHashVal;
+        dataToUpdate.emailEncrypted = encryptEmail(normalizedEmail, id);
       }
     }
 
@@ -405,19 +600,86 @@ export const updateUser = async (req: Request, res: Response) => {
       let mappedRole = role.trim().toLowerCase();
       if (mappedRole === "training") mappedRole = "compliance_training";
       dataToUpdate.role = mappedRole as Role;
+      if (dataToUpdate.role !== existingUser.role) {
+        dataToUpdate.tokenVersion = { increment: 1 };
+      }
     }
 
     if (typeof isActive === "boolean") {
       dataToUpdate.isActive = isActive;
+      if (isActive !== existingUser.isActive) {
+        dataToUpdate.tokenVersion = { increment: 1 };
+      }
     }
 
-    if (password && String(password).length >= 6) {
+    if (password !== undefined && password !== null) {
+      const policyCheck = validatePasswordPolicy(String(password));
+      if (!policyCheck.valid) {
+        return res.status(400).json({ message: policyCheck.reason });
+      }
       dataToUpdate.passwordHash = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
+      dataToUpdate.tokenVersion = { increment: 1 };
     }
 
-    const updatedUser = await prisma.user.update({
-      where: { id },
-      data: dataToUpdate,
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
+
+    // Check for self-targeting: caller cannot deactivate or demote themselves (AUTH 11 / Review N6)
+    const isDemotingSelf =
+      actorId &&
+      actorId === id &&
+      dataToUpdate.role !== undefined &&
+      dataToUpdate.role !== existingUser.role;
+    const isDeactivatingSelf =
+      actorId &&
+      actorId === id &&
+      dataToUpdate.isActive === false &&
+      existingUser.isActive === true;
+
+    if (isDemotingSelf || isDeactivatingSelf) {
+      return res.status(400).json({
+        success: false,
+        message:
+          existingUser.role === "super_admin"
+            ? "Cannot demote or deactivate your own Super Administrator account."
+            : "Cannot demote or deactivate your own account.",
+      });
+    }
+
+    // Check if target user is a super_admin being demoted or deactivated (AUTH 11 / Review N6)
+    const isDemotingSuperAdmin =
+      existingUser.role === "super_admin" &&
+      dataToUpdate.role !== undefined &&
+      dataToUpdate.role !== "super_admin";
+    const isDeactivatingSuperAdmin =
+      existingUser.role === "super_admin" &&
+      dataToUpdate.isActive === false &&
+      existingUser.isActive === true;
+
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      if (isDemotingSuperAdmin || isDeactivatingSuperAdmin) {
+        const otherActiveSuperAdmins = await tx.user.count({
+          where: { role: "super_admin", isActive: true, NOT: { id } },
+        });
+        if (otherActiveSuperAdmins < 1) {
+          const err: any = new Error("Operation denied: At least one other active Super Administrator must remain.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
+      const u = await tx.user.update({
+        where: { id },
+        data: dataToUpdate,
+      });
+
+      await logAuditTx(tx, req, "UPDATE_USER", "User", {
+        resourceId: u.id,
+        detail: `Updated user ${u.fullName}`,
+        before: { name: existingUser.fullName, email: existingUser.email, role: existingUser.role, isActive: existingUser.isActive },
+        after: { name: u.fullName, email: u.email, role: u.role, isActive: u.isActive },
+      });
+
+      return u;
     });
 
     const linkedClinicianId =
@@ -432,51 +694,257 @@ export const updateUser = async (req: Request, res: Response) => {
       await linkUserToClinician(id, linkedClinicianId);
     }
 
-    await logAudit(req, "UPDATE_USER", "User", {
-      resourceId: updatedUser.id,
-      detail: `Updated user ${updatedUser.fullName}`,
-      before: { name: existingUser.fullName, email: existingUser.email, role: existingUser.role, isActive: existingUser.isActive },
-      after: { name: updatedUser.fullName, email: updatedUser.email, role: updatedUser.role, isActive: updatedUser.isActive },
-    });
-
     const safe = sanitizeUser(updatedUser);
     if (effectiveRole === "clinician") {
       safe.clinicianId = await resolveClinicianIdForUser(updatedUser);
     }
     return res.json({ success: true, user: safe });
   } catch (error: any) {
-    console.error("[updateUser ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    if (error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    return sendServerError(req, res, error, "updateUser");
   }
 };
 
-/* ── DELETE /api/auth/users/:id ───────────────────────────────────── */
-export const deleteUser = async (req: Request, res: Response) => {
+/* ── PATCH /api/auth/users/:id/deactivate ─────────────────────────── */
+export const deactivateUser = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const existing = await prisma.user.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ message: "User not found" });
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
 
-    // Try hard delete or soft-deactivate if foreign keys exist
-    try {
-      await prisma.user.delete({ where: { id } });
-    } catch {
-      await prisma.user.update({
-        where: { id },
-        data: { isActive: false },
+    if (actorId && actorId === id) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot deactivate your own account.",
       });
     }
 
-    await logAudit(req, "DELETE_USER", "User", {
-      resourceId: id,
-      detail: `Deleted user ${existing.fullName} (${existing.email})`,
-      before: { name: existing.fullName, email: existing.email, role: existing.role },
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (existing.role === "super_admin" && existing.isActive) {
+        const otherActiveSuperAdmins = await tx.user.count({
+          where: { role: "super_admin", isActive: true, NOT: { id } },
+        });
+        if (otherActiveSuperAdmins < 1) {
+          const err: any = new Error("Operation denied: At least one other active Super Administrator must remain.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
+      const u = await tx.user.update({
+        where: { id },
+        data: {
+          isActive: false,
+          deactivatedAt: new Date(),
+          deactivatedBy: actorId,
+          tokenVersion: { increment: 1 },
+        },
+      });
+
+      await logAuditTx(tx, req, "DEACTIVATE_USER", "User", {
+        resourceId: id,
+        detail: `Deactivated user ${existing.fullName} (${existing.role})`,
+        before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
+        after: { isActive: false, deactivatedAt: u.deactivatedAt, deactivatedBy: actorId },
+      });
+
+      return u;
     });
 
-    return res.json({ success: true, message: "User deleted" });
+    try {
+      await query(`UPDATE clinicians SET is_active = false, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
+    } catch (_) {}
+
+    return res.status(200).json({
+      success: true,
+      message: "User deactivated successfully",
+      user: sanitizeUser(updated),
+    });
   } catch (error: any) {
-    console.error("[deleteUser ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    if (error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    return sendServerError(req, res, error, "deactivateUser");
+  }
+};
+
+/* ── PATCH /api/auth/users/:id/reactivate ─────────────────────────── */
+export const reactivateUser = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
+
+    const existing = await prisma.user.findUnique({ where: { id } });
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id },
+        data: {
+          isActive: true,
+          deactivatedAt: null,
+          deactivatedBy: null,
+          tokenVersion: { increment: 1 },
+        },
+      });
+
+      await logAuditTx(tx, req, "REACTIVATE_USER", "User", {
+        resourceId: id,
+        detail: `Reactivated user ${existing.fullName} (${existing.role})`,
+        before: { isActive: existing.isActive, deactivatedAt: existing.deactivatedAt },
+        after: { isActive: true, deactivatedAt: null, deactivatedBy: null },
+      });
+
+      return u;
+    });
+
+    try {
+      await query(`UPDATE clinicians SET is_active = true, updated_at = NOW() WHERE user_id = $1::uuid`, [id]);
+    } catch (_) {}
+
+
+
+    return res.status(200).json({
+      success: true,
+      message: "User reactivated successfully",
+      user: sanitizeUser(updated),
+    });
+  } catch (error: any) {
+    return sendServerError(req, res, error, "reactivateUser");
+  }
+};
+
+/* ── GET /api/auth/users/:id/export ───────────────────────────────── */
+export const exportUserData = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const existing = await prisma.user.findUnique({
+      where: { id },
+      include: {
+        auditLogs: {
+          take: 500,
+          orderBy: { createdAt: "desc" },
+        },
+      },
+    });
+
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
+
+    // Gather clinician profile
+    let clinician: any = null;
+    let shifts: any[] = [];
+    let timesheets: any[] = [];
+    let leaves: any[] = [];
+    let complianceDocs: any[] = [];
+
+    // 1. Clinician Profile with explicit DSAR allowlist (AUTH 12 / Review #14)
+    try {
+      const clinRes = await query(
+        `SELECT id, user_id, full_name, clinician_type, gphc_number, smart_card,
+                phone, email, address_line1, address_line2, city, postcode,
+                emergency_contacts, contract_type, notice_period, working_hours,
+                start_date, end_date, specialisms, systems_in_use, is_active,
+                created_at, updated_at
+         FROM clinicians WHERE user_id = $1::uuid LIMIT 1`,
+        [id]
+      );
+      clinician = clinRes.rows[0] || null;
+    } catch (_) {}
+
+    const clinicianId = clinician?.id;
+
+    if (clinicianId) {
+      // 2. Shifts with explicit allowlist (omits commercial rates, total_value, internal override notes)
+      try {
+        const shiftsRes = await query(
+          `SELECT id, clinician_id, practice_id, date, day_of_week, start_time,
+                  end_time, hours, clinical_system, status, is_cover, project_code,
+                  service_code, created_at
+           FROM shifts WHERE clinician_id::text = $1 LIMIT 500`,
+          [String(clinicianId)]
+        );
+        shifts = shiftsRes.rows || [];
+      } catch (_) {}
+
+      // 3. Timesheets with explicit allowlist (omits xero invoice IDs and billing flags)
+      try {
+        const tsRes = await query(
+          `SELECT id, clinician_id, month, year, status, submitted_at,
+                  approved_at, total_hours, created_at, updated_at
+           FROM timesheets WHERE clinician_id::text = $1 LIMIT 500`,
+          [String(clinicianId)]
+        );
+        timesheets = tsRes.rows || [];
+      } catch (_) {}
+
+      // 4. Leave entries with explicit allowlist
+      try {
+        const leaveRes = await query(
+          `SELECT id, clinician_id, leave_type, contract, start_date, end_date,
+                  days, approved, approved_at, notes, created_at
+           FROM clinician_leave_entries WHERE clinician_id = $1::uuid LIMIT 500`,
+          [clinicianId]
+        );
+        leaves = leaveRes.rows || [];
+      } catch (_) {}
+
+      // 5. Compliance docs with explicit allowlist (omits internal storage_path, bucket, reviewer user IDs)
+      try {
+        const compRes = await query(
+          `SELECT id, clinician_id, doc_name, doc_key, status, file_name,
+                  expiry_date, mandatory, uploaded_at, approved_at, rejected_at, created_at
+           FROM clinician_compliance_docs WHERE clinician_id = $1::uuid LIMIT 500`,
+          [clinicianId]
+        );
+        complianceDocs = compRes.rows || [];
+      } catch (_) {}
+    }
+
+    // Also gather audit logs from app_records where they were actor or target
+    let activityLogs: any[] = [];
+    try {
+      const actRes = await query(
+        `SELECT id, data, created_at FROM app_records 
+         WHERE model = 'audit_log' AND (data->>'userId' = $1 OR data->>'user' = $1 OR data->>'resourceId' = $1)
+         ORDER BY created_at DESC LIMIT 500`,
+        [id]
+      );
+      activityLogs = actRes.rows || [];
+    } catch (_) {}
+
+    await logAudit(req, "DSAR_EXPORT", "User", {
+      resourceId: id,
+      detail: `Exported complete personal data bundle for user ${existing.fullName} (DSAR)`,
+      status: "success",
+    });
+
+    const exportBundle = {
+      exportMetadata: {
+        exportedAt: new Date().toISOString(),
+        exportedBy: (req as any).user?.id || (req as any).user?._id || "system",
+        complianceStandard: "GDPR Article 15 (Right of Access / DSAR)",
+        userId: id,
+      },
+      profile: sanitizeUser(existing),
+      clinicianProfile: clinician,
+      shifts,
+      timesheets,
+      leaves,
+      complianceDocuments: complianceDocs,
+      auditHistory: existing.auditLogs,
+      activityTrail: activityLogs,
+    };
+
+    return res.status(200).json({
+      success: true,
+      data: exportBundle,
+    });
+  } catch (error: any) {
+    return sendServerError(req, res, error, "exportUserData");
   }
 };
 
@@ -484,31 +952,100 @@ export const deleteUser = async (req: Request, res: Response) => {
 export const anonymiseUser = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
+    const actorId = (req as any).user?.id || (req as any).user?._id || null;
+
+    if (actorId && actorId === id) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot anonymise your own account.",
+      });
+    }
+
     const existing = await prisma.user.findUnique({ where: { id } });
-    if (!existing) return res.status(404).json({ message: "User not found" });
+    if (!existing) return res.status(404).json({ success: false, message: "User not found" });
 
-    const anonymisedEmail = `anonymised-${id}@example.local`;
-    const updatedUser = await prisma.user.update({
-      where: { id },
-      data: {
-        fullName: "Anonymised User",
-        email: anonymisedEmail,
-        passwordHash: "",
-        isActive: false,
-      },
+    const anonymisedEmail = `anonymised-${id.substring(0, 8)}@redacted.local`;
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      if (existing.role === "super_admin" && existing.isActive) {
+        const otherActiveSuperAdmins = await tx.user.count({
+          where: { role: "super_admin", isActive: true, NOT: { id } },
+        });
+        if (otherActiveSuperAdmins < 1) {
+          const err: any = new Error("Operation denied: At least one other active Super Administrator must remain.");
+          err.statusCode = 400;
+          throw err;
+        }
+      }
+
+      const u = await tx.user.update({
+        where: { id },
+        data: {
+          fullName: "Anonymised User",
+          email: anonymisedEmail,
+          emailHash: hashEmail(anonymisedEmail),
+          emailEncrypted: encryptEmail(anonymisedEmail),
+          passwordHash: "",
+          isActive: false,
+          tokenVersion: { increment: 1 },
+        },
+      });
+
+      await logAuditTx(tx, req, "GDPR_ANONYMISE", "User", {
+        resourceId: id,
+        detail: "User anonymised for GDPR compliance",
+        before: { name: existing.fullName, email: existing.email, role: existing.role },
+        after: { name: u.fullName, email: u.email, role: u.role, isActive: u.isActive },
+      });
+
+      return u;
     });
 
-    await logAudit(req, "GDPR_ANONYMISE", "User", {
-      resourceId: id,
-      detail: "User anonymised for GDPR compliance",
-      before: { name: existing.fullName, email: existing.email, role: existing.role },
-      after: { name: updatedUser.fullName, email: updatedUser.email, role: updatedUser.role, isActive: updatedUser.isActive },
-    });
+    try {
+      await query(
+        `UPDATE clinicians 
+         SET full_name = 'Anonymised User', 
+             email = $1, 
+             phone = NULL, 
+             address_line1 = NULL,
+             address_line2 = NULL,
+             city = NULL,
+             postcode = NULL,
+             updated_at = NOW() 
+         WHERE user_id = $2::uuid`,
+        [anonymisedEmail, id]
+      );
+    } catch (_) {}
+
+
 
     return res.json({ success: true, message: "User anonymised successfully" });
   } catch (error: any) {
-    console.error("[anonymiseUser ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    if (error.statusCode === 400) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    return sendServerError(req, res, error, "anonymiseUser");
+  }
+};
+
+/* ── POST & GET /api/auth/cron/anonymise-leavers ──────────────────── */
+export const cronAnonymiseLeavers = async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  const expectedHeader = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
+  if (!safeEqualSecret(authHeader, expectedHeader)) {
+    return res.status(401).json({ success: false, error: "Unauthorized" });
+  }
+
+  try {
+    const result = await runGdprAnonymise({ execute: true, silent: true });
+    return res.json({
+      success: true,
+      eligibleCount: result.eligibleCount,
+      anonymisedCount: result.anonymisedCount,
+      cutoffDate: result.cutoffDate,
+      anonymiseAfterYears: result.anonymiseAfterYears,
+    });
+  } catch (error: any) {
+    return sendServerError(req, res, error, "cronAnonymiseLeavers");
   }
 };
 
@@ -531,25 +1068,57 @@ export const changePassword = async (req: Request, res: Response) => {
       return res.status(401).json({ message: "Current password is incorrect" });
     }
 
-    if (!newPassword || String(newPassword).length < 6) {
-      return res.status(400).json({ message: "Password must be at least 6 characters" });
+    const hashedPassword = await bcrypt.hash(String(newPassword), PASSWORD_ROUNDS);
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id: userId },
+        data: {
+          passwordHash: hashedPassword,
+          tokenVersion: { increment: 1 },
+        },
+      });
+
+      await logAuditTx(tx, req, "CHANGE_PASSWORD", "User", {
+        resourceId: userId,
+        detail: `${existingUser.fullName} changed their password`,
+      });
+
+      return u;
+    });
+
+    const newJti = crypto.randomUUID();
+    const newToken = signToken(userId, updatedUser.tokenVersion, newJti);
+
+    if (authConfig.features.enableCookieAuth) {
+      const cookieOpts: any = {
+        httpOnly: authConfig.cookies.httpOnly,
+        secure: authConfig.cookies.secure,
+        sameSite: authConfig.cookies.sameSite,
+        path: authConfig.cookies.path || "/",
+        domain: authConfig.cookies.domain,
+      };
+      res.cookie(authConfig.cookies.name, newToken, cookieOpts);
     }
 
-    const hashedPassword = await bcrypt.hash(String(newPassword), PASSWORD_ROUNDS);
-    await prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash: hashedPassword },
-    });
+    req.user = {
+      ...updatedUser,
+      _id: updatedUser.id,
+      name: updatedUser.fullName,
+    };
 
-    await logAudit(req, "CHANGE_PASSWORD", "User", {
-      resourceId: userId,
-      detail: `${existingUser.fullName} changed their password`,
-    });
+    let csrfToken: string | undefined;
+    if (authConfig.features.enableCsrfValidation) {
+      csrfToken = generateCsrfToken(req, res);
+    }
 
-    return res.json({ success: true, message: "Password changed successfully" });
+    return res.json({
+      success: true,
+      message: "Password changed successfully",
+      token: newToken,
+      csrfToken,
+    });
   } catch (error: any) {
-    console.error("[changePassword ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "changePassword");
   }
 };
 
@@ -559,27 +1128,84 @@ export const adminChangeUserPassword = async (req: Request, res: Response) => {
     const { id } = req.params;
     const { password } = req.body;
 
-    if (!password || String(password).length < 6) {
-      return res.status(400).json({ message: "Password must be at least 6 characters" });
-    }
-
     const existingUser = await prisma.user.findUnique({ where: { id } });
     if (!existingUser) return res.status(404).json({ message: "User not found" });
 
     const hashedPassword = await bcrypt.hash(String(password), PASSWORD_ROUNDS);
-    await prisma.user.update({
-      where: { id },
-      data: { passwordHash: hashedPassword },
-    });
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id },
+        data: {
+          passwordHash: hashedPassword,
+          tokenVersion: { increment: 1 },
+        },
+      });
 
-    await logAudit(req, "ADMIN_CHANGE_PASSWORD", "User", {
-      resourceId: id,
-      detail: `Admin (${req.user?.name || req.user?.fullName}) changed password for user ${existingUser.fullName} (${existingUser.email})`,
+      await logAuditTx(tx, req, "ADMIN_CHANGE_PASSWORD", "User", {
+        resourceId: id,
+        detail: `Admin (${req.user?.name || req.user?.fullName}) changed password for user ${existingUser.fullName}`,
+      });
     });
 
     return res.json({ success: true, message: "Password updated successfully" });
   } catch (error: any) {
-    console.error("[adminChangeUserPassword ERROR]", error.message);
-    return res.status(500).json({ message: error.message });
+    return sendServerError(req, res, error, "adminChangeUserPassword");
+  }
+};
+
+/* ── POST /api/auth/set-password (AUTH 03 / Review #21) ─────────────── */
+export const setPassword = async (req: Request, res: Response) => {
+  try {
+    const { token, password } = req.body;
+    if (!token || typeof token !== "string" || !password || typeof password !== "string") {
+      return res.status(400).json({ message: "Token and password are required" });
+    }
+
+    if (password.length < 8) {
+      return res.status(400).json({ message: "Password must be at least 8 characters long" });
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(token.trim()).digest("hex");
+
+    const user = await prisma.user.findFirst({
+      where: {
+        passwordResetTokenHash: tokenHash,
+        passwordResetTokenExpiresAt: {
+          gt: new Date(),
+        },
+      },
+    });
+
+    if (!user) {
+      return res.status(400).json({ message: "Invalid or expired set-password token" });
+    }
+
+    const newHashedPassword = await bcrypt.hash(password, PASSWORD_ROUNDS);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          passwordHash: newHashedPassword,
+          passwordResetTokenHash: null,
+          passwordResetTokenExpiresAt: null,
+          tokenVersion: { increment: 1 },
+        },
+      });
+
+      await logAuditTx(tx, req, "SET_PASSWORD", "User", {
+        resourceId: user.id,
+        detail: `Password set via one-time activation token for user ${user.fullName}`,
+      });
+    });
+
+
+
+    return res.json({
+      success: true,
+      message: "Password set successfully. You may now log in.",
+    });
+  } catch (error: any) {
+    return sendServerError(req, res, error, "setPassword");
   }
 };

@@ -495,13 +495,20 @@ model timesheets {
 
 
 model User {
-  id           String    @id @default(uuid()) @db.Uuid
-  fullName     String    @map("full_name")
-  email        String    @unique
-  passwordHash String    @map("password_hash")
+  id             String    @id @default(uuid()) @db.Uuid
+  fullName       String    @map("full_name")
+  email          String    @unique
+  emailHash      String?   @unique @map("email_hash") @db.VarChar(255)
+  emailEncrypted String?   @map("email_encrypted")
+  passwordHash   String    @map("password_hash")
   role         Role
   isActive     Boolean   @default(true) @map("is_active")
-  lastLoginAt  DateTime? @map("last_login_at")
+  tokenVersion Int       @default(0) @map("token_version")
+  passwordResetTokenHash      String?   @map("password_reset_token_hash") @db.VarChar(255)
+  passwordResetTokenExpiresAt DateTime? @map("password_reset_token_expires_at") @db.Timestamptz(6)
+  lastLoginAt   DateTime? @map("last_login_at")
+  deactivatedAt DateTime? @map("deactivated_at")
+  deactivatedBy String?   @map("deactivated_by") @db.Uuid
   createdAt    DateTime  @default(now()) @map("created_at")
   auditLogs    AuditLog[]
 
@@ -573,7 +580,7 @@ model AuditLog {
   before    Json?
   after     Json?
   createdAt DateTime @default(now()) @map("created_at")
-  user      User?    @relation(fields: [userId], references: [id])
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@index([userId])
   @@index([entity, entityId])
@@ -581,3 +588,54 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+model RoleDefinition {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key         String           @unique @db.VarChar(50)
+  name        String           @db.VarChar(100)
+  description String?          @db.Text
+  isSystem    Boolean          @default(false) @map("is_system")
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model RolePermission {
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  roleId     String         @map("role_id") @db.Uuid
+  action     String         @db.VarChar(50)
+  subject    String         @db.VarChar(50)
+  inverted   Boolean        @default(false)
+  conditions Json?          @default("{}")
+  createdAt  DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  role       RoleDefinition @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, action, subject, inverted], map: "idx_role_permission_unique")
+  @@index([roleId], map: "idx_role_permissions_role_id")
+  @@map("role_permissions")
+}
+
+
+model AuthRateLimit {
+  key            String    @id @db.VarChar(255)
+  targetType     String    @map("target_type") @db.VarChar(20)
+  count          Int       @default(1)
+  firstAttemptAt DateTime  @default(now()) @map("first_attempt_at") @db.Timestamptz(6)
+  blockedUntil   DateTime? @map("blocked_until") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([blockedUntil], map: "idx_auth_rate_limits_blocked_until")
+  @@index([updatedAt], map: "idx_auth_rate_limits_updated_at")
+  @@map("auth_rate_limits")
+}
+
+model RevokedToken {
+  jti       String   @id @db.VarChar(255)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([expiresAt], map: "idx_revoked_tokens_expires_at")
+  @@map("revoked_tokens")
+}

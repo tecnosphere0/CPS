@@ -1,6 +1,7 @@
 import { Router } from "express";
 import * as xeroController from "../controllers/xeroController.js";
-import { verifyToken } from "../middleware/auth.js";
+import { verifyToken, optionalAuth } from "../middleware/auth.js";
+import { allowRoles } from "../middleware/roleCheck.js";
 import { validateBody, validateQuery, genericListQuerySchema, xeroSyncContactSchema } from "../lib/validation.js";
 import { z } from "zod";
 
@@ -10,9 +11,9 @@ const router = Router();
  * @swagger
  * tags:
  *   - name: Xero - GET
- *     description: Xero integration read endpoints
+ *     description: Xero integration read endpoints (Super Admin only)
  *   - name: Xero - POST
- *     description: Xero integration action endpoints
+ *     description: Xero integration action endpoints (Super Admin only)
  */
 
 // ===========================================================
@@ -33,7 +34,7 @@ const router = Router();
  *       500:
  *         description: Server error
  */
-router.get("/connect", verifyToken, xeroController.connectXero);
+router.get("/connect", verifyToken, allowRoles("super_admin"), xeroController.connectXero);
 
 /**
  * @swagger
@@ -53,9 +54,7 @@ router.get("/connect", verifyToken, xeroController.connectXero);
  *       500:
  *         description: Server error
  */
-// callback doesn't use verifyToken since it's a redirect from Xero,
-// but in a production app we'd verify a signed state token or cookie.
-router.get("/callback", validateQuery(z.object({ code: z.string().optional() }).passthrough()), xeroController.callbackXero);
+router.get("/callback", optionalAuth, validateQuery(z.object({ code: z.string().optional(), state: z.string().optional() }).passthrough()), xeroController.callbackXero);
 
 /**
  * @swagger
@@ -71,7 +70,7 @@ router.get("/callback", validateQuery(z.object({ code: z.string().optional() }).
  *       500:
  *         description: Server error
  */
-router.get("/status", verifyToken, xeroController.getXeroStatus);
+router.get("/status", verifyToken, allowRoles("super_admin"), xeroController.getXeroStatus);
 
 /**
  * @swagger
@@ -87,7 +86,7 @@ router.get("/status", verifyToken, xeroController.getXeroStatus);
  *       500:
  *         description: Server error
  */
-router.get("/contacts", verifyToken, validateQuery(genericListQuerySchema), xeroController.getContacts);
+router.get("/contacts", verifyToken, allowRoles("super_admin"), validateQuery(genericListQuerySchema), xeroController.getContacts);
 
 /**
  * @swagger
@@ -103,7 +102,7 @@ router.get("/contacts", verifyToken, validateQuery(genericListQuerySchema), xero
  *       500:
  *         description: Server error
  */
-router.get("/sync-status", verifyToken, validateQuery(genericListQuerySchema), xeroController.getSyncStatus);
+router.get("/sync-status", verifyToken, allowRoles("super_admin"), validateQuery(genericListQuerySchema), xeroController.getSyncStatus);
 
 /**
  * @swagger
@@ -119,8 +118,7 @@ router.get("/sync-status", verifyToken, validateQuery(genericListQuerySchema), x
  *       500:
  *         description: Server error
  */
-router.get("/audit-log", verifyToken, validateQuery(genericListQuerySchema), xeroController.getAuditLog);
-
+router.get("/audit-log", verifyToken, allowRoles("super_admin"), validateQuery(genericListQuerySchema), xeroController.getAuditLog);
 
 // ===========================================================
 // POST ROUTES
@@ -140,7 +138,7 @@ router.get("/audit-log", verifyToken, validateQuery(genericListQuerySchema), xer
  *       500:
  *         description: Server error
  */
-router.post("/disconnect", verifyToken, xeroController.disconnectXero);
+router.post("/disconnect", verifyToken, allowRoles("super_admin"), xeroController.disconnectXero);
 
 /**
  * @swagger
@@ -168,6 +166,6 @@ router.post("/disconnect", verifyToken, xeroController.disconnectXero);
  *       500:
  *         description: Server error
  */
-router.post("/sync", verifyToken, validateBody(xeroSyncContactSchema), xeroController.syncContact);
+router.post("/sync", verifyToken, allowRoles("super_admin"), validateBody(xeroSyncContactSchema), xeroController.syncContact);
 
 export default router;

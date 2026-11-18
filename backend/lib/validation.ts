@@ -13,6 +13,7 @@ export const loginSchema = z.object({
   email: z.string().trim().email("Invalid email address").toLowerCase(),
   password: z.string().min(1, "Password is required"),
   recaptchaToken: z.string().optional(),
+  rememberMe: z.boolean().optional(),
 });
 
 export const forgotPasswordSchema = z.object({
@@ -31,11 +32,21 @@ export const resetPasswordSchema = z.object({
     .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character"),
 });
 
+export const passwordPolicySchema = z
+  .string()
+  .min(8, "Password must be at least 8 characters long")
+  .regex(/[A-Z]/, "Password must contain at least one uppercase letter")
+  .regex(/[a-z]/, "Password must contain at least one lowercase letter")
+  .regex(/[0-9]/, "Password must contain at least one digit")
+  .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character");
+
+export const setPasswordSchema = resetPasswordSchema;
+
 export const changePasswordSchema = z
   .object({
     currentPassword: z.string().optional(),
     oldPassword: z.string().optional(),
-    newPassword: z.string().min(6, "Password must be at least 6 characters long"),
+    newPassword: passwordPolicySchema,
   })
   .refine((data) => data.currentPassword || data.oldPassword, {
     message: "Current password is required",
@@ -44,7 +55,7 @@ export const changePasswordSchema = z
 
 export const createUserSchema = z.object({
   email: z.string().trim().email("Invalid email address").toLowerCase(),
-  password: z.string().min(6, "Password must be at least 6 characters long"),
+  password: passwordPolicySchema.optional(),
   role: z.enum([
     "super_admin",
     "director",
@@ -80,14 +91,14 @@ export const updateUserSchema = z.object({
     "clinician",
   ]).optional(),
   isActive: z.boolean().optional(),
-  password: z.string().min(6).optional(),
+  password: passwordPolicySchema.optional(),
   linkedClinicianId: z.string().nullable().optional(),
   clinicianId: z.string().nullable().optional(),
   clinician_id: z.string().nullable().optional(),
 });
 
 export const adminResetPasswordSchema = z.object({
-  password: z.string().min(6, "Password must be at least 6 characters long"),
+  password: passwordPolicySchema,
 });
 
 export const idParamSchema = z.object({
@@ -144,6 +155,11 @@ export const auditQuerySchema = z.object({
   userId: z.string().optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),
+  entity: z.string().optional(),
+  user: z.string().optional(),
+  startDate: z.string().optional(),
+  endDate: z.string().optional(),
+  status: z.string().optional(),
 });
 
 // ─── VALIDATION MIDDLEWARE ───────────────────────────────────────────────────
@@ -822,7 +838,64 @@ export const updateEntityDocumentUploadSchema = z.object({
   status: z.string().trim().max(50).optional(),
 }).passthrough();
 
+export const searchClientsQuerySchema = z.object({
+  q: z.string().trim().max(100).optional(),
+});
+
+export const upsertComplianceDocSchema = z.object({
+  fileName: z.string().trim().max(255).optional(),
+  mimeType: z.string().trim().max(100).optional(),
+  fileSize: z.union([z.number(), z.string()]).optional(),
+  expiryDate: z.string().trim().max(100).optional(),
+  renewalDate: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  status: z.string().trim().max(50).optional(),
+}).passthrough().optional();
+
+export const removeRestrictedClientSchema = z.object({
+  removeReason: z.string().trim().max(1000).optional(),
+  reason: z.string().trim().max(1000).optional(),
+}).passthrough().optional();
+
+export const checkRestrictedQuerySchema = z.object({
+  clinicianId: z.string().trim().min(1).max(100),
+  practiceId: z.string().trim().min(1).max(100),
+});
+
+export const checkComplianceQuerySchema = z.object({
+  clinicianId: z.string().trim().min(1).max(100),
+});
+
 export const duplicateDocumentGroupSchema = z.object({
   newName: z.string().trim().max(255).optional(),
 });
 
+
+
+/* ── AUTH 07: Configurable Roles & Permissions Schemas ──────────────── */
+export const permissionRuleSchema = z.object({
+  action: z.enum(["manage", "create", "read", "update", "delete", "approve"]),
+  subject: z.string().trim().min(1).max(50),
+  inverted: z.boolean().optional().default(false),
+  conditions: z.record(z.string(), z.any()).optional().default({}),
+});
+
+export const updateRolePermissionsSchema = z.object({
+  permissions: z.array(permissionRuleSchema).min(1, "At least one permission rule is required"),
+});
+
+export const createRoleSchema = z.object({
+  key: z
+    .string()
+    .trim()
+    .min(2)
+    .max(50)
+    .regex(/^[a-z0-9_-]+$/, "Role key must be lowercase alphanumeric with underscores/hyphens"),
+  name: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(500).optional(),
+  permissions: z.array(permissionRuleSchema).optional(),
+});
+
+export const roleKeyParamSchema = z.object({
+  roleKey: z.string().trim().min(2).max(50),
+});

@@ -64,7 +64,7 @@ When provisioning to AWS for the first time:
 
 3. **Phase 3: Database Provisioning & Baseline Migration**
    - Apply RDS PostgreSQL module (Multi-AZ, encrypted storage, private DB subnet).
-   - Run `npx prisma migrate deploy` via temporary bastion or ECS migration task.
+   - Run `npm run db:deploy` (prisma migrate deploy + email hash backfill) via temporary bastion or ECS migration task.
 
 4. **Phase 4: Container Platform Deployment**
    - Push container images to Amazon ECR.

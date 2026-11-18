@@ -15,6 +15,7 @@ import { Router, Request, Response, NextFunction } from "express";
 import { verifyToken }  from "../middleware/auth.js";
 import { allowRoles }   from "../middleware/roleCheck.js";
 import { authRateLimiter } from "../middleware/authRateLimiter.js";
+import { generateCsrfToken } from "../middleware/csrf.js";
 import {
   validateBody,
   validateParams,
@@ -22,21 +23,38 @@ import {
   loginSchema,
   createUserSchema,
   changePasswordSchema,
+  setPasswordSchema,
   updateUserSchema,
   adminResetPasswordSchema,
   idParamSchema,
   userFilterQuerySchema,
+  updateRolePermissionsSchema,
+  createRoleSchema,
+  roleKeyParamSchema,
 } from "../lib/validation.js";
 import {
   login, loginLimiter,
   getMe, logout,
+  getLockStatusHandler,
+  getCaptchaConfigHandler,
   getAllUsers,
   getUserById,
-  createUser, updateUser, deleteUser,
+  createUser, updateUser,
+  deactivateUser,
+  reactivateUser,
+  exportUserData,
   anonymiseUser,
+  cronAnonymiseLeavers,
   changePassword,
   adminChangeUserPassword,
+  setPassword,
 } from "../controllers/authController.js";
+import {
+  getPermissions,
+  putRolePermissions,
+  postRole,
+  seedPermissions,
+} from "../controllers/rolePermissionController.js";
 
 const router = Router();
 
@@ -71,6 +89,12 @@ const router = Router();
  *       401:
  *         description: Unauthorized
  */
+router.get("/lock-status", getLockStatusHandler);
+router.get("/captcha-config", getCaptchaConfigHandler);
+router.get("/csrf-token", (req: Request, res: Response) => {
+  const token = generateCsrfToken(req, res);
+  return res.json({ csrfToken: token });
+});
 router.get("/me", verifyToken, getMe);
 
 /**
@@ -133,6 +157,8 @@ router.get   ("/users",               verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), getUserById);
+router.get   ("/users/:id/export",    verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), exportUserData);
+router.get   ("/permissions",         verifyToken, allowRoles("super_admin"), getPermissions);
 
 
 /* ===========================================================
@@ -161,7 +187,7 @@ router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), va
  *                 example: admin@example.com
  *               password:
  *                 type: string
- *                 example: password123
+ *                 example: <redacted_password>
  *     responses:
  *       200:
  *         description: Login successful, returns token and user info
@@ -173,6 +199,7 @@ router.get   ("/users/:id",           verifyToken, allowRoles("super_admin"), va
  *         description: Too many login attempts
  */
 router.post("/login", authRateLimiter, validateBody(loginSchema), login);
+router.post("/set-password", authRateLimiter, validateBody(setPasswordSchema), setPassword);
 
 /**
  * @swagger
@@ -258,6 +285,10 @@ router.post  ("/users",               verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
+router.post  ("/users/:id/anonymise", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
+router.post  ("/cron/anonymise-leavers", cronAnonymiseLeavers);
+router.post  ("/roles",               verifyToken, allowRoles("super_admin"), validateBody(createRoleSchema), postRole);
+router.post  ("/permissions/seed",    verifyToken, allowRoles("super_admin"), seedPermissions);
 
 
 /* ===========================================================
@@ -381,6 +412,7 @@ router.put   ("/users/:id",           verifyToken, allowRoles("super_admin"), va
  *         description: User not found
  */
 router.put   ("/users/:id/password",  verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), validateBody(adminResetPasswordSchema), adminChangeUserPassword);
+router.put   ("/permissions/:roleKey", verifyToken, allowRoles("super_admin"), validateParams(roleKeyParamSchema), validateBody(updateRolePermissionsSchema), putRolePermissions);
 
 
 /* ===========================================================
@@ -412,6 +444,11 @@ router.put   ("/users/:id/password",  verifyToken, allowRoles("super_admin"), va
  *       404:
  *         description: User not found
  */
-router.delete("/users/:id",           verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), deleteUser);
+
+/* ===========================================================
+ *  PATCH ROUTES
+ * =========================================================== */
+router.patch ("/users/:id/deactivate", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), deactivateUser);
+router.patch ("/users/:id/reactivate", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), reactivateUser);
 
 export default router;

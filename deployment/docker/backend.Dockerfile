@@ -40,6 +40,7 @@ RUN apt-get update -y && \
 COPY --from=builder /app/node_modules ./node_modules
 COPY backend/package*.json ./
 COPY backend/prisma ./prisma
+COPY backend/scripts ./scripts
 COPY --from=builder /app/dist ./dist
 
 # Copy entrypoint script from deployment/docker

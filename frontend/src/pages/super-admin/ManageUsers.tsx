@@ -130,7 +130,7 @@ export default function ManageUsers() {
   };
 
   const del = async (id: string) => {
-    if (!await confirm({ title: "Delete this user permanently?" })) return;
+    if (!await confirm({ title: "Deactivate this user?" })) return;
     try {
       await deleteUserMutation.mutateAsync(id);
     } catch {}

@@ -126,57 +126,71 @@ export async function linkUserToClinician(userId: string | null | undefined, cli
     throw err;
   }
 
-  const userRow = await query(
+  let userRow = await query(
     `SELECT id, data FROM app_records WHERE model = 'user' AND id = $1 LIMIT 1`,
     [uid]
   );
+  let userEmail = userRow.rows[0]?.data?.email || "";
   if (!userRow.rows[0]) {
-    const err = new Error("User not found") as CustomError;
-    err.statusCode = 404;
-    throw err;
+    const pgUser = await query(`SELECT id, email FROM users WHERE id = $1 LIMIT 1`, [uid]);
+    if (!pgUser.rows[0]) {
+      const err = new Error("User not found") as CustomError;
+      err.statusCode = 404;
+      throw err;
+    }
+    userEmail = pgUser.rows[0].email || "";
   }
 
-  const clinicianRow = await query(
+  let clinicianRow = await query(
     `SELECT id, data FROM app_records WHERE model = 'Clinician' AND id = $1 LIMIT 1`,
     [cid]
   );
+  let clinicianEmail = clinicianRow.rows[0]?.data?.email || "";
   if (!clinicianRow.rows[0]) {
-    const err = new Error("Clinician not found") as CustomError;
-    err.statusCode = 404;
-    throw err;
+    const pgClin = await query(`SELECT id, email FROM clinicians WHERE id::text = $1 LIMIT 1`, [cid]);
+    if (!pgClin.rows[0]) {
+      const err = new Error("Clinician not found") as CustomError;
+      err.statusCode = 404;
+      throw err;
+    }
+    clinicianEmail = pgClin.rows[0].email || "";
   }
 
-  const clinicianData = clinicianRow.rows[0].data || {};
+  const clinicianData = clinicianRow.rows[0]?.data || {};
   const timestamp = new Date().toISOString();
 
-  await query(
-    `UPDATE app_records
-        SET data = COALESCE(data, '{}'::jsonb) || $2::jsonb, updated_at = NOW()
-      WHERE model = 'Clinician' AND id = $1`,
-    [
-      cid,
-      JSON.stringify({
-        user: uid,
-        userId: uid,
-        email: clinicianData.email || userRow.rows[0].data?.email || "",
-        updatedAt: timestamp,
-      }),
-    ]
-  );
+  if (clinicianRow.rows[0]) {
+    await query(
+      `UPDATE app_records
+          SET data = COALESCE(data, '{}'::jsonb) || $2::jsonb, updated_at = NOW()
+        WHERE model = 'Clinician' AND id = $1`,
+      [
+        cid,
+        JSON.stringify({
+          user: uid,
+          userId: uid,
+          email: clinicianData.email || userEmail,
+          updatedAt: timestamp,
+        }),
+      ]
+    );
+  }
 
-  await query(
-    `UPDATE app_records
-        SET data = COALESCE(data, '{}'::jsonb) || $2::jsonb, updated_at = NOW()
-      WHERE model = 'user' AND id = $1`,
-    [
-      uid,
-      JSON.stringify({
-        clinicianId: cid,
-        clinician_id: cid,
-        updatedAt: timestamp,
-      }),
-    ]
-  );
+  if (userRow.rows[0]) {
+    await query(
+      `UPDATE app_records
+          SET data = COALESCE(data, '{}'::jsonb) || $2::jsonb, updated_at = NOW()
+        WHERE model = 'user' AND id = $1`,
+      [
+        uid,
+        JSON.stringify({
+          clinicianId: cid,
+          clinician_id: cid,
+          updatedAt: timestamp,
+        }),
+      ]
+    );
+  }
 
   try {
     await query(
@@ -220,6 +234,13 @@ export async function unlinkUserFromClinician(userId: string | null | undefined)
       WHERE model = 'user' AND id = $1`,
     [uid, JSON.stringify({ updatedAt: new Date().toISOString() })]
   );
+
+  try {
+    await query(
+      `UPDATE clinicians SET user_id = NULL WHERE user_id::text = $1`,
+      [uid]
+    );
+  } catch (_) {}
 
   return { userId: uid };
 }

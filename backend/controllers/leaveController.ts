@@ -21,6 +21,7 @@ import { resolveClinicianIdForUser } from "../lib/clinicianLink.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
 import User from "../models/User.js";
 import { v4 as uuidv4 } from "uuid";
+import { sanitizeLeavePayload } from "../lib/leaveSerializer.js";
 
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
 const toId = (v: any) => normalizeId(v);
@@ -323,7 +324,7 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
           message: block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
-          remainingDays: block.remainingDays,
+          ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),
         });
       }
     }
@@ -433,7 +434,7 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
           message: block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
-          remainingDays: block.remainingDays,
+          ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),
         });
       }
     }

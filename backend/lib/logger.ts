@@ -28,8 +28,7 @@ export const httpLogger = pinoHttp({
       return {
         id: req.id,
         method: req.method,
-        url: req.url,
-        query: req.query,
+        url: (req.url || "").split("?")[0].split("#")[0],
         remoteAddress: req.remoteAddress,
       };
     },

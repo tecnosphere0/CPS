@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { logManualOverride } from "../middleware/auditLogger.js";
 import { asyncHandler } from "../lib/asyncHandler.js";
 import { query } from "../config/db.js";
 import { calculateFTE, calculateHours, compareHours } from "../lib/timesheetCalc.js";
@@ -216,6 +217,16 @@ export const getTimesheetDetail = asyncHandler(async (req: Request, res: Respons
 });
 
 export const approveTimesheet = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+  if (req.body?.overrideReason || req.body?.isOverride) {
+    await logManualOverride({
+      resource: "Timesheet",
+      resourceId: String(req.params.id),
+      reason: req.body?.overrideReason || "Manager manual timesheet override",
+      before: { status: "pending" },
+      after: { status: "approved" },
+      req: req as any,
+    });
+  }
   const approved = await Timesheet.approve(req.params.id, userId(req));
   if (!approved) return fail(res, 404, "Timesheet not found");
   syncTimesheetToXero(approved.id, userId(req)).catch(e => console.error("Xero Timesheet sync failed:", e));
