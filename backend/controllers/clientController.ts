@@ -1287,6 +1287,12 @@ export const createPractice = async (req: Request, res: Response) => {
       const { name, pcn } = req.body;
     if (!name?.trim()) return res.status(400).json({ message: "Practice name is required" });
     if (!pcn)          return res.status(400).json({ message: "PCN is required" });
+    // CLI 01: a Practice must link to an EXISTING PCN (an INT is a renamed PCN, same record
+    // type). Looking the id up in the PCN bucket inherently rejects ICB / Federation /
+    // non-existent ids, which is the intended refusal.
+    // @ts-ignore
+    const parentPcn = await PCN.findById(pcn).lean();
+    if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
     const payload  = normalizeComplianceGroup(req.body);
     // @ts-ignore
     const practice = await Practice.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });
@@ -1332,6 +1338,12 @@ export const updatePractice = async (req: Request, res: Response) => {
       if (prev !== next) payload.groupDocuments = [];
     }  
 
+    // CLI 01: if the parent (pcn) is being changed, it must resolve to an existing PCN.
+    if (Object.prototype.hasOwnProperty.call(payload, "pcn")) {
+      // @ts-ignore
+      const parentPcn = payload.pcn ? await PCN.findById(payload.pcn).lean() : null;
+      if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
+    }
     const practice = await Practice.findByIdAndUpdate(req.params.id, payload, { new: true, runValidators: true })
   .populate({
     path:   "pcn",
