@@ -63,6 +63,8 @@ const LoginForm: React.FC<LoginFormProps> = ({ captchaConfig: initialConfig }) =
   const [countdown, setCountdown] = useState(0);
   const [captchaConfig, setCaptchaConfig] = useState(initialConfig);
   const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaError, setCaptchaError] = useState("");
+  const captchaWidgetIdRef = useRef<string | number | null>(null);
 
   // ── Force change password state ───────────────────────────────
   const [showForceChange, setShowForceChange] = useState(false);
@@ -134,6 +136,88 @@ const LoginForm: React.FC<LoginFormProps> = ({ captchaConfig: initialConfig }) =
     };
   }, [isRateLimited, countdown, checkLockStatus]);
 
+  // ── Render real Cloudflare Turnstile / hCaptcha widgets (AUTH 05) ──────────
+  // reCAPTCHA v3 (invisible) and mock are handled in onSubmit; these two providers
+  // need an interactive widget that produces a token for the login request.
+  useEffect(() => {
+    const provider = captchaConfig?.provider;
+    const siteKey = captchaConfig?.siteKey;
+    const needsWidget =
+      !!captchaConfig?.required &&
+      (provider === "cloudflare_turnstile" || provider === "hcaptcha");
+    if (!needsWidget || !siteKey) return;
+
+    let cancelled = false;
+    const container = document.getElementById("captcha-container");
+    if (!container) return;
+
+    const onToken = (token: string) => { if (!cancelled) { setCaptchaToken(token); setCaptchaError(""); } };
+    const onExpire = () => { if (!cancelled) setCaptchaToken(""); };
+    const onErr = () => { if (!cancelled) { setCaptchaToken(""); setCaptchaError("Verification failed. Please try again."); } };
+
+    const loadScript = (src: string, id: string) =>
+      new Promise<void>((resolve, reject) => {
+        if (document.getElementById(id)) { resolve(); return; }
+        const s = document.createElement("script");
+        s.id = id; s.src = src; s.async = true; s.defer = true;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error("captcha script failed to load"));
+        document.head.appendChild(s);
+      });
+
+    const waitFor = (getter: () => any, tries = 30): Promise<any> =>
+      new Promise((resolve, reject) => {
+        const tick = (n: number) => {
+          const v = getter();
+          if (v) return resolve(v);
+          if (n <= 0) return reject(new Error("captcha global not available"));
+          setTimeout(() => tick(n - 1), 100);
+        };
+        tick(tries);
+      });
+
+    const render = async () => {
+      try {
+        if (provider === "cloudflare_turnstile") {
+          await loadScript("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit", "cf-turnstile-script");
+          const ts = await waitFor(() => (window as any).turnstile);
+          if (cancelled) return;
+          container.innerHTML = "";
+          captchaWidgetIdRef.current = ts.render(container, {
+            sitekey: siteKey,
+            callback: onToken,
+            "expired-callback": onExpire,
+            "error-callback": onErr,
+          });
+        } else if (provider === "hcaptcha") {
+          await loadScript("https://js.hcaptcha.com/1/api.js?render=explicit", "hcaptcha-script");
+          const hc = await waitFor(() => (window as any).hcaptcha);
+          if (cancelled) return;
+          container.innerHTML = "";
+          captchaWidgetIdRef.current = hc.render(container, {
+            sitekey: siteKey,
+            callback: onToken,
+            "expired-callback": onExpire,
+            "error-callback": onErr,
+          });
+        }
+      } catch {
+        if (!cancelled) setCaptchaError("Could not load the verification challenge. Check your connection and retry.");
+      }
+    };
+    render();
+
+    return () => {
+      cancelled = true;
+      const w = captchaWidgetIdRef.current;
+      try {
+        if (provider === "cloudflare_turnstile" && (window as any).turnstile && w !== null) (window as any).turnstile.remove(w);
+        if (provider === "hcaptcha" && (window as any).hcaptcha && w !== null) (window as any).hcaptcha.reset(w);
+      } catch { /* widget already gone */ }
+      captchaWidgetIdRef.current = null;
+    };
+  }, [captchaConfig?.provider, captchaConfig?.siteKey, captchaConfig?.required]);
+
   const fmtCountdown = (secs: number) => {
     const m = Math.floor(secs / 60).toString().padStart(2, "0");
     const s = (secs % 60).toString().padStart(2, "0");
@@ -142,6 +226,16 @@ const LoginForm: React.FC<LoginFormProps> = ({ captchaConfig: initialConfig }) =
 
   const onSubmit = async (data: LoginFormData) => {
     if (isRateLimited) return;
+
+    // Gate: interactive providers must have produced a token before we submit.
+    const activeProvider = captchaConfig?.provider;
+    const requiresWidgetToken =
+      !!captchaConfig?.required &&
+      (activeProvider === "cloudflare_turnstile" || activeProvider === "hcaptcha");
+    if (requiresWidgetToken && !captchaToken) {
+      setCaptchaError("Please complete the verification challenge.");
+      return;
+    }
 
     setLoading(true);
     setError("");
@@ -193,6 +287,10 @@ const LoginForm: React.FC<LoginFormProps> = ({ captchaConfig: initialConfig }) =
       setLoading(false);
     }
   };
+
+  const needsWidgetToken =
+    !!captchaConfig?.required &&
+    (captchaConfig?.provider === "cloudflare_turnstile" || captchaConfig?.provider === "hcaptcha");
 
   return (
     <>
@@ -431,24 +529,35 @@ const LoginForm: React.FC<LoginFormProps> = ({ captchaConfig: initialConfig }) =
                         <span className="font-medium">Dev/Mock Verification active</span>
                       </div>
                     )}
-                    {captchaConfig.provider === "cloudflare_turnstile" && (
-                      <div className="text-xs text-slate-500 text-center p-2 border border-dashed rounded bg-white">
-                        Cloudflare Turnstile Protected
-                      </div>
+                    {(captchaConfig.provider === "cloudflare_turnstile" || captchaConfig.provider === "hcaptcha") && (
+                      <>
+                        {!captchaConfig.siteKey && (
+                          <div className="text-xs text-amber-700 bg-amber-50 p-2 rounded border border-amber-200">
+                            Verification is enabled but not configured. Please contact your administrator.
+                          </div>
+                        )}
+                        {/* Real provider widget mounts here (AUTH 05) */}
+                        <div
+                          id="captcha-container"
+                          className="mt-2 flex justify-center min-h-[72px] overflow-x-auto [&>*]:max-w-full"
+                        />
+                        {captchaError && (
+                          <p className="mt-2 text-xs font-medium text-red-600">{captchaError}</p>
+                        )}
+                        {needsWidgetToken && !captchaToken && !captchaError && captchaConfig.siteKey && (
+                          <p className="mt-1.5 text-[11px] text-slate-500">
+                            Complete the verification above to enable sign in.
+                          </p>
+                        )}
+                      </>
                     )}
-                    {captchaConfig.provider === "hcaptcha" && (
-                      <div className="text-xs text-slate-500 text-center p-2 border border-dashed rounded bg-white">
-                        hCaptcha Protected
-                      </div>
-                    )}
-                    <div id="captcha-container" className="empty:hidden mt-2" />
                   </div>
                 )}
 
                 {/* Submit */}
                 <button
                   type="submit"
-                  disabled={loading || isRateLimited}
+                  disabled={loading || isRateLimited || (needsWidgetToken && !captchaToken)}
                   className="btn-shine w-full py-3.5 text-white rounded-xl font-bold text-base tracking-wide relative overflow-hidden transition-all duration-150 disabled:opacity-70 disabled:cursor-not-allowed hover:enabled:-translate-y-px"
                   style={{
                     background: isRateLimited
