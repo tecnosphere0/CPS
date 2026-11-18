@@ -26,6 +26,7 @@ import {
 } from "../controllers/authController.js";
 import Clinician from "../models/Clinician.js";
 import { prisma } from "../lib/prisma.js";
+import { changePasswordSchema, adminResetPasswordSchema } from "../lib/validation.js";
 import { resetAllFailedLogins } from "../middleware/authRateLimiter.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 
@@ -288,20 +289,11 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     await changePassword(reqMissingOld, res1);
     expect(res1.status).toHaveBeenCalledWith(400);
 
-    // Short newPassword (< 6 chars) after valid oldPassword
-    jest.spyOn(bcrypt, "compare").mockResolvedValue(true as never);
-    const reqShortNew: any = {
-      body: { oldPassword: "validOldPassword", newPassword: "123" },
-      user: { id: dummyUser.id },
-      headers: {},
-      socket: { remoteAddress: "127.0.0.1" },
-    };
-    const resShort = mockRes();
-    await changePassword(reqShortNew, resShort);
-    expect(resShort.status).toHaveBeenCalledWith(400);
-    expect(resShort.json).toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Password must be at least 6 characters" })
-    );
+    // Password policy is now enforced by the shared changePasswordSchema (min 8 + complexity)
+    // at the route via validateBody; the controller no longer performs an inline length check.
+    expect(changePasswordSchema.safeParse({ currentPassword: "validOldPassword", newPassword: "123" }).success).toBe(false);
+    expect(changePasswordSchema.safeParse({ currentPassword: "validOldPassword", newPassword: "Short1!" }).success).toBe(false); // 7 chars -> below min 8
+    expect(changePasswordSchema.safeParse({ currentPassword: "validOldPassword", newPassword: "ValidP@ssw0rd123!" }).success).toBe(true);
 
     // Catch block
     jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Change pwd failure"));
@@ -310,16 +302,12 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     expect(res2.status).toHaveBeenCalledWith(500);
   });
 
-  it("adminChangeUserPassword: lines 583 and catch block", async () => {
-    const reqShort: any = {
-      params: { id: "some-id" },
-      body: { password: "123" },
-      headers: {},
-      socket: { remoteAddress: "127.0.0.1" },
-    };
-    const res1 = mockRes();
-    await adminChangeUserPassword(reqShort, res1);
-    expect(res1.status).toHaveBeenCalledWith(400);
+  it("adminChangeUserPassword: password policy enforced by schema + catch block", async () => {
+    // Admin reset password policy is now enforced by adminResetPasswordSchema (min 8 +
+    // complexity) at the route via validateBody; the controller no longer length-checks.
+    expect(adminResetPasswordSchema.safeParse({ password: "123" }).success).toBe(false);
+    expect(adminResetPasswordSchema.safeParse({ password: "Short1!" }).success).toBe(false);
+    expect(adminResetPasswordSchema.safeParse({ password: "ValidP@ssw0rd123!" }).success).toBe(true);
 
     jest.spyOn(prisma.user, "findUnique").mockRejectedValue(new Error("Admin pwd failure"));
     const res2 = mockRes();
