@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useHierarchy, useSearchClients } from "../../../hooks/useHierarchy";
 import { useAppDispatch, useAppSelector } from "../../../hooks/redux";
+import { useTerminology } from "../../../hooks/useTerminology";
 import { setHierarchySearch } from "../../../slices/clientsSlice";
 import { LoadingFallback } from "../../../components/ui/Spinner";
 
@@ -267,6 +268,7 @@ interface ICBSectionProps {
 
 const ICBSection: React.FC<ICBSectionProps> = ({ icb, navigate, query, defaultOpen = true }) => {
   const [open, setOpen] = useState(defaultOpen);
+  const { pcnLabelPlural } = useTerminology();
   const pcnCount = icb.pcns?.length || 0;
   const fedCount = icb.federations?.length || 0;
   const practiceCount =
@@ -292,7 +294,7 @@ const ICBSection: React.FC<ICBSectionProps> = ({ icb, navigate, query, defaultOp
                 {icb.region}
               </span>
             )}
-            <span className="text-xs text-slate-400">{pcnCount} PCNs</span>
+            <span className="text-xs text-slate-400">{pcnCount} {pcnLabelPlural}</span>
             <span className="text-xs text-slate-400">
               {fedCount} Federations
             </span>
@@ -321,7 +323,7 @@ const ICBSection: React.FC<ICBSectionProps> = ({ icb, navigate, query, defaultOp
       )}
       {open && pcnCount === 0 && (
         <div className="px-6 pb-6 pt-3 border-t border-slate-100 text-center text-slate-400 text-sm">
-          No active PCNs under this ICB
+          No active {pcnLabelPlural} under this ICB
         </div>
       )}
     </div>
@@ -402,6 +404,7 @@ export default function ClientsPage() {
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const search = useAppSelector((state: any) => state.clients.hierarchySearch);
+  const { pcnLabelPlural } = useTerminology();
 
   const [debounced, setDebounced] = useState("");
   const [showDropdown, setShowDropdown] = useState(false);
@@ -598,7 +601,7 @@ export default function ClientsPage() {
               if (debounced) setShowDropdown(true);
             }}
             onBlur={() => setIsFocused(false)}
-            placeholder="Search ICBs, PCNs, Practices or ODS codes…"
+            placeholder={`Search ICBs, ${pcnLabelPlural}, Practices or ODS codes…`}
             className="w-full pl-12 pr-12 py-3.5 rounded-xl border border-slate-200 bg-white text-sm text-slate-800 shadow-sm focus:outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-all placeholder:text-slate-400"
           />
         </div>
@@ -638,7 +641,7 @@ export default function ClientsPage() {
             glow: "group-hover:shadow-indigo-200/60",
           },
           {
-            label: "PCNs",
+            label: pcnLabelPlural,
             desc: "Primary Care Networks",
             path: "/dashboard/super-admin/clients/pcn",
             icon: Network,

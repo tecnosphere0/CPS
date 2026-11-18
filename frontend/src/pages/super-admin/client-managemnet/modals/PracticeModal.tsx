@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { X, Check } from "lucide-react";
 import { ModalShell } from "../../../../components/ui/ModalShell";
+import { useTerminology } from "../../../../hooks/useTerminology";
 
 interface FProps {
   label: string;
@@ -85,12 +86,13 @@ const PracticeModal: React.FC<PracticeModalProps> = ({ existing, pcns, groups, o
   const [form, setForm]     = useState<PracticeForm>(() => buildPracticeForm(existing));
   const [saving, setSaving] = useState(false);
   const [error, setError]   = useState("");
+  const { pcnLabel }        = useTerminology();
 
   useEffect(() => { setForm(buildPracticeForm(existing)); }, [existing]);
 
   const handle = async () => {
     if (!form.name.trim()) { setError("Practice name is required"); return; }
-    if (!form.pcn)         { setError("PCN / Client is required");  return; }
+    if (!form.pcn)         { setError(`${pcnLabel} / Client is required`);  return; }
     setSaving(true); setError("");
     try   { await onSave(form); onClose(); }
     catch (e: any) { setError(e?.response?.data?.message || e?.message || "Failed to save practice. Please try again."); }
@@ -132,11 +134,11 @@ return (
         <F label="Practice Name *">{input("name", "e.g. Pendleton Medical Centre")}</F>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <F label="PCN / Client *">
+          <F label={`${pcnLabel} / Client *`}>
             <select value={form.pcn} autoComplete="off"
               onChange={(e) => setForm((c) => ({ ...c, pcn: e.target.value }))}
               className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] focus:border-blue-400 focus:outline-none">
-              <option value="">Select PCN / Client…</option>
+              <option value="">Select {pcnLabel} / Client…</option>
               {pcns.map((pcn) => <option key={pcn._id} value={pcn._id}>{pcn.name}</option>)}
             </select>
           </F>

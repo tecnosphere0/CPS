@@ -10,6 +10,7 @@ import {
   usePractices, useCreatePractice, useUpdatePractice, useDeletePractice,
 } from "../../../hooks/usePractice";
 import { usePCNs } from "../../../hooks/usePCN";
+import { useTerminology } from "../../../hooks/useTerminology";
 import { useDocumentGroups } from "../../../hooks/useCompliance";
 import DataTable from "../../../components/ui/DataTable";
 import { useConfirm } from "../../../contexts/ConfirmContext";
@@ -52,6 +53,7 @@ export default function PracticeListPage() {
 
   const { data: practiceData, isLoading, isFetching } = usePractices();
   const { data: pcnData }   = usePCNs();
+  const { pcnLabel }        = useTerminology();
   const { data: groupData } = useDocumentGroups({ active: true });
 
   const practices: any[] = practiceData?.practices || [];
@@ -259,11 +261,11 @@ export default function PracticeListPage() {
         totalCount={practices.length}
         onAdd={() => setModal("add")}
         addButtonLabel="Add Practice"
-        searchPlaceholder="Search by practice, ODS, PCN, city, postcode or group…"
+        searchPlaceholder={`Search by practice, ODS, ${pcnLabel}, city, postcode or group…`}
         searchValue={filters.search}
         onSearchChange={(val) => setFilters((c) => ({ ...c, search: val }))}
       >
-        <FilterChip label="PCN">
+        <FilterChip label={pcnLabel}>
           <select value={filters.pcn} onChange={(e) => setFilters((c) => ({ ...c, pcn: e.target.value }))}
             className="cursor-pointer bg-transparent text-[13px] outline-none">
             <option value="">All</option>

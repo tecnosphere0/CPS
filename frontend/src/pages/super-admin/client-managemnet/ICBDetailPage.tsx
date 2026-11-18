@@ -13,6 +13,7 @@ import { useICB, useUpdateICB } from "../../../hooks/useICB";
 import ContactHistoryPanel from "./ContactHistoryPanel";
 import { toast } from "sonner";
 import { LoadingFallback } from "../../../components/ui/Spinner";
+import { useTerminology } from "../../../hooks/useTerminology";
 
 /* ══════════════════════════════════════════════════════════
    SHARED UI ATOMS
@@ -80,6 +81,7 @@ export default function ICBDetailPage() {
 
   const { data, isLoading, refetch } = useICB(id || "");
   const updateICB = useUpdateICB();
+  const { pcnLabel, pcnLabelPlural } = useTerminology();
 
   const icb = data?.icb ?? null;
 
@@ -182,7 +184,7 @@ export default function ICBDetailPage() {
           <div className="grid grid-cols-2 gap-3">
             {[
               { label: "Federations", value: fedCount,                                                color: "bg-indigo-50 text-indigo-700", icon: Layers      },
-              { label: "PCNs",        value: pcnCount,                                                color: "bg-purple-50 text-purple-700", icon: Network     },
+              { label: pcnLabelPlural, value: pcnCount,                                               color: "bg-purple-50 text-purple-700", icon: Network     },
               { label: "Practices",   value: practiceCount,                                           color: "bg-teal-50 text-teal-700",     icon: Stethoscope },
               { label: "Total Spend", value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700",  icon: DollarSign  },
             ].map(s => {
@@ -206,7 +208,7 @@ export default function ICBDetailPage() {
               <div className="flex flex-wrap gap-2">
                 {Object.entries(contractBreakdown).map(([type, count]) => (
                   <span key={type} className={`text-xs font-bold px-2.5 py-1 rounded-lg ${CONTRACT_PILL[type] || "bg-slate-100 text-slate-600"}`}>
-                    {type}: {count as React.ReactNode} PCN{count !== 1 ? "s" : ""}
+                    {type}: {count as React.ReactNode} {count !== 1 ? pcnLabelPlural : pcnLabel}
                   </span>
                 ))}
               </div>
@@ -219,7 +221,7 @@ export default function ICBDetailPage() {
               <Layers size={12} /> Manage Federations
             </Btn>
             <Btn size="sm" variant="outline" onClick={() => navigate(`/dashboard/super-admin/clients/pcn`)}>
-              <Network size={12} /> Manage PCNs
+              <Network size={12} /> Manage {pcnLabelPlural}
             </Btn>
           </div>
         </div>
@@ -265,7 +267,7 @@ export default function ICBDetailPage() {
                     <span className={`text-xs font-bold px-2 py-0.5 rounded-md border capitalize ${TYPE_STYLE[fed.type] || TYPE_STYLE.other}`}>
                       {fed.type}
                     </span>
-                    <span className="text-xs text-slate-400">{fed.pcnCount ?? fed.pcns?.length ?? 0} PCN{(fed.pcnCount ?? fed.pcns?.length ?? 0) !== 1 ? "s" : ""}</span>
+                    <span className="text-xs text-slate-400">{fed.pcnCount ?? fed.pcns?.length ?? 0} {(fed.pcnCount ?? fed.pcns?.length ?? 0) !== 1 ? pcnLabelPlural : pcnLabel}</span>
                     <span className="text-xs text-slate-400">{fed.practiceCount || 0} Practice{(fed.practiceCount || 0) !== 1 ? "s" : ""}</span>
                   </div>
                 </div>
@@ -296,7 +298,7 @@ export default function ICBDetailPage() {
         {pcns.length > 0 && (
           <div className="grid grid-cols-3 gap-3">
             {[
-              { label: "Total PCNs",      value: pcns.length,                                             color: "bg-purple-50 text-purple-700" },
+              { label: `Total ${pcnLabelPlural}`, value: pcns.length,                                       color: "bg-purple-50 text-purple-700" },
               { label: "Total Practices", value: totalPractices,                                          color: "bg-teal-50 text-teal-700"     },
               { label: "Total Spend",     value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700"   },
             ].map(s => (
@@ -310,17 +312,17 @@ export default function ICBDetailPage() {
 
         <div className="flex items-center justify-between flex-wrap gap-3">
           <p className="text-sm font-bold text-slate-500 uppercase tracking-wider">
-            {pcns.length} PCN{pcns.length !== 1 ? "s" : ""}
+            {pcns.length} {pcns.length !== 1 ? pcnLabelPlural : pcnLabel}
           </p>
           <Btn size="sm" onClick={() => navigate("/dashboard/super-admin/clients/pcn")}>
-            <Plus size={13} /> Add PCN
+            <Plus size={13} /> Add {pcnLabel}
           </Btn>
         </div>
 
         {pcns.length === 0 ? (
           <div className="bg-slate-50 rounded-2xl border border-dashed border-slate-200 py-14 flex flex-col items-center text-slate-400 gap-3">
             <Network size={32} className="opacity-40" />
-            <p className="font-semibold">No PCNs under this ICB</p>
+            <p className="font-semibold">No {pcnLabelPlural} under this ICB</p>
           </div>
         ) : (
           <div className="grid gap-2.5">
@@ -420,7 +422,7 @@ export default function ICBDetailPage() {
               )}
               {(icb.pcns?.length > 0) && (
                 <span className="text-sm text-slate-400">
-                  {icb.pcns.length} PCN{icb.pcns.length !== 1 ? "s" : ""}
+                  {icb.pcns.length} {icb.pcns.length !== 1 ? pcnLabelPlural : pcnLabel}
                 </span>
               )}
             </div>
@@ -446,7 +448,7 @@ export default function ICBDetailPage() {
               <button key={t.id} onClick={() => setTab(t.id)}
                 className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-semibold whitespace-nowrap transition-all shrink-0
                   ${tab === t.id ? "bg-blue-600 text-white shadow-sm" : "text-slate-500 hover:bg-slate-50 hover:text-slate-700"}`}>
-                <Icon size={14} /> {t.label}
+                <Icon size={14} /> {t.id === "pcns" ? pcnLabelPlural : t.label}
               </button>
             );
           })}

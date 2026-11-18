@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { usePCNs, useCreatePCN, useUpdatePCN, useDeletePCN } from "../../../hooks/usePCN";
+import { useTerminology } from "../../../hooks/useTerminology";
 import { useICBs } from "../../../hooks/useICB";
 import { useFederations } from "../../../hooks/useFederation";
 import { useDocumentGroups } from "../../../hooks/useCompliance";
@@ -129,6 +130,7 @@ export default function PCNListPage() {
   const { data: icbData }   = useICBs();
   const { data: fedData, isLoading: fedsLoading }   = useFederations();
   const { data: groupData } = useDocumentGroups({ active: true });
+  const { pcnLabel, pcnLabelPlural } = useTerminology();
 
   const pcns: PCN[]   = pcnData?.pcns        || [];
   const icbs: ICB[]   = icbData?.icbs        || [];
@@ -187,7 +189,7 @@ export default function PCNListPage() {
 
   const columns = [
     {
-      header: "PCN / Client",
+      header: `${pcnLabel} / Client`,
       id: "pcn",
       cellClassName: "px-4 py-3 align-top",
       render: (pcn: PCN) => {
@@ -321,17 +323,17 @@ export default function PCNListPage() {
   return (
     <div className="space-y-5 px-2 sm:px-0">
       <EntityFilterBar
-        title="Primary Care Networks"
+        title={pcnLabel === "PCN" ? "Primary Care Networks" : pcnLabelPlural}
         itemTypeLabel="Clients"
         breadcrumbs={[
           { label: "Client Management", path: "/dashboard/super-admin/clients" },
-          { label: "PCNs" },
+          { label: pcnLabelPlural },
         ]}
         visibleCount={filteredPCNs.length}
         totalCount={pcns.length}
         onAdd={() => setModal("add")}
         addButtonLabel="Add Client"
-        searchPlaceholder="Search PCN, ICB, federation, Xero code…"
+        searchPlaceholder={`Search ${pcnLabel}, ICB, federation, Xero code…`}
         searchValue={filters.search}
         onSearchChange={(val) => dispatch(setPcnFilters({ search: val }))}
       >

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useTerminology } from "../../../../../hooks/useTerminology";
 import { Edit2, FileCheck, Save, ShieldCheck, X, MapPin } from "lucide-react";
 import { toast } from "sonner";
 
@@ -153,6 +154,7 @@ export default function OverviewPanel({
   groupsLoading,
   patch,
 }: OverviewPanelProps) {
+  const { pcnLabel } = useTerminology();
   // NOTE: we store the assigned compliance group's ID (string) in form
   const buildForm = useCallback(
     (): PracticeForm => ({
@@ -268,7 +270,7 @@ export default function OverviewPanel({
 
         {editing ? (
           <div>
-            <DetailRow label="ICB (Read-only)" value={linkedClient.icb?.name || (practice as any).icb?.name || (practice as any).icb} hint="Derived from PCN" />
+            <DetailRow label="ICB (Read-only)" value={linkedClient.icb?.name || (practice as any).icb?.name || (practice as any).icb} hint={`Derived from ${pcnLabel}`} />
             <EditRow label="ODS Code" value={form.odsCode} onChange={set("odsCode")} />
             <EditRow label="FTE" value={form.fte} onChange={set("fte")} />
             <EditRow
@@ -344,7 +346,7 @@ export default function OverviewPanel({
               label="Federation"
               value={linkedClient.federation?.name || "Direct to ICB"}
             />
-            <DetailRow label="PCN / Client" value={linkedClient.name} />
+            <DetailRow label={`${pcnLabel} / Client`} value={linkedClient.name} />
             <DetailRow
               label="Compliance Groups"
               value={
