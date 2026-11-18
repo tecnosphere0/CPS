@@ -1504,7 +1504,7 @@ export const getContactHistory = async (req: Request, res: Response) => {
 
     if (!entityId) return res.status(400).json({ message: "Invalid entityId" });
 
-    const { type, starred, page = 1, limit = 100 } = req.query;
+    const { type, starred, search, dateFrom, dateTo, page = 1, limit = 100 } = req.query;
 
     const EntityModel = getEntityModelByType(entityType);
     let entityExists = false;
@@ -1526,20 +1526,17 @@ export const getContactHistory = async (req: Request, res: Response) => {
 
     const pageNum  = Math.max(1, Number(page)  || 1);
     const limitNum = Math.min(200, Math.max(1, Number(limit) || 100));
-    const skip     = (pageNum - 1) * limitNum;
 
-    const [logs, total] = await Promise.all([
-      ContactHistory.find(filter)
-        .populate("createdBy", "name role")
-        .sort({ date: -1, createdAt: -1 })
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      ContactHistory.countDocuments(filter),
-    ]);
+    // Fetch the entity's FULL matching history (type/starred), then apply text search and
+    // date-range in the handler across ALL entries before paginating (CLI 05). Per-record
+    // history is small, so this stays correct and efficient.
+    const allLogs = await ContactHistory.find(filter)
+      .populate("createdBy", "name role")
+      .sort({ date: -1, createdAt: -1 })
+      .lean();
 
     // @ts-ignore
-    const normalizedLogs = (logs || []).map((log) => ({
+    let normalizedLogs = (allLogs || []).map((log) => ({
       ...log,
       notes:   log.notes  || log.detail       || "",
       date:    log.date   || log.contactDate  || null,
@@ -1547,8 +1544,37 @@ export const getContactHistory = async (req: Request, res: Response) => {
       starred: !!log.starred,
     }));
 
+    // Case-insensitive substring search across subject, notes and outcome.
+    const searchTerm = typeof search === "string" ? search.trim().toLowerCase() : "";
+    if (searchTerm) {
+      normalizedLogs = normalizedLogs.filter((log: any) =>
+        [log.subject, log.notes, log.outcome, log.body]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .includes(searchTerm)
+      );
+    }
+
+    // Inclusive date-range filter on the entry date (compared as YYYY-MM-DD, timezone-safe).
+    const fromStr = typeof dateFrom === "string" ? dateFrom.trim() : "";
+    const toStr   = typeof dateTo   === "string" ? dateTo.trim()   : "";
+    if (fromStr || toStr) {
+      normalizedLogs = normalizedLogs.filter((log: any) => {
+        if (!log.date) return false;
+        const d = String(log.date).slice(0, 10);
+        if (fromStr && d < fromStr) return false;
+        if (toStr   && d > toStr)   return false;
+        return true;
+      });
+    }
+
+    const total = normalizedLogs.length;
+    const skip  = (pageNum - 1) * limitNum;
+    const paged = normalizedLogs.slice(skip, skip + limitNum);
+
     return res.json({
-      logs:  normalizedLogs,
+      logs:  paged,
       total,
       page:  pageNum,
       pages: Math.ceil(total / limitNum),

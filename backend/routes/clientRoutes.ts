@@ -716,7 +716,21 @@ router.get(
  *       404:
  *         description: Entity not found
  */
-router.get("/:entityType/:entityId/history", ...adminFin, validateParams(entityParamsSchema), getContactHistory);
+router.get(
+  "/:entityType/:entityId/history",
+  ...adminFin,
+  validateParams(entityParamsSchema),
+  validateQuery(z.object({
+    type:     z.string().trim().max(100).optional(),
+    starred:  z.string().trim().max(10).optional(),
+    search:   z.string().trim().max(200).optional(),
+    dateFrom: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "dateFrom must be YYYY-MM-DD").optional(),
+    dateTo:   z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "dateTo must be YYYY-MM-DD").optional(),
+    page:     z.string().trim().max(20).optional(),
+    limit:    z.string().trim().max(20).optional(),
+  })),
+  getContactHistory
+);
 
 
 /* ===========================================================
