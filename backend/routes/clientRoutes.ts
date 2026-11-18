@@ -66,6 +66,10 @@ import {
   //   NEW — Rate & Contract History (Jun 2026)
   getPCNRateHistory,
   getAllPCNRateSummary,
+
+  //   NEW — Document access log (CLI 05)
+  logDocumentAccess,
+  getDocumentAccessLog,
 } from "../controllers/clientController.js";
 
 import {
@@ -621,6 +625,28 @@ router.get(
   getEntityDocuments
 );
 
+/* Document access log (CLI 05): read the log (optional ?documentId filter). */
+router.get(
+  "/:entityType/:entityId/documents/access-log",
+  ...adminFin,
+  validateParams(entityParamsSchema),
+  validateQuery(z.object({ documentId: z.string().trim().max(200).optional() })),
+  getDocumentAccessLog
+);
+
+/* Document access log (CLI 05): record that a user opened a document. */
+router.post(
+  "/:entityType/:entityId/documents/:docRef/access",
+  ...adminFin,
+  validateParams(z.object({
+    entityType: z.string().trim().min(1).max(50),
+    entityId:   z.string().trim().min(1).max(100),
+    docRef:     z.string().trim().min(1).max(200),
+  })),
+  validateBody(z.object({ documentName: z.string().trim().max(255).optional() })),
+  logDocumentAccess
+);
+
 /**
  * @swagger
  * /api/clients/{entityType}/{entityId}/compliance/status:
@@ -690,7 +716,21 @@ router.get(
  *       404:
  *         description: Entity not found
  */
-router.get("/:entityType/:entityId/history", ...adminFin, validateParams(entityParamsSchema), getContactHistory);
+router.get(
+  "/:entityType/:entityId/history",
+  ...adminFin,
+  validateParams(entityParamsSchema),
+  validateQuery(z.object({
+    type:     z.string().trim().max(100).optional(),
+    starred:  z.string().trim().max(10).optional(),
+    search:   z.string().trim().max(200).optional(),
+    dateFrom: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "dateFrom must be YYYY-MM-DD").optional(),
+    dateTo:   z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "dateTo must be YYYY-MM-DD").optional(),
+    page:     z.string().trim().max(20).optional(),
+    limit:    z.string().trim().max(20).optional(),
+  })),
+  getContactHistory
+);
 
 
 /* ===========================================================

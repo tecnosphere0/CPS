@@ -9,6 +9,7 @@ import { useQuery } from "@tanstack/react-query";
 import DataTable from "../../../../components/ui/DataTable";
 import { DebouncedSearchInput } from "../../../../components/shared/DebouncedSearchInput";
 import { apiClient } from "../../../../services/api/client";
+import { useTerminology } from "../../../../hooks/useTerminology";
 
 // Interfaces
 interface ChangedBy {
@@ -341,6 +342,7 @@ const ClientHistoryRow = ({ client, navigate, globalPeriod, globalField }: Clien
 export default function RateHistoryPage() {
   const navigate = useNavigate();
   const { data, isLoading, refetch, isFetching } = useRateSummary();
+  const { pcnLabel } = useTerminology();
   const [search, setSearch]           = useState("");
   const [period, setPeriod]           = useState("all");
   const [fieldFilter, setFieldFilter] = useState("all");
@@ -384,7 +386,7 @@ export default function RateHistoryPage() {
             Rate & Contract History
           </h1>
           <p className="mt-1.5 text-sm text-slate-500 max-w-xl">
-            Track hourly rate changes and contract date amendments across all PCN clients.
+            Track hourly rate changes and contract date amendments across all {pcnLabel} clients.
           </p>
         </div>
 

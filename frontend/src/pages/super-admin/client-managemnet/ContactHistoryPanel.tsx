@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   MessageSquare, Phone, Mail, Users, FileText, AlertTriangle,
   HardDrive, Star, Plus, Search, Trash2, Edit2, X, Check, Clock,
@@ -304,6 +304,15 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
   const [filterType, setFilterType] = useState("all");
   const [starred,    setStarred]    = useState(false);
   const [search,     setSearch]     = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [dateFrom,   setDateFrom]   = useState("");
+  const [dateTo,     setDateTo]     = useState("");
+
+  // Debounce search (~300ms) so it hits the backend across the FULL history, not one page.
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
 
   const [modalMode,  setModalMode]  = useState<"add" | "edit" | null>(null);
   const [editingLog, setEditingLog] = useState<ContactLog | null>(null);
@@ -312,11 +321,16 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
   const apiEntityType = normalizeEntityType(entityType);
 
   const params: Record<string, string> = {};
-  if (filterType !== "all") params.type    = filterType;
-  if (starred)              params.starred = "true";
+  if (filterType !== "all") params.type     = filterType;
+  if (starred)              params.starred  = "true";
+  if (debouncedSearch)      params.search   = debouncedSearch;
+  if (dateFrom)             params.dateFrom = dateFrom;
+  if (dateTo)               params.dateTo   = dateTo;
 
   const { data, isLoading, isError, error } = useHistory(apiEntityType, entityId, params);
   const logs: ContactLog[] = data?.logs ?? [];
+  const total: number = typeof data?.total === "number" ? data.total : logs.length;
+  const hasFilter = !!(debouncedSearch || dateFrom || dateTo || starred || filterType !== "all");
 
   const addHistory    = useAddHistory(apiEntityType, entityId);
   const updateHistory = useUpdateHistory(apiEntityType, entityId);
@@ -378,16 +392,8 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
     }
   };
 
-  /* ── Client-side search filter ── */
-  const filtered = logs.filter((l) => {
-    if (!search) return true;
-    const q = search.toLowerCase();
-    return (
-      (l.subject?.toLowerCase().includes(q) || false) ||
-      (l.notes?.toLowerCase().includes(q) || false)   ||
-      (l.outcome?.toLowerCase().includes(q) || false)
-    );
-  });
+  /* Search, type, starred and date-range are all applied SERVER-SIDE via `params` above,
+     so they cover the entity's full history (not just the loaded page). */
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -398,20 +404,44 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
           <MessageSquare size={20} className="text-blue-600 shrink-0" />
           <h3 className="text-base font-bold text-slate-800">Contact History</h3>
           <span className="text-xs bg-slate-100 text-slate-500 font-bold px-2.5 py-1 rounded-full">
-            {logs.length}
+            {total} {total === 1 ? "entry" : "entries"}
           </span>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Search */}
-          <div className="relative">
+          {/* Search (server-side, debounced) */}
+          <div className="relative w-full sm:w-auto">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search logs…"
-              className="pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 bg-slate-50 text-slate-700 focus:outline-none focus:border-blue-400 focus:bg-white transition-all w-44"
+              className="pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 bg-slate-50 text-slate-700 focus:outline-none focus:border-blue-400 focus:bg-white transition-all w-full sm:w-44"
             />
+          </div>
+
+          {/* Date range */}
+          <div className="flex items-center gap-1.5">
+            <input
+              type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)}
+              aria-label="From date" max={dateTo || undefined}
+              className="text-sm rounded-lg border border-slate-200 bg-slate-50 text-slate-600 px-2.5 py-2 focus:outline-none focus:border-blue-400 cursor-pointer"
+            />
+            <span className="text-xs text-slate-400">to</span>
+            <input
+              type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)}
+              aria-label="To date" min={dateFrom || undefined}
+              className="text-sm rounded-lg border border-slate-200 bg-slate-50 text-slate-600 px-2.5 py-2 focus:outline-none focus:border-blue-400 cursor-pointer"
+            />
+            {(dateFrom || dateTo) && (
+              <button
+                onClick={() => { setDateFrom(""); setDateTo(""); }}
+                title="Clear dates"
+                className="text-xs font-semibold text-slate-400 hover:text-slate-700 px-1"
+              >
+                Clear
+              </button>
+            )}
           </div>
 
           {/* Type filter */}
@@ -462,13 +492,13 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
               {(error as any)?.response?.data?.message || (error as Error)?.message || "Server error — check entity type and ID"}
             </p>
           </div>
-        ) : filtered.length === 0 ? (
+        ) : logs.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-slate-400">
             <MessageSquare size={32} className="mb-3 opacity-30" />
             <p className="text-sm font-semibold">
-              {logs.length === 0 ? "No contact history yet" : "No logs match your search"}
+              {hasFilter ? "No matching entries" : "No contact history yet"}
             </p>
-            {logs.length === 0 && (
+            {!hasFilter && (
               <button
                 onClick={openAdd}
                 className="mt-3 text-blue-600 text-xs font-bold hover:underline"
@@ -478,7 +508,7 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
             )}
           </div>
         ) : (
-          filtered.map((log) => {
+          logs.map((log) => {
             const meta = TYPE_META[log.type || "note"] ?? TYPE_META.note;
             const Icon = meta.icon;
             const followUpOverdue = log.followUpDate && new Date(log.followUpDate) < new Date();

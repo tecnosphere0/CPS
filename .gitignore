@@ -39,6 +39,9 @@ scratch/
 *-backups/
 *.bundle
 
+# Local AI / analysis outputs (never commit to the repo)
+Claude outputs/
+
 # Logs
 logs/
 *.log

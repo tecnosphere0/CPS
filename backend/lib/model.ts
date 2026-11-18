@@ -315,7 +315,7 @@ class BaseDocument {
     if (typeof this.__model.beforeSave === "function") {
       await this.__model.beforeSave(this);
     }
-    const saved = await persistModelRecord(this.__model.modelName, this);
+    const saved = await persistModelRecord(this.__model.tableModel, this);
     Object.assign(this, saved);
     return this;
   }

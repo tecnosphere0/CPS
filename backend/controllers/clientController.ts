@@ -394,6 +394,82 @@ export const deleteFromReportingArchive = async (req: Request, res: Response) =>
 };
 
 /* ══════════════════════════════════════════════════════════════════
+   DOCUMENT ACCESS LOG (CLI 05) — "who accessed any document, and when"
+   Appends to a documentAccessLog[] array on the client entity's own
+   app_records record. DISPLAY/AUDIT metadata only; file storage/serving
+   is untouched. Works for ICB / Federation / PCN / Practice.
+══════════════════════════════════════════════════════════════════ */
+
+export const logDocumentAccess = async (req: Request, res: Response) => {
+  try {
+    // @ts-ignore
+    const entityType = normalizeEntityType(req.params.entityType);
+    const Model      = getEntityModelByType(entityType);
+    const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
+
+    const entity = await Model.findById(entityId).lean();
+    if (!entity) return res.status(404).json({ message: `${entityType} not found` });
+
+    const documentId = String(req.params.docRef || "").trim();
+    if (!documentId) return res.status(400).json({ message: "documentId is required" });
+    // @ts-ignore
+    const documentName = (req.body?.documentName && String(req.body.documentName).trim()) || "";
+
+    const entry = {
+      // @ts-ignore
+      user:         req.user._id,
+      // @ts-ignore
+      userName:     req.user.name || req.user.fullName || "",
+      documentId,
+      documentName,
+      openedAt:     new Date(),
+    };
+
+    await Model.findByIdAndUpdate(
+      entityId,
+      { $push: { documentAccessLog: entry } },
+      { new: true, runValidators: false }
+    );
+
+    // Best-effort audit; never blocks the open.
+    logAudit(req, "DOCUMENT_ACCESS", entityType, {
+      resourceId: entityId,
+      detail:     `Document opened: ${documentName || documentId}`,
+      after:      { entityType, entityId, documentId, documentName },
+    }).catch(() => {});
+
+    return res.status(201).json({ message: "Document access logged", entry });
+  } catch (err) {
+    // @ts-ignore
+    return res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : "Failed to log document access" });
+  }
+};
+
+export const getDocumentAccessLog = async (req: Request, res: Response) => {
+  try {
+    // @ts-ignore
+    const entityType = normalizeEntityType(req.params.entityType);
+    const Model      = getEntityModelByType(entityType);
+    const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
+
+    const entity = await Model.findById(entityId).lean();
+    if (!entity) return res.status(404).json({ message: `${entityType} not found` });
+
+    const documentId = typeof req.query.documentId === "string" ? req.query.documentId.trim() : "";
+    // @ts-ignore
+    let log = Array.isArray(entity.documentAccessLog) ? [...entity.documentAccessLog] : [];
+    if (documentId) log = log.filter((e: any) => String(e.documentId) === documentId);
+    // Most recent first.
+    log.sort((a: any, b: any) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
+
+    return res.json({ accessLog: log });
+  } catch (err) {
+    // @ts-ignore
+    return res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : "Failed to fetch document access log" });
+  }
+};
+
+/* ══════════════════════════════════════════════════════════════════
    DECISION MAKERS
 ══════════════════════════════════════════════════════════════════ */
 
@@ -1287,6 +1363,12 @@ export const createPractice = async (req: Request, res: Response) => {
       const { name, pcn } = req.body;
     if (!name?.trim()) return res.status(400).json({ message: "Practice name is required" });
     if (!pcn)          return res.status(400).json({ message: "PCN is required" });
+    // CLI 01: a Practice must link to an EXISTING PCN (an INT is a renamed PCN, same record
+    // type). Looking the id up in the PCN bucket inherently rejects ICB / Federation /
+    // non-existent ids, which is the intended refusal.
+    // @ts-ignore
+    const parentPcn = await PCN.findById(pcn).lean();
+    if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
     const payload  = normalizeComplianceGroup(req.body);
     // @ts-ignore
     const practice = await Practice.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });
@@ -1332,6 +1414,12 @@ export const updatePractice = async (req: Request, res: Response) => {
       if (prev !== next) payload.groupDocuments = [];
     }  
 
+    // CLI 01: if the parent (pcn) is being changed, it must resolve to an existing PCN.
+    if (Object.prototype.hasOwnProperty.call(payload, "pcn")) {
+      // @ts-ignore
+      const parentPcn = payload.pcn ? await PCN.findById(payload.pcn).lean() : null;
+      if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
+    }
     const practice = await Practice.findByIdAndUpdate(req.params.id, payload, { new: true, runValidators: true })
   .populate({
     path:   "pcn",
@@ -1416,7 +1504,7 @@ export const getContactHistory = async (req: Request, res: Response) => {
 
     if (!entityId) return res.status(400).json({ message: "Invalid entityId" });
 
-    const { type, starred, page = 1, limit = 100 } = req.query;
+    const { type, starred, search, dateFrom, dateTo, page = 1, limit = 100 } = req.query;
 
     const EntityModel = getEntityModelByType(entityType);
     let entityExists = false;
@@ -1438,20 +1526,17 @@ export const getContactHistory = async (req: Request, res: Response) => {
 
     const pageNum  = Math.max(1, Number(page)  || 1);
     const limitNum = Math.min(200, Math.max(1, Number(limit) || 100));
-    const skip     = (pageNum - 1) * limitNum;
 
-    const [logs, total] = await Promise.all([
-      ContactHistory.find(filter)
-        .populate("createdBy", "name role")
-        .sort({ date: -1, createdAt: -1 })
-        .skip(skip)
-        .limit(limitNum)
-        .lean(),
-      ContactHistory.countDocuments(filter),
-    ]);
+    // Fetch the entity's FULL matching history (type/starred), then apply text search and
+    // date-range in the handler across ALL entries before paginating (CLI 05). Per-record
+    // history is small, so this stays correct and efficient.
+    const allLogs = await ContactHistory.find(filter)
+      .populate("createdBy", "name role")
+      .sort({ date: -1, createdAt: -1 })
+      .lean();
 
     // @ts-ignore
-    const normalizedLogs = (logs || []).map((log) => ({
+    let normalizedLogs = (allLogs || []).map((log) => ({
       ...log,
       notes:   log.notes  || log.detail       || "",
       date:    log.date   || log.contactDate  || null,
@@ -1459,8 +1544,37 @@ export const getContactHistory = async (req: Request, res: Response) => {
       starred: !!log.starred,
     }));
 
+    // Case-insensitive substring search across subject, notes and outcome.
+    const searchTerm = typeof search === "string" ? search.trim().toLowerCase() : "";
+    if (searchTerm) {
+      normalizedLogs = normalizedLogs.filter((log: any) =>
+        [log.subject, log.notes, log.outcome, log.body]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase()
+          .includes(searchTerm)
+      );
+    }
+
+    // Inclusive date-range filter on the entry date (compared as YYYY-MM-DD, timezone-safe).
+    const fromStr = typeof dateFrom === "string" ? dateFrom.trim() : "";
+    const toStr   = typeof dateTo   === "string" ? dateTo.trim()   : "";
+    if (fromStr || toStr) {
+      normalizedLogs = normalizedLogs.filter((log: any) => {
+        if (!log.date) return false;
+        const d = String(log.date).slice(0, 10);
+        if (fromStr && d < fromStr) return false;
+        if (toStr   && d > toStr)   return false;
+        return true;
+      });
+    }
+
+    const total = normalizedLogs.length;
+    const skip  = (pageNum - 1) * limitNum;
+    const paged = normalizedLogs.slice(skip, skip + limitNum);
+
     return res.json({
-      logs:  normalizedLogs,
+      logs:  paged,
       total,
       page:  pageNum,
       pages: Math.ceil(total / limitNum),
