@@ -1,8 +1,11 @@
-import React, { useMemo, useState, useRef } from "react";
+import React, { useMemo, useState, useRef, useCallback } from "react";
 import {
   AlertCircle, Edit2, Eye, FileText, Filter,
   Loader2, Search, Upload, CheckSquare, Square, ChevronDown, ChevronUp,
+  History, X,
 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { apiClient } from "../../../services/api";
 import {
   useAddEntityDocumentUploads,
   useDeleteEntityDocumentUpload,
@@ -233,7 +236,7 @@ function UploadModal({ row, accent = "blue", onClose, onSave, saving }: {
   );
 }
 
-function UploadsModal({ row, accent = "blue", onClose, onSave, onDelete, onAdd, saving }: {
+function UploadsModal({ row, accent = "blue", onClose, onSave, onDelete, onAdd, saving, onOpen }: {
   row: DocumentRow;
   accent?: string;
   onClose: () => void;
@@ -241,6 +244,7 @@ function UploadsModal({ row, accent = "blue", onClose, onSave, onDelete, onAdd, 
   onDelete: (args: { groupId: string; documentId: string; uploadId: string }) => Promise<any>;
   onAdd: (args: { groupId: string; documentId: string; data: UploadPayload }) => Promise<any>;
   saving: boolean;
+  onOpen?: (documentId: string, documentName: string) => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, { expiryDate: string; reference: string; notes: string; }>>(() =>
     Object.fromEntries(
@@ -338,6 +342,7 @@ function UploadsModal({ row, accent = "blue", onClose, onSave, onDelete, onAdd, 
                     </span>
                     {u.fileUrl && (
                       <a href={u.fileUrl} target="_blank" rel="noreferrer"
+                        onClick={() => onOpen?.(row.documentId, row.name)}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-blue-600 hover:bg-blue-50 transition-all">
                         <Eye size={12} /> Preview
                       </a>
@@ -772,6 +777,34 @@ export default function EntityDocumentsTab({ entityType, entityId, accent = "blu
   const [uploadRow, setUploadRow] = useState<DocumentRow | null>(null);
   const [manageRow, setManageRow] = useState<DocumentRow | null>(null);
   const [bulkOpen,  setBulkOpen]  = useState(false);
+  const [showAccessLog, setShowAccessLog] = useState(false);
+  const [logSearch,     setLogSearch]     = useState("");
+
+  const queryClient = useQueryClient();
+
+  // CLI 05: fire-and-forget access logging — never blocks opening the file.
+  const logAccess = useCallback((documentId: string, documentName: string) => {
+    apiClient
+      .post(`/clients/${entityType}/${entityId}/documents/${encodeURIComponent(documentId)}/access`, { documentName })
+      .then(() => queryClient.invalidateQueries({ queryKey: ["clientDocAccessLog", entityType, entityId] }))
+      .catch(() => { /* non-blocking */ });
+  }, [entityType, entityId, queryClient]);
+
+  const accessLogQuery = useQuery({
+    queryKey: ["clientDocAccessLog", entityType, entityId],
+    queryFn: async () => {
+      const res = await apiClient.get(`/clients/${entityType}/${entityId}/documents/access-log`);
+      return (res.data?.accessLog || []) as Array<{ user: string; userName: string; documentId: string; documentName: string; openedAt: string }>;
+    },
+    enabled: showAccessLog,
+  });
+
+  const filteredAccessLog = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    const log = accessLogQuery.data || [];
+    if (!q) return log;
+    return log.filter((e) => [e.documentName, e.userName, e.documentId].filter(Boolean).join(" ").toLowerCase().includes(q));
+  }, [accessLogQuery.data, logSearch]);
 
   const { data: apiData, isLoading, error } = useEntityDocuments(entityType, entityId);
   const addUploads   = useAddEntityDocumentUploads(entityType, entityId);
@@ -1017,6 +1050,11 @@ export default function EntityDocumentsTab({ entityType, entityId, accent = "blu
               Clear Filters
             </button>
           )}
+          <button
+            onClick={() => setShowAccessLog(true)}
+            className="ml-auto inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 transition-all">
+            <History size={14} /> Access Log
+          </button>
         </div>
       </div>
 
@@ -1050,6 +1088,7 @@ export default function EntityDocumentsTab({ entityType, entityId, accent = "blu
           onDelete={handleDeleteUpload}
           onAdd={handleAddUpload}
           saving={updateUpload.isPending || deleteUpload.isPending || addUploads.isPending}
+          onOpen={logAccess}
         />
       )}
 
@@ -1062,6 +1101,53 @@ export default function EntityDocumentsTab({ entityType, entityId, accent = "blu
           onSave={handleAddUpload}
           saving={addUploads.isPending}
         />
+      )}
+
+      {/* Document Access Log (CLI 05) */}
+      {showAccessLog && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4"
+          onClick={() => setShowAccessLog(false)}>
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-slate-100 p-5">
+              <div className="flex items-center gap-2">
+                <History size={18} className="text-slate-500" />
+                <h3 className="text-base font-bold text-slate-800">Document Access Log</h3>
+              </div>
+              <button onClick={() => setShowAccessLog(false)}
+                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 pb-3">
+              <div className="relative">
+                <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input value={logSearch} onChange={(e) => setLogSearch(e.target.value)}
+                  placeholder="Search by document or user..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3 text-sm transition-all focus:border-blue-400 focus:bg-white focus:outline-none" />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto px-5 pb-5 [scrollbar-width:thin]">
+              {accessLogQuery.isLoading ? (
+                <p className="py-8 text-center text-sm text-slate-400">Loading…</p>
+              ) : filteredAccessLog.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-400">No document access recorded yet.</p>
+              ) : (
+                <ul className="divide-y divide-slate-100">
+                  {filteredAccessLog.map((e, i) => (
+                    <li key={i} className="flex items-start justify-between gap-3 py-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-800">{e.documentName || e.documentId}</p>
+                        <p className="mt-0.5 text-xs text-slate-500">Opened by {e.userName || e.user}</p>
+                      </div>
+                      <span className="shrink-0 text-xs text-slate-400">{new Date(e.openedAt).toLocaleString()}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
