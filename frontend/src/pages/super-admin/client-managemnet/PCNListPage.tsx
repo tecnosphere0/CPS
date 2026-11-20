@@ -179,7 +179,7 @@ export default function PCNListPage() {
   };
 
   const handleDeleteClick = async (pcn: PCN) => {
-    if (!await confirm({ title: `Delete "${pcn.name}"? This cannot be undone.` })) return;
+    if (!await confirm({ title: `Delete "${pcn.name}"?` })) return;
     try {
       await deletePCN.mutateAsync(getId(pcn));
     } catch (e: any) {
@@ -189,7 +189,7 @@ export default function PCNListPage() {
 
   const columns = [
     {
-      header: `${pcnLabel} / Client`,
+      header: pcnLabel,
       id: "pcn",
       cellClassName: "px-4 py-3 align-top",
       render: (pcn: PCN) => {
@@ -324,7 +324,7 @@ export default function PCNListPage() {
     <div className="space-y-5 px-2 sm:px-0">
       <EntityFilterBar
         title={pcnLabel === "PCN" ? "Primary Care Networks" : pcnLabelPlural}
-        itemTypeLabel="Clients"
+        itemTypeLabel={pcnLabelPlural}
         breadcrumbs={[
           { label: "Client Management", path: "/dashboard/super-admin/clients" },
           { label: pcnLabelPlural },
@@ -332,7 +332,7 @@ export default function PCNListPage() {
         visibleCount={filteredPCNs.length}
         totalCount={pcns.length}
         onAdd={() => setModal("add")}
-        addButtonLabel="Add Client"
+        addButtonLabel={`Add ${pcnLabel}`}
         searchPlaceholder={`Search ${pcnLabel}, ICB, federation, Xero code…`}
         searchValue={filters.search}
         onSearchChange={(val) => dispatch(setPcnFilters({ search: val }))}
@@ -367,11 +367,11 @@ export default function PCNListPage() {
         data={filteredPCNs}
         rowKey={(row: PCN) => String(getId(row))}
         loading={isLoading || isFetching}
-        loadingText="Loading Clients…"
+        loadingText={`Loading ${pcnLabelPlural}…`}
         emptyState={
           <div className="flex flex-col items-center p-12 text-center">
             <Network size={36} className="mb-3 text-slate-300" />
-            <p className="font-semibold text-slate-500">No clients match the current filters</p>
+            <p className="font-semibold text-slate-500">No {pcnLabelPlural} match the current filters</p>
           </div>
         }
         initialPageSize={10}
