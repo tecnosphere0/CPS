@@ -593,7 +593,8 @@ function BulkUploadModal({ allDocuments, accent = "blue", onClose, onSave, savin
                     <div className="flex items-center gap-3 bg-slate-50 px-5 py-3">
                       <button
                         onClick={() => toggleGroup(grp.groupId)}
-                        className="shrink-0 text-slate-400 hover:text-blue-600 transition-colors">
+                        aria-label="Select all documents in this group"
+                        className="shrink-0 text-slate-400 hover:text-blue-600 transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
                         {allGroupSel
                           ? <CheckSquare size={16} className="text-blue-600" />
                           : someGroupSel
@@ -606,7 +607,9 @@ function BulkUploadModal({ allDocuments, accent = "blue", onClose, onSave, savin
                       </span>
                       <button
                         onClick={() => toggleExpand(grp.groupId)}
-                        className="text-slate-400 hover:text-slate-600 transition-colors">
+                        aria-label={isOpen ? "Collapse group" : "Expand group"}
+                        aria-expanded={isOpen}
+                        className="text-slate-400 hover:text-slate-600 transition-colors rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
                         {isOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                       </button>
                     </div>

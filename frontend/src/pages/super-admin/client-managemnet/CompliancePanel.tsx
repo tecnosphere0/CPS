@@ -140,7 +140,7 @@ const GroupModal: React.FC<GroupModalProps> = ({ existing, allDocs, onClose, onS
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl flex flex-col max-h-[92vh]">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 shrink-0">
           <h3 className="text-[15px] font-bold text-slate-800">{isEdit ? "Edit Document Group" : "Add New Document Group"}</h3>
-          <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-all"><X size={16} /></button>
+          <button onClick={onClose} aria-label="Close dialog" className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><X size={16} /></button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5 [scrollbar-width:thin]">

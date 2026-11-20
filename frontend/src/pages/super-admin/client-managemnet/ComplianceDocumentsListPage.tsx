@@ -145,7 +145,7 @@ const DocModal: React.FC<DocModalProps> = ({ existing, onClose, onSave }) => {
       <div className="flex max-h-[92vh] w-full max-w-lg flex-col rounded-3xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b px-6 py-4">
           <h3 className="text-lg font-bold">{isEdit ? "Edit Compliance Document" : "Add New Compliance Document"}</h3>
-          <button onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100"><X size={20} /></button>
+          <button onClick={onClose} aria-label="Close dialog" className="flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><X size={20} /></button>
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-6 text-sm">
