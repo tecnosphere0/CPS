@@ -51,7 +51,7 @@ export function ICBListPage() {
   };
 
   const handleDelete = async (icb: ICB) => {
-    if (!await confirm({ title: `Delete "${icb.name}"? This cannot be undone.` })) return;
+    if (!await confirm({ title: `Delete "${icb.name}"?` })) return;
     try { await deleteICB.mutateAsync(icb._id!); } catch (e: any) { toast.error(e.message); }
   };
 
