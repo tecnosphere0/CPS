@@ -428,8 +428,8 @@ export default function ICBDetailPage() {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button onClick={() => refetch()} title="Refresh"
-              className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-all">
+            <button onClick={() => refetch()} aria-label="Refresh" title="Refresh"
+              className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
               <RefreshCw size={15} />
             </button>
             <Btn variant="ghost" size="sm" onClick={() => navigate("/dashboard/super-admin/clients/icb")}>

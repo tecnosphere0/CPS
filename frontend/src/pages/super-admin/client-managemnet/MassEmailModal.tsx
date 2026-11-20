@@ -61,7 +61,7 @@ export default function MassEmailModal({ entityType, entityId, contacts = [], on
             <div className="w-8 h-8 rounded-lg bg-blue-50 flex items-center justify-center"><Mail size={15} className="text-blue-600" /></div>
             <h3 className="text-[15px] font-bold text-slate-800">Mass Email</h3>
           </div>
-          <button onClick={onClose} className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-all"><X size={16} /></button>
+          <button onClick={onClose} aria-label="Close dialog" className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><X size={16} /></button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5 [scrollbar-width:thin]">

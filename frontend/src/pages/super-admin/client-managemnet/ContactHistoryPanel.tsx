@@ -148,7 +148,8 @@ const LogModal: React.FC<LogModalProps> = ({ onClose, onSave, existing }) => {
           </h3>
           <button
             onClick={onClose}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-all"
+            aria-label="Close dialog"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             <X size={16} />
           </button>
@@ -588,7 +589,8 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
                       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
                         <button
                           onClick={() => handleToggleStar(log._id ?? log.id ?? "")}
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all
+                          aria-label={log.starred ? "Unstar log" : "Star log"}
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400
                             ${log.starred ? "text-amber-500 bg-amber-50" : "text-slate-400 hover:text-amber-500 hover:bg-amber-50"}`}
                         >
                           <Star size={14} fill={log.starred ? "currentColor" : "none"} />
@@ -596,7 +598,8 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
 
                         <button
                           onClick={() => openEdit(log)}
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-all"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                          aria-label="Edit log"
                           title="Edit log"
                         >
                           <Edit2 size={14} />
@@ -604,7 +607,8 @@ export default function ContactHistoryPanel({ entityType, entityId }: ContactHis
 
                         <button
                           onClick={() => handleDelete(log._id ?? log.id ?? "")}
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-500 hover:bg-red-50 transition-all"
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-500 hover:bg-red-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+                          aria-label="Delete log"
                           title="Delete log"
                         >
                           <Trash2 size={14} />

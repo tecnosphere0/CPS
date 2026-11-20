@@ -25,13 +25,14 @@ export const ModalShell = ({ title, onClose, children, footer, wide }: ModalShel
 
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-    <div className={`bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] w-full ${wide ? "max-w-2xl" : "max-w-lg"}`}>
+    <div role="dialog" aria-modal="true" aria-label={title} className={`bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[92vh] w-full ${wide ? "max-w-2xl" : "max-w-lg"}`}>
       <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 shrink-0">
         <h3 className="text-[15px] font-bold text-slate-800">{title}</h3>
         <button
           type="button"
           onClick={onClose}
-          className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-all"
+          aria-label="Close dialog"
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <X size={16} />
         </button>

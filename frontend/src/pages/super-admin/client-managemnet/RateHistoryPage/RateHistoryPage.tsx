@@ -341,7 +341,7 @@ const ClientHistoryRow = ({ client, navigate, globalPeriod, globalField }: Clien
 ══════════════════════════════════════════════════════════════════ */
 export default function RateHistoryPage() {
   const navigate = useNavigate();
-  const { data, isLoading, refetch, isFetching } = useRateSummary();
+  const { data, isLoading, isError, error, refetch, isFetching } = useRateSummary();
   const { pcnLabel } = useTerminology();
   const [search, setSearch]           = useState("");
   const [period, setPeriod]           = useState("all");
@@ -495,6 +495,13 @@ export default function RateHistoryPage() {
         <div className="flex flex-col items-center justify-center min-h-[40vh] gap-3 text-slate-400">
           <div className="w-10 h-10 border-[3px] border-purple-600 border-t-transparent rounded-full animate-spin" />
           <p className="text-sm font-medium">Loading client history…</p>
+        </div>
+      ) : isError ? (
+        <div className="bg-red-50 rounded-2xl border border-red-200 py-16 flex flex-col items-center text-red-600 gap-2" role="alert">
+          <p className="text-sm font-semibold">Unable to load rate history</p>
+          <p className="text-xs text-red-500">
+            {(error as any)?.response?.data?.message || (error as Error)?.message || "Please try again."}
+          </p>
         </div>
       ) : filtered.length === 0 ? (
         <div className="bg-slate-50 rounded-2xl border border-dashed border-slate-200 py-16 flex flex-col items-center text-slate-400 gap-3">

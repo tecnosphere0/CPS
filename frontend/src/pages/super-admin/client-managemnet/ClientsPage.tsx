@@ -447,7 +447,7 @@ export default function ClientsPage() {
   }, [isFocused, dispatch]);
 
   // React Query — server-side search
-  const { data, isLoading } = useHierarchy();
+  const { data, isLoading, isError, error } = useHierarchy();
   const { data: searchData, isFetching: searching } =
     useSearchClients(debounced);
 
@@ -546,6 +546,18 @@ export default function ClientsPage() {
 
   if (isLoading)
     return <LoadingFallback text="Loading clients..." />;
+
+  if (isError)
+    return (
+      <div className="flex flex-col items-center justify-center py-20 text-center" role="alert">
+        <div className="max-w-md rounded-2xl border border-red-200 bg-red-50 px-6 py-8">
+          <p className="text-sm font-semibold text-red-700">Unable to load clients</p>
+          <p className="mt-1 text-xs text-red-600">
+            {(error as any)?.response?.data?.message || (error as Error)?.message || "Please try again."}
+          </p>
+        </div>
+      </div>
+    );
 
   return (
     <div>
