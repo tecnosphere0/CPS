@@ -1114,8 +1114,8 @@ export default function EntityDocumentsTab({ entityType, entityId, accent = "blu
                 <History size={18} className="text-slate-500" />
                 <h3 className="text-base font-bold text-slate-800">Document Access Log</h3>
               </div>
-              <button onClick={() => setShowAccessLog(false)}
-                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600">
+              <button onClick={() => setShowAccessLog(false)} aria-label="Close dialog"
+                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
                 <X size={18} />
               </button>
             </div>
