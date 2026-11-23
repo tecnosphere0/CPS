@@ -86,23 +86,29 @@ describe("Module 02 / CLI 05: communication (contact-history) access log", () =>
     expect(new Date(entry.readBy[0].readAt).getTime()).toBeGreaterThanOrEqual(before - 5000);
   });
 
-  it("keeps the most recent access per user (no unbounded growth)", async () => {
+  it("records EVERY access as a full audit trail (same user not collapsed)", async () => {
     await request(app).post(`/api/clients/icb/${icbId}/history/${logId}/access`).set("Authorization", bearer(adminToken));
     await request(app).post(`/api/clients/icb/${icbId}/history/${logId}/access`).set("Authorization", bearer(adminToken));
 
     const entry = findEntry((await getHistory()).body);
-    // Same user accessed 3x total -> still a single readBy entry for that user.
-    expect(entry.readBy.length).toBe(1);
+    // Same user accessed 3x total (1 in the previous test + 2 here) -> 3 readBy rows.
+    expect(entry.readBy.length).toBe(3);
+    const users = new Set(entry.readBy.map((r: any) => String(r.user)));
+    expect(users.size).toBe(1);
+    // Stored in append order (oldest -> newest): last row is the most recent.
+    const times = entry.readBy.map((r: any) => new Date(r.readAt).getTime());
+    expect(times[times.length - 1]).toBeGreaterThanOrEqual(times[0]);
   });
 
-  it("records a second distinct user (most recent first in the UI)", async () => {
+  it("accumulates a second distinct user's accesses too (all retained)", async () => {
     const res = await request(app)
       .post(`/api/clients/icb/${icbId}/history/${logId}/access`)
       .set("Authorization", bearer(directorToken));
     expect(res.status).toBe(201);
 
     const entry = findEntry((await getHistory()).body);
-    expect(entry.readBy.length).toBe(2);
+    // 3 admin accesses + 1 director access = 4 retained rows (nothing dropped).
+    expect(entry.readBy.length).toBe(4);
     const users = new Set(entry.readBy.map((r: any) => String(r.user)));
     expect(users.size).toBe(2);
   });
