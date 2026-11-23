@@ -1059,7 +1059,7 @@ export default function PCNDetailPage() {
         <TemplateModal existing={templateModal?._id?templateModal:null} onClose={() => setTemplateModal(null)} onSave={saveTemplate} />
       )}
       {massEmail && (
-        <MassEmailModal entityType="PCN" entityId={pcn._id} contacts={pcn.contacts||[]} onClose={() => setMassEmail(false)} />
+        <MassEmailModal entityType="PCN" entityId={pcn._id} contacts={pcn.contacts||[]} entityName={pcn.name} pcnName={pcn.name} onClose={() => setMassEmail(false)} />
       )}
     </div>
   );

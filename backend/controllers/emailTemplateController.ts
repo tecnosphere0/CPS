@@ -45,7 +45,7 @@ export const listEmailTemplates = async (req: Request, res: Response) => {
       message: err.statusCode ? err.message : "Failed to list email templates",
     });
   }
-};  
+};    
 
 export const getEmailTemplate = async (req: Request, res: Response) => {
   try {
@@ -108,12 +108,12 @@ export const renderEmailTemplate = async (req: Request, res: Response) => {
       });
     }
 
-    const ctx = {
-      clientName:  typeof req.body.clientName  === "string" ? req.body.clientName  : "",
-      pcnName:     typeof req.body.pcnName     === "string" ? req.body.pcnName     : "",
-      contactName: typeof req.body.contactName === "string" ? req.body.contactName : "",
-      date:        typeof req.body.date        === "string" ? req.body.date        : "",
-    };
+    // Only forward keys actually provided — absent keys leave their token intact so
+    // the send step can resolve them per-recipient (e.g. {{contactName}}).
+    const ctx: Record<string, string> = {};
+    for (const key of ["clientName", "pcnName", "contactName", "date"] as const) {
+      if (typeof (req.body as any)[key] === "string") ctx[key] = (req.body as any)[key];
+    }
 
     return res.json({
       templateId: template._id,

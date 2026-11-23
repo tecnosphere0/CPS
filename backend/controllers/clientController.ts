@@ -13,6 +13,7 @@ import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
 import { normalizeId } from '../lib/ids.js';
+import { renderMergeFields } from '../lib/mergeFields.js';
 import { uploadBufferToStorage } from '../services/storageService.js';
 import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
@@ -1804,12 +1805,17 @@ export const sendMassEmail = async (req: Request, res: Response) => {
 
     const recipientResults = [];
     for (const r of valid) {
+      // Per-recipient personalization: resolve {{contactName}} with this recipient's
+      // name. Other merge fields are already resolved at compose/render time; a
+      // direct-compose body (no tokens) is left unchanged.
+      const perSubject = renderMergeFields(subject, { contactName: r.name || "" });
+      const perBody    = renderMergeFields(body,    { contactName: r.name || "" });
       try {
         await transporter.sendMail({
           from:    process.env.EMAIL_FROM,
           to:      r.name ? `"${r.name}" <${r.email}>` : r.email,
-          subject,
-          html:    body + pixel,
+          subject: perSubject,
+          html:    perBody + pixel,
         });
         recipientResults.push({ email: r.email, name: r.name || "", opened: false });
       } catch (_) {

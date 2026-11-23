@@ -52,21 +52,23 @@ export const findUnknownPlaceholders = (...texts: string[]): string[] => {
 };
 
 /**
- * Resolve the four supported placeholders from `ctx`. Known tokens with no value
- * resolve to "" (empty); unknown tokens are left untouched so a caller that skipped
- * validation still produces visible, debuggable output rather than silent data loss.
+ * Resolve supported placeholders from `ctx`. A token is substituted ONLY when its
+ * key is present in `ctx` (even with "" — an explicit empty value). A supported
+ * token whose key is ABSENT from `ctx` is left intact, so a multi-stage pipeline can
+ * resolve some fields now (e.g. clientName/pcnName/date from the entity at compose
+ * time) and leave others (e.g. contactName) to be filled per-recipient at send time.
+ * Unknown tokens are always left untouched.
  */
 export const renderMergeFields = (text: string, ctx: MergeContext = {}): string => {
   if (!text) return "";
-  const values: Record<MergeFieldKey, string> = {
-    clientName:  ctx.clientName  ?? "",
-    pcnName:     ctx.pcnName     ?? "",
-    contactName: ctx.contactName ?? "",
-    date:        ctx.date        ?? "",
-  };
-  return String(text).replace(tokenRegex(), (whole, key: string) =>
-    Object.prototype.hasOwnProperty.call(values, key) ? values[key as MergeFieldKey] : whole
-  );
+  const allowed = new Set<string>(ALLOWED_PLACEHOLDERS as readonly string[]);
+  return String(text).replace(tokenRegex(), (whole, key: string) => {
+    if (allowed.has(key) && Object.prototype.hasOwnProperty.call(ctx, key)) {
+      const v = (ctx as Record<string, unknown>)[key];
+      return v === undefined || v === null ? "" : String(v);
+    }
+    return whole; // unknown token, or supported token not provided in ctx → leave intact
+  });
 };
 
 export default { ALLOWED_PLACEHOLDERS, extractPlaceholders, findUnknownPlaceholders, renderMergeFields };

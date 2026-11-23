@@ -154,35 +154,35 @@ describe("Module 02 / CLI 08: Email Templates", () => {
   });
 
   // Integration: a template selected in the compose flow is rendered to a resolved
-  // subject/body, which then feeds the EXISTING mass-email endpoint exactly as a
-  // hand-written compose would. We assert the send endpoint behaves IDENTICALLY for
-  // a template-derived body and a hand-written body (status parity) — i.e. the
-  // template layer introduces no regression to sending and the direct-compose path
-  // is unchanged. (NOTE: CLI 06 mass-email has a PRE-EXISTING recipient-shape
-  // inconsistency — schema expects string[] while the controller reads r.email on
-  // objects — so it does not currently 200. That is out of CLI 08 scope and is left
-  // untouched; see report. This test is written not to depend on that bug either way.)
-  it("feeds a rendered template into the EXISTING send flow identically to a direct compose", async () => {
+  // subject/body (clientName/pcnName/date from the entity; {{contactName}} left for
+  // per-recipient resolution at send time) and then feeds the EXISTING mass-email
+  // endpoint. Both the template-derived send and a hand-written direct compose
+  // succeed (200) — the template integration adds nothing that breaks sending.
+  // (Per-recipient {{contactName}} and transporter invocation are asserted in
+  // massEmailSend.test.ts with a mocked transporter.)
+  it("feeds a rendered template into the EXISTING send flow and both succeed (200)", async () => {
+    // Resolve entity-level fields now; leave {{contactName}} for the send step.
     const rendered = await request(app).post(`/api/email-templates/${templateId}/render`)
       .set("Authorization", bearer(adminToken))
-      .send({ clientName: "Acme PCN", contactName: "Dr Smith", pcnName: "Acme PCN", date: "2026-11-23" });
+      .send({ clientName: "Acme PCN", pcnName: "Acme PCN", date: "2026-11-23" });
     expect(rendered.status).toBe(200);
-    expect(rendered.body.subject).not.toContain("{{");
-    expect(rendered.body.body).not.toContain("{{");
+    expect(rendered.body.subject).toBe("Updated for Acme PCN");
+    expect(rendered.body.body).toContain("Acme PCN");          // pcnName resolved
+    expect(rendered.body.body).toContain("{{contactName}}");   // left for per-recipient send
 
     const recipients = [{ name: "Dr Smith", email: "dr.smith@example.com" }];
 
     const viaTemplate = await request(app).post(`/api/clients/icb/${icbId}/mass-email`)
       .set("Authorization", bearer(adminToken))
       .send({ subject: rendered.body.subject, body: rendered.body.body, recipients });
+    expect(viaTemplate.status).toBe(200);
+    expect(viaTemplate.body.message).toMatch(/sent/i);
 
     const viaDirect = await request(app).post(`/api/clients/icb/${icbId}/mass-email`)
       .set("Authorization", bearer(adminToken))
       .send({ subject: "Direct compose, no template", body: "<p>Plain hand-written body</p>", recipients });
-
-    // The shared send endpoint treats a template-derived compose and a hand-written
-    // compose the same way — the template integration changes nothing in the send path.
-    expect(viaTemplate.status).toBe(viaDirect.status);
+    expect(viaDirect.status).toBe(200);
+    expect(viaDirect.body.message).toMatch(/sent/i);
   });
 
   // ── Delete ───────────────────────────────────────────────────────────────────

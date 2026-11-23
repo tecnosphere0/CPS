@@ -14,6 +14,10 @@ interface MassEmailModalProps {
   entityType: string;
   entityId: string;
   contacts?: Contact[];
+  /** Name of the entity this email is sent from — fills {{clientName}}. */
+  entityName?: string;
+  /** PCN/INT name for this entity — fills {{pcnName}} (value only; label stays configurable). */
+  pcnName?: string;
   onClose: () => void;
 }
 
@@ -23,7 +27,7 @@ interface Recipient {
   selected: boolean;
 }
 
-export default function MassEmailModal({ entityType, entityId, contacts = [], onClose }: MassEmailModalProps) {
+export default function MassEmailModal({ entityType, entityId, contacts = [], entityName, pcnName, onClose }: MassEmailModalProps) {
   const [subject,    setSubject]    = useState<string>("");
   const [body,       setBody]       = useState<string>("");
   const [recipients, setRecipients] = useState<Recipient[]>(
@@ -45,15 +49,16 @@ export default function MassEmailModal({ entityType, entityId, contacts = [], on
   const applyTemplate = async (id: string) => {
     setTemplateId(id);
     if (!id) return;
-    const firstSelected = recipients.find(r => r.selected && r.email);
     try {
       const resolved = await renderTemplate.mutateAsync({
         id,
         context: {
-          contactName: firstSelected?.name || "",
+          // Resolve client + PCN/INT name from the entity this email is sent from,
+          // and the date now. {{contactName}} is intentionally left unresolved so the
+          // send step personalizes it per recipient.
+          clientName: entityName || "",
+          pcnName: pcnName || "",
           date: new Date().toISOString().slice(0, 10),
-          // clientName / pcnName are not known in this compose context; the render
-          // step resolves any unset field to an empty string.
         },
       });
       setSubject(resolved.subject || "");

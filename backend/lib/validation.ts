@@ -711,7 +711,13 @@ export const massEmailSchema = z.object({
   subject: z.string().trim().min(1, "Subject is required").max(255),
   body: z.string().trim().max(10000).optional(),
   message: z.string().trim().max(10000).optional(),
-  recipients: z.array(z.string()).optional(),
+  // Recipients are { name?, email } objects — the shape the compose modal actually
+  // sends. (Previously z.array(z.string()), which never matched the controller's
+  // r.email access, so the validated route always 400'd.)
+  recipients: z.array(z.object({
+    name:  z.string().trim().max(255).optional(),
+    email: z.string().trim().email("Invalid recipient email").max(255),
+  })).optional(),
 }).refine(d => (d.body && d.body.trim().length > 0) || (d.message && d.message.trim().length > 0), {
   message: "Body or message is required",
   path: ["body"],
