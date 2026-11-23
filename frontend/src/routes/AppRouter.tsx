@@ -27,6 +27,7 @@ const PCNDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/
 const PracticeListPage = lazy(() => import("../pages/super-admin/client-managemnet/PracticeListPage"));
 const PracticeDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/PracticeDetailPage"));
 const RateHistoryPage = lazy(() => import("../pages/super-admin/client-managemnet/RateHistoryPage/RateHistoryPage"));
+const EmailTemplatesPage = lazy(() => import("../pages/super-admin/client-managemnet/EmailTemplatesPage"));
 
 // ── Module 2 — Compliance
 const ComplianceDocumentsListPage = lazy(() => import("../pages/super-admin/client-managemnet/ComplianceDocumentsListPage"));
@@ -137,6 +138,10 @@ const AppRouter = () => (
 
     <Route path="/dashboard/super-admin/rate-history"
       element={<P roles={["super_admin", "director", "finance"]}><RateHistoryPage /></P>} />
+
+    {/* ── Email Templates (CLI 08) — provisional admin group, BLOCKED on CPS §10.3/§10.11 ── */}
+    <Route path="/dashboard/super-admin/clients/email-templates"
+      element={<P roles={["super_admin", "director", "ops_manager"]}><EmailTemplatesPage /></P>} />
 
 
 

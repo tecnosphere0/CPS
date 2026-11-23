@@ -7,6 +7,7 @@
 
 import { z } from "zod";
 import { Request, Response, NextFunction } from "express";
+import { findUnknownPlaceholders } from "./mergeFields.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
 export const loginSchema = z.object({
@@ -715,6 +716,62 @@ export const massEmailSchema = z.object({
   message: "Body or message is required",
   path: ["body"],
 });
+
+// ─── EMAIL TEMPLATES (Module 02 / CLI 08) ───────────────────────────────────
+// Scope is EXACTLY these three client levels per spec — no ICB/Federation/others.
+export const EMAIL_TEMPLATE_SCOPES = ["PCN", "Practice", "Surgery"] as const;
+
+const emailTemplateScope = z.enum(EMAIL_TEMPLATE_SCOPES, {
+  message: "Scope must be one of: PCN, Practice, Surgery",
+});
+
+// Reject any placeholder outside the four supported merge fields.
+const flagUnknownPlaceholders = (
+  data: { subject?: string; body?: string },
+  ctx: z.RefinementCtx
+) => {
+  const unknown = findUnknownPlaceholders(data.subject || "", data.body || "");
+  if (unknown.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["body"],
+      message:
+        `Unknown placeholder(s): ${unknown.map((u) => `{{${u}}}`).join(", ")}. ` +
+        `Allowed: {{clientName}}, {{pcnName}}, {{contactName}}, {{date}}`,
+    });
+  }
+};
+
+export const createEmailTemplateSchema = z
+  .object({
+    name:    z.string().trim().min(1, "Name is required").max(150),
+    scope:   emailTemplateScope,
+    subject: z.string().trim().min(1, "Subject is required").max(255),
+    body:    z.string().trim().min(1, "Body is required").max(20000),
+  })
+  .superRefine(flagUnknownPlaceholders);
+
+export const updateEmailTemplateSchema = z
+  .object({
+    name:    z.string().trim().min(1, "Name is required").max(150).optional(),
+    scope:   emailTemplateScope.optional(),
+    subject: z.string().trim().min(1, "Subject is required").max(255).optional(),
+    body:    z.string().trim().min(1, "Body is required").max(20000).optional(),
+  })
+  .superRefine(flagUnknownPlaceholders);
+
+export const emailTemplateListQuerySchema = z.object({
+  scope: emailTemplateScope.optional(),
+});
+
+export const renderEmailTemplateSchema = z
+  .object({
+    clientName:  z.string().trim().max(255).optional(),
+    pcnName:     z.string().trim().max(255).optional(),
+    contactName: z.string().trim().max(255).optional(),
+    date:        z.string().trim().max(100).optional(),
+  })
+  .passthrough();
 
 export const systemAccessRequestSchema = z.object({
   clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
