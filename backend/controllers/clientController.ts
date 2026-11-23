@@ -1592,9 +1592,10 @@ export const getContactHistory = async (req: Request, res: Response) => {
 };
 
 /* ── Communication access log (CLI 05) ─────────────────────────────────────
-   Records who opened a contact-history (communication) entry, and when, into
-   the entry's existing readBy[] ({ user, userName, readAt }). Keeps the most
-   recent access per user to avoid unbounded growth. Model shape is unchanged. */
+   Appends EVERY open of a contact-history (communication) entry to its existing
+   readBy[] ({ user, userName, readAt }) — a complete, GDPR-style audit trail
+   (SOW 9, Requirement 18). Accesses are never collapsed or dropped. Same append
+   mechanism as the document access log. Model shape/storage unchanged. */
 export const logCommunicationAccess = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
@@ -1623,13 +1624,10 @@ export const logCommunicationAccess = async (req: Request, res: Response) => {
       readAt:   new Date(),
     };
 
-    const prior = Array.isArray(existing.readBy) ? existing.readBy : [];
-    // Keep most-recent access per user (drop this user's earlier entry, append new).
-    const nextReadBy = [...prior.filter((r: any) => String(r?.user) !== userId), entry];
-
+    // Append every access (audit trail) — $push auto-creates readBy if absent.
     await ContactHistory.findByIdAndUpdate(
       logId,
-      { $set: { readBy: nextReadBy } },
+      { $push: { readBy: entry } },
       { new: true, runValidators: false }
     );
 
