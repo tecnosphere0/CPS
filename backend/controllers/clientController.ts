@@ -13,7 +13,7 @@ import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
 import { normalizeId } from '../lib/ids.js';
-import { renderMergeFields } from '../lib/mergeFields.js';
+import { renderMergeFields, stripKnownMergeTokens } from '../lib/mergeFields.js';
 import { uploadBufferToStorage } from '../services/storageService.js';
 import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
@@ -1810,12 +1810,16 @@ export const sendMassEmail = async (req: Request, res: Response) => {
       // direct-compose body (no tokens) is left unchanged.
       const perSubject = renderMergeFields(subject, { contactName: r.name || "" });
       const perBody    = renderMergeFields(body,    { contactName: r.name || "" });
+      // Safety net: strip any STILL-remaining supported merge tokens so a recipient
+      // never receives a literal {{token}} (unresolved → empty).
+      const safeSubject = stripKnownMergeTokens(perSubject);
+      const safeBody    = stripKnownMergeTokens(perBody);
       try {
         await transporter.sendMail({
           from:    process.env.EMAIL_FROM,
           to:      r.name ? `"${r.name}" <${r.email}>` : r.email,
-          subject: perSubject,
-          html:    perBody + pixel,
+          subject: safeSubject,
+          html:    safeBody + pixel,
         });
         recipientResults.push({ email: r.email, name: r.name || "", opened: false });
       } catch (_) {

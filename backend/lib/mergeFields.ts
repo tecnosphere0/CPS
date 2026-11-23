@@ -71,4 +71,18 @@ export const renderMergeFields = (text: string, ctx: MergeContext = {}): string 
   });
 };
 
-export default { ALLOWED_PLACEHOLDERS, extractPlaceholders, findUnknownPlaceholders, renderMergeFields };
+/**
+ * Final-send safety net: remove any REMAINING supported merge tokens (resolving them
+ * to empty) so a recipient never receives a literal {{token}}. Because renderMergeFields
+ * deliberately leaves unprovided tokens intact for multi-stage resolution, an unwired
+ * call site or a missing field (e.g. a Direct practice with no linked PCN) could leave
+ * a raw {{pcnName}} — this strips it at the very last step. Unknown tokens are left as-is
+ * (they were never a merge field and should remain visible for debugging).
+ */
+export const stripKnownMergeTokens = (text: string): string => {
+  if (!text) return "";
+  const allowed = new Set<string>(ALLOWED_PLACEHOLDERS as readonly string[]);
+  return String(text).replace(tokenRegex(), (whole, key: string) => (allowed.has(key) ? "" : whole));
+};
+
+export default { ALLOWED_PLACEHOLDERS, extractPlaceholders, findUnknownPlaceholders, renderMergeFields, stripKnownMergeTokens };

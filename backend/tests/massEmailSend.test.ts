@@ -113,6 +113,32 @@ describe("Module 02 / CLI 06: mass-email real send (object recipients + mocked t
     expect(String(bob.html)).toContain("Dear Bob Lee,");
   });
 
+  it("strips any unresolved supported token at send time (recipient never sees {{pcnName}})", async () => {
+    const res = await request(app).post(`/api/clients/icb/${icbId}/mass-email`)
+      .set("Authorization", bearer(adminToken))
+      .send({
+        // {{pcnName}} + {{clientName}} + {{date}} are NOT resolvable here (no entity
+        // context); {{contactName}} IS resolved per recipient. None must leak raw.
+        subject: "Update for {{clientName}} on {{date}}",
+        body: "<p>Hi {{contactName}}, from {{pcnName}}.</p>",
+        recipients: [{ name: "Carol Ng", email: "carol@example.com" }],
+      });
+
+    expect(res.status).toBe(200);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const arg: any = (sendMail.mock.calls[0] as any[])[0];
+
+    // {{contactName}} personalized; every other supported token stripped to empty.
+    expect(String(arg.html)).toContain("Hi Carol Ng,");
+    for (const sent of [String(arg.subject), String(arg.html)]) {
+      expect(sent).not.toContain("{{");
+      expect(sent).not.toContain("}}");
+      expect(sent).not.toContain("pcnName");
+      expect(sent).not.toContain("clientName");
+      expect(sent).not.toContain("date}}");
+    }
+  });
+
   it("rejects malformed recipients (missing email) with 400", async () => {
     const res = await request(app).post(`/api/clients/icb/${icbId}/mass-email`)
       .set("Authorization", bearer(adminToken))
