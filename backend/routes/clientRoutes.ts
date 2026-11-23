@@ -70,6 +70,9 @@ import {
   //   NEW — Document access log (CLI 05)
   logDocumentAccess,
   getDocumentAccessLog,
+
+  //   NEW — Communication access log (CLI 05)
+  logCommunicationAccess,
 } from "../controllers/clientController.js";
 
 import {
@@ -1188,6 +1191,18 @@ router.post("/:entityType/:entityId/system-access-request", ...admin, validatePa
  *       404:
  *         description: Entity not found
  */
+/* Communication access log (CLI 05): record that a user opened a contact-history entry. */
+router.post(
+  "/:entityType/:entityId/history/:logId/access",
+  ...adminFin,
+  validateParams(z.object({
+    entityType: z.string().trim().min(1).max(50),
+    entityId:   z.string().trim().min(1).max(100),
+    logId:      z.string().trim().min(1).max(100),
+  })),
+  logCommunicationAccess
+);
+
 router.post("/:entityType/:entityId/history", ...admin, validateParams(entityParamsSchema), validateBody(addContactHistorySchema), addContactHistory);
 
 /**

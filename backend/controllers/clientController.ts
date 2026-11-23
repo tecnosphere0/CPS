@@ -1542,6 +1542,7 @@ export const getContactHistory = async (req: Request, res: Response) => {
       date:    log.date   || log.contactDate  || null,
       time:    log.time   || "",
       starred: !!log.starred,
+      readBy:  Array.isArray(log.readBy) ? log.readBy : [],  // CLI 05: who opened this communication
     }));
 
     // Case-insensitive substring search across subject, notes and outcome.
@@ -1587,6 +1588,55 @@ export const getContactHistory = async (req: Request, res: Response) => {
       // @ts-ignore
       message: err.statusCode ? err.message : "Failed to fetch contact history",
     });
+  }
+};
+
+/* ── Communication access log (CLI 05) ─────────────────────────────────────
+   Records who opened a contact-history (communication) entry, and when, into
+   the entry's existing readBy[] ({ user, userName, readAt }). Keeps the most
+   recent access per user to avoid unbounded growth. Model shape is unchanged. */
+export const logCommunicationAccess = async (req: Request, res: Response) => {
+  try {
+    // @ts-ignore
+    const entityType = normalizeEntityType(req.params.entityType);
+    getEntityModelByType(entityType); // validates entityType (throws 400 otherwise)
+    const entityId   = resolveEntityId(req.params.entityId);
+    const logId      = String(req.params.logId || "").trim();
+    if (!entityId) return res.status(400).json({ message: "Invalid entityId" });
+    if (!logId)    return res.status(400).json({ message: "logId is required" });
+
+    const existing = await ContactHistory.findById(logId).lean();
+    if (
+      !existing ||
+      String(existing.entityType) !== entityType ||
+      String(existing.entityId) !== String(entityId)
+    ) {
+      return res.status(404).json({ message: "Communication entry not found" });
+    }
+
+    // @ts-ignore
+    const userId = String(req.user._id);
+    const entry = {
+      user:     userId,
+      // @ts-ignore
+      userName: req.user.name || req.user.fullName || "",
+      readAt:   new Date(),
+    };
+
+    const prior = Array.isArray(existing.readBy) ? existing.readBy : [];
+    // Keep most-recent access per user (drop this user's earlier entry, append new).
+    const nextReadBy = [...prior.filter((r: any) => String(r?.user) !== userId), entry];
+
+    await ContactHistory.findByIdAndUpdate(
+      logId,
+      { $set: { readBy: nextReadBy } },
+      { new: true, runValidators: false }
+    );
+
+    return res.status(201).json({ message: "Communication access logged", entry });
+  } catch (err) {
+    // @ts-ignore
+    return res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : "Failed to log communication access" });
   }
 };
 
