@@ -1,6 +1,7 @@
 // src/hooks/useHistory.ts
 import { useQuery, useMutation, useQueryClient, UseQueryResult, UseMutationResult, keepPreviousData } from "@tanstack/react-query";
 import { historyService } from "../services/api/clientManagement.service";
+import { apiClient } from "../services/api";
 
 /* ══════════════════════════════════════════════════════════════════
    QUERY KEYS
@@ -66,6 +67,20 @@ export const useDeleteHistory = (entityType: string, entityId: string): UseMutat
   return useMutation({
     mutationFn: (logId: string) =>
       historyService.delete(logId).then((r: { data: any }) => r.data),
+    onSuccess: async () => await qc.invalidateQueries({ queryKey: historyKey(entityType, entityId) }),
+  });
+};
+
+/* ══════════════════════════════════════════════════════════════════
+   LOG COMMUNICATION ACCESS (CLI 05) — record who opened an entry, when
+══════════════════════════════════════════════════════════════════ */
+export const useLogCommunicationAccess = (entityType: string, entityId: string): UseMutationResult<any, Error, string> => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (logId: string) =>
+      apiClient
+        .post(`/clients/${entityType}/${entityId}/history/${encodeURIComponent(logId)}/access`)
+        .then((r: { data: any }) => r.data),
     onSuccess: async () => await qc.invalidateQueries({ queryKey: historyKey(entityType, entityId) }),
   });
 };
