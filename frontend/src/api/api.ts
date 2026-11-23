@@ -88,6 +88,13 @@ export const emailAPI = {
     api.post(`/clients/${entityType}/${entityId}/mass-email`, data),
 };
 
+// Notifications (Module 02 / CLI 13) — in-app admin/user alerts
+export const notificationAPI = {
+  getAll: (params?: Record<string, unknown>): Promise<AxiosResponse> => api.get("/notifications", { params }),
+  markRead: (id: string | number): Promise<AxiosResponse> => api.patch(`/notifications/${id}/read`),
+  markAllRead: (): Promise<AxiosResponse> => api.patch("/notifications/read-all"),
+};
+
 // Email Templates (Module 02 / CLI 08) — scope: PCN | Practice | Surgery
 export const emailTemplateAPI = {
   getAll: (params?: Record<string, unknown>): Promise<AxiosResponse> => api.get("/email-templates", { params }),
