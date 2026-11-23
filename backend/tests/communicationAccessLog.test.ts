@@ -7,8 +7,10 @@ import { setupTestDb } from "../scripts/setup-test-db.js";
 
 /**
  * Module 02 / CLI 05 — communication (contact-history) access log.
- * Opening a communication entry records { user, userName, readAt } into its readBy[],
- * getContactHistory returns readBy, and most-recent-per-user is kept. cps_test only.
+ * Opening a communication entry appends { user, userName, readAt } to its readBy[],
+ * getContactHistory returns the full readBy. readBy is an append-only, complete access
+ * history (every access, who + when) — a GDPR audit trail; nothing is deduped or
+ * overwritten. Same approach as the document access log. cps_test only.
  */
 
 const testPassword = process.env.TEST_PASSWORD;
