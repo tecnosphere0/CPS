@@ -17,6 +17,7 @@ import PCN from "../models/PCN.js";
 import Practice from "../models/Practice.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import { createId, isValidId } from "../lib/ids.js";
+import { computeRetainUntil } from "../lib/documentPolicy.js";
 
 /* ── helpers ─────────────────────────────────────────────────────── */
 function normalizeEntityType(entityType: string = "") {
@@ -94,6 +95,7 @@ export const addToReportingArchive = async (req: Request, res: Response, next: N
     const entity = await Model.findById(req.params.entityId).lean();
     if (!entity) return res.status(404).json({ message: `${normalizedType} not found` });
 
+    const uploadedAt = new Date();
     const newReport = {
       reportId:   createId(),
       month:      monthNum,
@@ -103,9 +105,11 @@ export const addToReportingArchive = async (req: Request, res: Response, next: N
       mimeType:   mimeType  || "",
       fileSize:   fileSize  || 0,
       notes:      notes?.trim() || "",
-      uploadedAt: new Date(),
+      uploadedAt,
       uploadedBy: (req as any).user?._id || null,
       starred:    false,
+      // §10.7 — retention aligned to the 7-year leaver-anonymisation policy.
+      retainUntil: computeRetainUntil(uploadedAt),
     };
 
     await Model.findByIdAndUpdate(

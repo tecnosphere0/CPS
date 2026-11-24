@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
+import { validateDocumentFile } from "./documentPolicy.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
 export const loginSchema = z.object({
@@ -951,6 +952,11 @@ export const reportingArchiveSchema = z.object({
   month: z.union([z.number(), z.string()]).optional(),
   year: z.union([z.number(), z.string()]).optional(),
   notes: z.string().trim().max(2000).optional(),
+}).superRefine((data, ctx) => {
+  // §10.7 — enforce allowed type + max 25MB on the monthly report file.
+  for (const e of validateDocumentFile(data, { requireFileName: false })) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [e.field], message: e.message });
+  }
 });
 
 export const addEntityDocumentUploadsSchema = z.object({
@@ -958,6 +964,13 @@ export const addEntityDocumentUploadsSchema = z.object({
   expiryDate: z.string().trim().max(50).nullable().optional(),
   notes: z.string().trim().max(2000).optional(),
   reference: z.string().trim().max(255).optional(),
+}).superRefine((data, ctx) => {
+  // §10.7 — enforce allowed type + max 25MB on every uploaded document.
+  (data.uploads || []).forEach((u: any, i: number) => {
+    for (const e of validateDocumentFile(u, { requireFileName: true })) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["uploads", i, e.field], message: e.message });
+    }
+  });
 });
 
 export const upsertEntityDocumentSchema = z.object({

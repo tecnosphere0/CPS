@@ -29,6 +29,7 @@ import ComplianceDocument from "../models/ComplianceDocument.js";
 import nodemailer    from "nodemailer";
 import { logAudit }  from "../middleware/auditLogger.js";
 import { createId, isValidId } from "../lib/ids.js";
+import { computeRetainUntil } from "../lib/documentPolicy.js";
 // ✅ uploadBufferToStorage is no longer called in addEntityDocumentUploads
 //    (kept in import in case other functions like upsertComplianceDoc still use it)
 import { uploadBufferToStorage } from "../services/storageService.js";
@@ -409,18 +410,21 @@ function findGroupAndDocument(entity: any, groupId: string, documentId: string) 
 }
 
 function makeUploadEntry(payload: any, userId: string, docDef: any) {
+  const uploadedAt = new Date();
   const entry = {
     uploadId:    createId(),
     fileName:    payload.fileName  || "",
     fileUrl:     payload.fileUrl   || "",
     mimeType:    payload.mimeType  || "",
     fileSize:    payload.fileSize  || 0,
-    uploadedAt:  new Date(),
+    uploadedAt,
     expiryDate:  docDef?.expirable && payload.expiryDate ? new Date(payload.expiryDate) : null,
     renewalDate: payload.renewalDate ? new Date(payload.renewalDate) : null,
     notes:       payload.notes     || "",
     reference:   payload.reference || "",
     uploadedBy:  userId,
+    // §10.7 — retention aligned to the 7-year leaver-anonymisation policy.
+    retainUntil: computeRetainUntil(uploadedAt),
   };
   if (!entry.expiryDate && docDef?.expirable && docDef.defaultExpiryDays) {
     entry.expiryDate = new Date(Date.now() + docDef.defaultExpiryDays * 24 * 60 * 60 * 1000);
