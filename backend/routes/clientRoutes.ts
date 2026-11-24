@@ -64,6 +64,7 @@ import {
   updateFinanceContacts,
   getClientFacingData,
   updateClientFacingData,
+  getPCNFrontScreen,
 
   //   NEW — Rate & Contract History (Jun 2026)
   getPCNRateHistory,
@@ -413,6 +414,31 @@ router.get("/pcn/:id/meetings", ...adminFin, validateParams(idParamSchema), getM
  *         description: PCN not found
  */
 router.get("/pcn/:id/client-facing", ...adminFin, validateParams(idParamSchema), getClientFacingData);
+
+/**
+ * @swagger
+ * /api/clients/pcn/{id}/front-screen:
+ *   get:
+ *     summary: Internal read-only client front screen (§10.6)
+ *     tags: [Client - GET]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: PCN ID
+ *     responses:
+ *       200:
+ *         description: Assembled front-screen payload (identity, meetings, clinicians, documents)
+ *       403:
+ *         description: Forbidden
+ *       404:
+ *         description: PCN not found
+ */
+router.get("/pcn/:id/front-screen", ...adminFin, validateParams(idParamSchema), getPCNFrontScreen);
 
 /**
  * @swagger

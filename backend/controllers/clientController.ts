@@ -628,6 +628,81 @@ export const getClientFacingData = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * §10.6 — internal, staff-facing, READ-ONLY front screen for a PCN/INT.
+ * Consolidates the approved default content (identity, monthly meetings,
+ * clinician meetings, documents) into one payload. No writes, no external auth.
+ *
+ * Clinician-meetings gap: there is no dedicated clinician-meetings record type
+ * reachable in this module — the front screen surfaces the active-clinician
+ * roster plus any legacy clinician-type meetings, and notes the gap rather than
+ * inventing data.
+ */
+export const getPCNFrontScreen = async (req: Request, res: Response) => {
+  try {
+    const pcn: any = await PCN.findById(req.params.id)
+      .populate("activeClinicians", "name role email")
+      .populate("icb", "name")
+      .populate("federation", "name")
+      .select("name isActive priority clientFacingData monthlyMeetings reportingArchive activeClinicians icb federation")
+      .lean();
+    if (!pcn) return res.status(404).json({ message: "PCN not found" });
+
+    const now = Date.now();
+    const meetings = Array.isArray(pcn.monthlyMeetings) ? pcn.monthlyMeetings : [];
+    const parse = (d: any) => new Date(d).getTime();
+
+    const upcomingMeetings = meetings
+      .filter((m: any) => m?.date && !Number.isNaN(parse(m.date)) && parse(m.date) >= now)
+      .sort((a: any, b: any) => parse(a.date) - parse(b.date));
+    const recentMeetings = meetings
+      .filter((m: any) => m?.date && !Number.isNaN(parse(m.date)) && parse(m.date) < now)
+      .sort((a: any, b: any) => parse(b.date) - parse(a.date))
+      .slice(0, 5);
+
+    // Legacy clinician-type meetings, if any rows still carry that type.
+    const clinicianTypeMeetings = meetings.filter(
+      (m: any) => String(m?.type || "").toLowerCase() === "clinician_meeting"
+    );
+    const clinicians = (pcn.activeClinicians || []).map((c: any) => ({
+      _id: c._id, name: c.name, role: c.role, email: c.email,
+    }));
+
+    const documents = (Array.isArray(pcn.reportingArchive) ? pcn.reportingArchive : [])
+      .slice()
+      .sort((a: any, b: any) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
+
+    res.json({
+      entity: {
+        _id: String(pcn._id),
+        id: String(pcn._id),
+        name: pcn.name,
+        status: pcn.isActive === false ? "Inactive" : "Active",
+        priority: pcn.priority || "normal",
+        icb: pcn.icb ? { _id: String(pcn.icb._id), name: pcn.icb.name } : null,
+        federation: pcn.federation ? { _id: String(pcn.federation._id), name: pcn.federation.name } : null,
+      },
+      clientFacing: pcn.clientFacingData || {},
+      monthlyMeetings: { upcoming: upcomingMeetings, recent: recentMeetings },
+      clinicianMeetings: {
+        clinicians,
+        meetings: clinicianTypeMeetings,
+        note: "No dedicated clinician-meetings record type is reachable in this module; showing the active-clinician roster and any legacy clinician-type meetings.",
+      },
+      documents,
+      counts: {
+        upcomingMeetings: upcomingMeetings.length,
+        clinicians: clinicians.length,
+        documents: documents.length,
+      },
+    });
+  } catch (err) {
+    // @ts-ignore
+    console.error("getPCNFrontScreen ERROR:", err.message);
+    res.status(500).json({ message: "Failed to fetch front screen" });
+  }
+};
+
 export const updateClientFacingData = async (req: Request, res: Response) => {
   try {
     const { showMonthlyMeetings, showClinicianMeetings, publicNotes } = req.body;

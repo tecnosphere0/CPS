@@ -5,7 +5,7 @@ import {
   Users, FileCheck, Calendar, Stethoscope, MessageSquare,
   UserX, Mail, Check, X, Phone, AlertTriangle, Plus, Edit2, Trash2,
   Save, FileText, CheckCircle2, XCircle, Hash, DollarSign, Clock,
-  Archive
+  Archive, Eye
 } from "lucide-react";
 import { usePCN, useUpdatePCN, useUpsertMeeting } from "../../../hooks/usePCN";
 import { useICBs } from "../../../hooks/useICB";
@@ -1035,6 +1035,7 @@ export default function PCNDetailPage() {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <Btn variant="ghost" size="sm" onClick={() => navigate(`/dashboard/super-admin/clients/pcn/${id}/front-screen`)}><Eye size={13} /> Front Screen</Btn>
             <button onClick={() => refetch()} aria-label="Refresh" title="Refresh" className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><RefreshCw size={15} /></button>
             <Btn variant="ghost" size="sm" onClick={() => navigate("/dashboard/super-admin/clients/pcn")}><ArrowLeft size={13} /> Back</Btn>
           </div>

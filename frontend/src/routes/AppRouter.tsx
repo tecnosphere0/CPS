@@ -29,6 +29,7 @@ const PracticeDetailPage = lazy(() => import("../pages/super-admin/client-manage
 const RateHistoryPage = lazy(() => import("../pages/super-admin/client-managemnet/RateHistoryPage/RateHistoryPage"));
 const EmailTemplatesPage = lazy(() => import("../pages/super-admin/client-managemnet/EmailTemplatesPage"));
 const MeetingsTrackerPage = lazy(() => import("../pages/super-admin/client-managemnet/MeetingsTrackerPage"));
+const ClientFrontScreenPage = lazy(() => import("../pages/super-admin/client-managemnet/ClientFrontScreenPage"));
 const NotificationsPage = lazy(() => import("../pages/super-admin/NotificationsPage"));
 
 // ── Module 2 — Compliance
@@ -133,6 +134,8 @@ const AppRouter = () => (
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PCNListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/pcn/:id"
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PCNDetailPage /></P>} />
+    <Route path="/dashboard/super-admin/clients/pcn/:id/front-screen"
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ClientFrontScreenPage /></P>} />
     <Route path="/dashboard/super-admin/clients/practice"
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PracticeListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/practice/:id"

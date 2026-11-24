@@ -52,6 +52,14 @@ export const usePCNMeetings = (id: string | number): UseQueryResult<PCNMeeting[]
     enabled: !!id,
   });
 
+// §10.6 — internal read-only client front screen
+export const usePCNFrontScreen = (id: string | number): UseQueryResult<any, Error> =>
+  useQuery({
+    queryKey: QK.PCN_FRONT_SCREEN(id),
+    queryFn: () => pcnService.getFrontScreen(id).then((response: { data: any }) => response.data),
+    enabled: !!id,
+  });
+
 export const usePCNRateSummary = (): UseQueryResult<PCNRateSummary[], Error> =>
   useQuery({
     queryKey: QK.PCN_RATE_SUMMARY,
