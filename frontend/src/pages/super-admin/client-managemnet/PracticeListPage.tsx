@@ -10,6 +10,7 @@ import {
   usePractices, useCreatePractice, useUpdatePractice, useDeletePractice,
 } from "../../../hooks/usePractice";
 import { usePCNs } from "../../../hooks/usePCN";
+import { useICBs } from "../../../hooks/useICB";
 import { useTerminology } from "../../../hooks/useTerminology";
 import { useDocumentGroups } from "../../../hooks/useCompliance";
 import DataTable from "../../../components/ui/DataTable";
@@ -53,11 +54,13 @@ export default function PracticeListPage() {
 
   const { data: practiceData, isLoading, isFetching } = usePractices();
   const { data: pcnData }   = usePCNs();
+  const { data: icbData }   = useICBs();
   const { pcnLabel }        = useTerminology();
   const { data: groupData } = useDocumentGroups({ active: true });
 
   const practices: any[] = practiceData?.practices || [];
   const pcns: any[]      = pcnData?.pcns           || [];
+  const icbs: any[]      = icbData?.icbs           || [];
   const groups: any[]    = groupData?.groups       || [];
 
   const createPractice = useCreatePractice();
@@ -325,6 +328,7 @@ export default function PracticeListPage() {
           key={modal === "add" ? "practice-add" : `practice-${(modal as ExistingPractice)._id}`}
           existing={modal === "add" ? null : (modal as ExistingPractice)}
           pcns={pcns}
+          icbs={icbs}
           groups={groups}
           onClose={() => setModal(null)}
           onSave={handleSave}

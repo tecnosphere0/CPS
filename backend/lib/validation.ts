@@ -690,24 +690,40 @@ export const updatePCNSchema = z.object({
 
 export const createPracticeSchema = z.object({
   name: z.string().trim().min(1, "Practice name is required").max(255),
-  pcn: z.string().trim().min(1, "PCN is required").max(100),
+  // pcn required for the norm; a "Direct" surgery supplies `icb` instead (enforced in the controller).
+  pcn: z.string().trim().max(100).optional(),
+  icb: z.string().trim().max(100).optional(),
+  contractType: z.string().trim().max(50).optional(),
   odsCode: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
   contacts: contactArray.optional(),
   decisionMakers: contactArray.optional(),
   financeContacts: contactArray.optional(),
   clinicalSystem: z.string().trim().max(100).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
+}).superRefine((data, ctx) => {
+  // §10.1: a "Direct" surgery needs an ICB; every other practice needs a PCN. Enforced
+  // at the validation layer so the rejection keeps the standard VALIDATION_ERROR shape.
+  const isDirect = String(data.contractType || "").trim().toLowerCase() === "direct";
+  if (isDirect) {
+    if (!data.icb) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["icb"], message: "A Direct surgery must be linked to an ICB" });
+  } else if (!data.pcn) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["pcn"], message: "PCN is required" });
+  }
 });
 
 export const updatePracticeSchema = z.object({
   name: z.string().trim().max(255).optional(),
   pcn: z.string().trim().max(100).optional(),
+  icb: z.string().trim().max(100).optional(),
+  contractType: z.string().trim().max(50).optional(),
   odsCode: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
   contacts: contactArray.optional(),
   decisionMakers: contactArray.optional(),
   financeContacts: contactArray.optional(),
   clinicalSystem: z.string().trim().max(100).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
   isActive: z.boolean().optional(),
 });
 

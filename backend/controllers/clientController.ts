@@ -1382,15 +1382,25 @@ export const createPractice = async (req: Request, res: Response) => {
   try {
     delete req.body.hubspotSyncEnabled;
       delete req.body.approvalStatus;
-      const { name, pcn } = req.body;
+      const { name, pcn, icb, contractType } = req.body;
     if (!name?.trim()) return res.status(400).json({ message: "Practice name is required" });
-    if (!pcn)          return res.status(400).json({ message: "PCN is required" });
-    // CLI 01: a Practice must link to an EXISTING PCN (an INT is a renamed PCN, same record
-    // type). Looking the id up in the PCN bucket inherently rejects ICB / Federation /
-    // non-existent ids, which is the intended refusal.
-    // @ts-ignore
-    const parentPcn = await PCN.findById(pcn).lean();
-    if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
+
+    // §10.1 hierarchy:
+    //  - A "Direct" surgery attaches DIRECTLY under an ICB (no PCN parent).
+    //  - Every other practice must link to an EXISTING PCN (an INT is a renamed PCN,
+    //    same record type). Looking the id up in the PCN bucket inherently rejects
+    //    ICB / Federation / non-existent ids — the intended refusal.
+    const isDirect = String(contractType || "").trim().toLowerCase() === "direct";
+    if (isDirect) {
+      if (!icb) return res.status(400).json({ message: "A Direct surgery must be linked to an ICB" });
+      const parentIcb = await ICB.findById(icb).lean();
+      if (!parentIcb) return res.status(400).json({ message: "Direct surgery must be linked to an existing ICB" });
+    } else {
+      if (!pcn) return res.status(400).json({ message: "PCN is required" });
+      // @ts-ignore
+      const parentPcn = await PCN.findById(pcn).lean();
+      if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
+    }
     const payload  = normalizeComplianceGroup(req.body);
     // @ts-ignore
     const practice = await Practice.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });

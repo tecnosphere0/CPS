@@ -24,6 +24,8 @@ export interface ExistingPractice {
   xeroCategory?: string;
   patientListSize?: string | number;
   notes?: string;
+  icb?: any;
+  annualSpend?: string | number;
 }
 
 export interface PracticeForm {
@@ -37,6 +39,8 @@ export interface PracticeForm {
   fte: string;
   contractType: string;
   pcn: string;
+  icb: string;
+  annualSpend: string;
   odsCode: string;
   xeroCode: string;
   xeroCategory: string;
@@ -45,6 +49,7 @@ export interface PracticeForm {
 interface PracticeModalProps {
   existing: ExistingPractice | null;
   pcns: any[];
+  icbs?: any[];
   groups: any[];
   onClose: () => void;
   onSave: (form: PracticeForm) => Promise<void>;
@@ -67,6 +72,8 @@ const F: React.FC<FProps> = ({ label, children }) => (
 const buildPracticeForm = (existing?: ExistingPractice | null): PracticeForm => ({
   name:            existing?.name                                                              || "",
   pcn:             existing?.client?._id || existing?.client || existing?.pcn?._id || existing?.pcn || "",
+  icb:             existing?.icb?._id || existing?.icb || "",
+  annualSpend:     existing?.annualSpend != null ? String(existing.annualSpend) : "",
   complianceGroup: Array.isArray(existing?.complianceGroup) ? existing.complianceGroup.map((g: any) => g._id || g) : (existing?.complianceGroup?._id ? [existing.complianceGroup._id] : (existing?.complianceGroup ? [existing.complianceGroup] : [])),
   odsCode:         existing?.odsCode                                                           || "",
   address:         existing?.address                                                           || "",
@@ -82,7 +89,7 @@ const buildPracticeForm = (existing?: ExistingPractice | null): PracticeForm => 
 
 /* ─── Modal ───────────────────────────────────────────────────────────────── */
 
-const PracticeModal: React.FC<PracticeModalProps> = ({ existing, pcns, groups, onClose, onSave }) => {
+const PracticeModal: React.FC<PracticeModalProps> = ({ existing, pcns, icbs = [], groups, onClose, onSave }) => {
   const [form, setForm]     = useState<PracticeForm>(() => buildPracticeForm(existing));
   const [saving, setSaving] = useState(false);
   const [error, setError]   = useState("");
@@ -92,7 +99,12 @@ const PracticeModal: React.FC<PracticeModalProps> = ({ existing, pcns, groups, o
 
   const handle = async () => {
     if (!form.name.trim()) { setError("Practice name is required"); return; }
-    if (!form.pcn)         { setError(`${pcnLabel} / Client is required`);  return; }
+    // §10.1: a "Direct" surgery attaches to an ICB; every other practice needs a PCN/Client.
+    if (form.contractType === "Direct") {
+      if (!form.icb) { setError("A Direct surgery must be linked to an ICB"); return; }
+    } else if (!form.pcn) {
+      setError(`${pcnLabel} / Client is required`); return;
+    }
     setSaving(true); setError("");
     try   { await onSave(form); onClose(); }
     catch (e: any) { setError(e?.response?.data?.message || e?.message || "Failed to save practice. Please try again."); }
@@ -134,14 +146,25 @@ return (
         <F label="Practice Name *">{input("name", "e.g. Pendleton Medical Centre")}</F>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <F label={`${pcnLabel} / Client *`}>
-            <select value={form.pcn} autoComplete="off"
-              onChange={(e) => setForm((c) => ({ ...c, pcn: e.target.value }))}
-              className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] focus:border-blue-400 focus:outline-none">
-              <option value="">Select {pcnLabel} / Client…</option>
-              {pcns.map((pcn) => <option key={pcn._id} value={pcn._id}>{pcn.name}</option>)}
-            </select>
-          </F>
+          {form.contractType === "Direct" ? (
+            <F label="ICB (Direct surgery) *">
+              <select value={form.icb} autoComplete="off"
+                onChange={(e) => setForm((c) => ({ ...c, icb: e.target.value }))}
+                className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] focus:border-blue-400 focus:outline-none">
+                <option value="">Select ICB…</option>
+                {icbs.map((icb) => <option key={icb._id} value={icb._id}>{icb.name}</option>)}
+              </select>
+            </F>
+          ) : (
+            <F label={`${pcnLabel} / Client *`}>
+              <select value={form.pcn} autoComplete="off"
+                onChange={(e) => setForm((c) => ({ ...c, pcn: e.target.value }))}
+                className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] focus:border-blue-400 focus:outline-none">
+                <option value="">Select {pcnLabel} / Client…</option>
+                {pcns.map((pcn) => <option key={pcn._id} value={pcn._id}>{pcn.name}</option>)}
+              </select>
+            </F>
+          )}
           <F label="ODS Code">{input("odsCode", "P84001")}</F>
         </div>
 
@@ -198,7 +221,10 @@ return (
           </F>
         </div>
 
-        <F label="Patient List Size">{input("patientListSize", "0", "number")}</F>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <F label="Patient List Size">{input("patientListSize", "0", "number")}</F>
+          <F label="Annual Spend (£)">{input("annualSpend", "0", "number")}</F>
+        </div>
 
         <F label="Notes">
           <textarea value={form.notes} autoComplete="off" spellCheck={false} rows={3}

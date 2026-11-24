@@ -100,4 +100,36 @@ describe("Module 02 — annual spend + hierarchy", () => {
       .set("Authorization", bearer(token)).send({ name: "Good Practice", pcn: pcnId });
     expect(res.status).toBe(201);
   });
+
+  // ── Practice annual spend + Direct surgery placement ─────────────────────────
+  it("accepts a typed-in annualSpend on a Practice and rejects a negative one", async () => {
+    const pcnId = idOf((await createPCN({ name: "PCN for Practice spend", icb: icbId })).body.pcn);
+    const create = await request(app).post("/api/clients/practice")
+      .set("Authorization", bearer(token)).send({ name: "Spend Practice", pcn: pcnId, annualSpend: 30000 });
+    expect(create.status).toBe(201);
+    expect(Number(create.body.practice.annualSpend)).toBe(30000);
+
+    const bad = await request(app).put(`/api/clients/practice/${idOf(create.body.practice)}`)
+      .set("Authorization", bearer(token)).send({ annualSpend: -1 });
+    expect(bad.status).toBe(400);
+  });
+
+  it("attaches a Direct surgery directly under an ICB", async () => {
+    const res = await request(app).post("/api/clients/practice")
+      .set("Authorization", bearer(token)).send({ name: "Direct Surgery", contractType: "Direct", icb: icbId });
+    expect(res.status).toBe(201);
+    expect(String(res.body.practice.icb)).toBe(icbId);
+  });
+
+  it("rejects a Direct surgery without an ICB (400)", async () => {
+    const res = await request(app).post("/api/clients/practice")
+      .set("Authorization", bearer(token)).send({ name: "Direct No ICB", contractType: "Direct" });
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects a Direct surgery pointing at a non-existent ICB (400)", async () => {
+    const res = await request(app).post("/api/clients/practice")
+      .set("Authorization", bearer(token)).send({ name: "Direct Bad ICB", contractType: "Direct", icb: "00000000-0000-0000-0000-000000000000" });
+    expect(res.status).toBe(400);
+  });
 });
