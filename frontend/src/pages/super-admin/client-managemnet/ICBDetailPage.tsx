@@ -182,7 +182,10 @@ export default function ICBDetailPage() {
     const fedCount = icb.summary?.federationCount ?? (icb.federations?.length || 0);
     const pcnCount = icb.summary?.pcnCount ?? (icb.pcns?.length || 0);
     const practiceCount = icb.summary?.practiceCount ?? (icb.pcns?.reduce((s: number, p: any) => s + (p.practices?.length || 0), 0) || 0);
-    const totalSpend = icb.summary?.totalAnnualSpend ?? (icb.pcns?.reduce((s: number, p: any) => s + (Number(p.annualSpend) || 0), 0) || 0);
+    // §10.1 roll-up (rule b): backend-computed total = Σ PCN totals + Σ Direct practices.
+    const totalSpend = icb.spendRollup
+      ?? icb.summary?.totalAnnualSpend
+      ?? (icb.pcns?.reduce((s: number, p: any) => s + (Number(p.spendRollup ?? p.annualSpend) || 0), 0) || 0);
     const contractBreakdown = (icb.pcns || []).reduce((acc: any, pcn: any) => {
       if (pcn.contractType) acc[pcn.contractType] = (acc[pcn.contractType] || 0) + 1;
       return acc;
@@ -248,7 +251,7 @@ export default function ICBDetailPage() {
               { label: "Federations", value: fedCount,                                                color: "bg-indigo-50 text-indigo-700", icon: Layers      },
               { label: pcnLabelPlural, value: pcnCount,                                               color: "bg-purple-50 text-purple-700", icon: Network     },
               { label: "Practices",   value: practiceCount,                                           color: "bg-teal-50 text-teal-700",     icon: Stethoscope },
-              { label: "Total Spend", value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700",  icon: DollarSign  },
+              { label: "Spend (roll-up)", value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700",  icon: DollarSign  },
             ].map(s => {
               const Icon = s.icon;
               return (
@@ -351,7 +354,8 @@ export default function ICBDetailPage() {
       Mixed:  "bg-purple-50 text-purple-700 border-purple-200",
     };
 
-    const totalSpend    = pcns.reduce((s: number, p: any) => s + (Number(p.annualSpend) || 0), 0);
+    // §10.1 roll-up: sum of per-PCN totals (PCN own spend + its practices).
+    const totalSpend    = pcns.reduce((s: number, p: any) => s + (Number(p.spendRollup ?? p.annualSpend) || 0), 0);
     const totalPractices = pcns.reduce((s: number, p: any) => s + (p.practices?.length || 0), 0);
 
     return (
@@ -362,7 +366,7 @@ export default function ICBDetailPage() {
             {[
               { label: `Total ${pcnLabelPlural}`, value: pcns.length,                                       color: "bg-purple-50 text-purple-700" },
               { label: "Total Practices", value: totalPractices,                                          color: "bg-teal-50 text-teal-700"     },
-              { label: "Total Spend",     value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700"   },
+              { label: "Spend (roll-up)", value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700"   },
             ].map(s => (
               <div key={s.label} className={`rounded-xl px-3 py-2.5 text-center ${s.color}`}>
                 <p className="text-lg font-bold">{s.value}</p>
@@ -408,9 +412,9 @@ export default function ICBDetailPage() {
                       <span className="text-xs text-slate-400">
                         {practiceCount} practice{practiceCount !== 1 ? "s" : ""}
                       </span>
-                      {pcn.annualSpend > 0 && (
-                        <span className="text-xs font-semibold text-green-600">
-                          £{Number(pcn.annualSpend).toLocaleString()}
+                      {(Number(pcn.spendRollup ?? pcn.annualSpend) || 0) > 0 && (
+                        <span className="text-xs font-semibold text-green-600" title="Roll-up: PCN + its practices">
+                          £{Number(pcn.spendRollup ?? pcn.annualSpend).toLocaleString()} <span className="font-normal opacity-70">roll-up</span>
                         </span>
                       )}
                       {pcn.xeroCode && (

@@ -14,6 +14,7 @@ import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
 import { normalizeId } from '../lib/ids.js';
 import { renderMergeFields, stripKnownMergeTokens } from '../lib/mergeFields.js';
+import { pcnSpendRollup, parentSpendRollup } from '../lib/spendRollup.js';
 import { uploadBufferToStorage } from '../services/storageService.js';
 import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
@@ -900,31 +901,40 @@ export const getICBById = async (req: Request, res: Response) => {
     const icb = await ICB.findById(req.params.id).lean();
     if (!icb) return res.status(404).json({ message: "ICB not found" });
 
-    const [federations, pcnsRaw] = await Promise.all([
+    const [federations, pcnsRaw, directPractices] = await Promise.all([
       Federation.find({ icb: req.params.id, isActive: true }).select("name type notes").sort({ name: 1 }).lean(),
       PCN.find({ icb: req.params.id, isActive: true })
         .populate("federation", "name type")
-        .select("name contractType hourlyRate contractStartDate federation xeroCode")
+        .select("name contractType hourlyRate annualSpend contractStartDate federation xeroCode")
         .sort({ name: 1 }).lean(),
+      // §10.1: Direct practices attach straight to the ICB (no PCN parent).
+      Practice.find({ icb: req.params.id, isActive: true })
+        .select("name odsCode fte contractType annualSpend pcn icb").lean(),
     ]);
 
-    const practicesByPCN = {};
+    const practicesByPCN: Record<string, any[]> = {};
     if (pcnsRaw.length > 0) {
       // @ts-ignore
       const allPractices = await Practice.find({ pcn: { $in: pcnsRaw.map(p => p._id) }, isActive: true })
-        .select("name odsCode fte contractType pcn").lean();
+        .select("name odsCode fte contractType annualSpend pcn").lean();
       for (const pr of allPractices) {
         const key = String(pr.pcn);
-        // @ts-ignore
         if (!practicesByPCN[key]) practicesByPCN[key] = [];
-        // @ts-ignore
         practicesByPCN[key].push(pr);
       }
     }
 
-    // @ts-ignore
-    const pcns = pcnsRaw.map(pcn => ({ ...pcn, practices: practicesByPCN[String(pcn._id)] || [] }));
-    res.json({ icb: { ...icb, federations, pcns } });
+    const pcns = pcnsRaw.map((pcn: any) => {
+      const practices = practicesByPCN[String(pcn._id)] || [];
+      return { ...pcn, practices, spendRollup: pcnSpendRollup(pcn, practices) };
+    });
+
+    // Direct practices = those linked to the ICB with no PCN parent (avoid double-count).
+    const directOnly = directPractices.filter((p: any) => !p.pcn);
+    // §10.1 rule (b): ICB roll-up = Σ PCN totals + Σ Direct practices (computed, not stored).
+    const spendRollup = parentSpendRollup(pcns.map((p: any) => p.spendRollup), directOnly);
+
+    res.json({ icb: { ...icb, federations, pcns, directPractices: directOnly, spendRollup } });
   } catch (err) {
     // @ts-ignore
     console.error("getICBById ERROR:", err.message);
@@ -984,6 +994,35 @@ export const getFederations = async (req: Request, res: Response) => {
     // @ts-ignore
     if (req.query.icb) filter.icb = req.query.icb;
     const federations = await Federation.find(filter).populate("icb", "name region").sort({ name: 1 }).lean();
+
+    // §10.1 rule (b): Federation roll-up = Σ its PCNs' totals (PCN own spend + its practices).
+    if (federations.length > 0) {
+      // @ts-ignore
+      const fedIds = federations.map((f) => f._id);
+      const pcns = await PCN.find({ federation: { $in: fedIds }, isActive: true })
+        .select("annualSpend federation").lean();
+      const practicesByPCN: Record<string, any[]> = {};
+      if (pcns.length > 0) {
+        // @ts-ignore
+        const practices = await Practice.find({ pcn: { $in: pcns.map((p) => p._id) }, isActive: true })
+          .select("annualSpend pcn").lean();
+        for (const pr of practices) {
+          const key = String(pr.pcn);
+          (practicesByPCN[key] ||= []).push(pr);
+        }
+      }
+      const rollupByFed: Record<string, number> = {};
+      for (const pcn of pcns) {
+        const total = pcnSpendRollup(pcn, practicesByPCN[String(pcn._id)] || []);
+        const fedKey = String(pcn.federation || "");
+        rollupByFed[fedKey] = (rollupByFed[fedKey] || 0) + total;
+      }
+      for (const f of federations) {
+        // @ts-ignore
+        f.spendRollup = rollupByFed[String(f._id)] || 0;
+      }
+    }
+
     res.json({ federations: sortOwnFirst(federations, req) });
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch federations" });
@@ -1058,9 +1097,11 @@ export const getPCNById = async (req: Request, res: Response) => {
     }
 
     const practices = await Practice.find({ pcn: pcn._id, isActive: true })
-      .select("name odsCode address city postcode fte contractType systemAccessNotes isActive linkedClinicians ndaSigned dsaSigned mouReceived welcomePackSent mobilisationPlanSent templateInstalled reportsImported")
+      .select("name odsCode address city postcode fte contractType annualSpend systemAccessNotes isActive linkedClinicians ndaSigned dsaSigned mouReceived welcomePackSent mobilisationPlanSent templateInstalled reportsImported")
       .lean();
     pcn.practices = practices;
+    // §10.1 rule (b): computed read-time roll-up = PCN's own typed spend + Σ practices.
+    (pcn as any).spendRollup = pcnSpendRollup(pcn, practices);
 
     // @ts-ignore
     recordView(PCN, req.params.id, req.user._id);

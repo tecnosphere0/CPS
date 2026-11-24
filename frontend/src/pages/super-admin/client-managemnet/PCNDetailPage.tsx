@@ -664,7 +664,8 @@ export default function PCNDetailPage() {
               <DetailRow label="Compliance Groups" value={selectedGroupNames} />
               <DetailRow label="Contract Type"     value={pcn.contractType} />
               <DetailRow label="Hourly Rate"       value={pcn.hourlyRate != null && pcn.hourlyRate !== "" ? `£${Number(pcn.hourlyRate).toFixed(2)}/hr` : null} />
-              <DetailRow label="Annual Spend"      value={pcn.annualSpend != null && pcn.annualSpend !== "" ? `£${Number(pcn.annualSpend).toLocaleString()}` : null} />
+              <DetailRow label="Annual Spend (typed)" value={pcn.annualSpend != null && pcn.annualSpend !== "" ? `£${Number(pcn.annualSpend).toLocaleString()}` : null} />
+              <DetailRow label="Spend (roll-up, incl. practices)" value={pcn.spendRollup != null ? `£${Number(pcn.spendRollup).toLocaleString()}` : null} />
               <DetailRow label="Xero Code"         value={pcn.xeroCode} />
               <DetailRow label="Xero Category"     value={pcn.xeroCategory} />
               <DetailRow label="Contract Start"    value={fmtDate(pcn.contractStartDate)} />
