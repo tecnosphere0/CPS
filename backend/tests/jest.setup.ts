@@ -16,10 +16,26 @@ dotenv.config();
  * clearing ONLY auth_rate_limits in cps_test. It uses its own short-lived client against
  * the test database and is strictly guarded to cps_test, so it can never touch dev/prod
  * data. It does not alter the limiter's thresholds, window, keying, or any runtime path.
+ *
+ * RELIABILITY (added): the short-lived client below is best-effort — a transient
+ * connect failure under load silently skips the truncate, leaving a later file with a
+ * tripped shared counter (the real cause of the intermittent login flakes). So, FIRST,
+ * reset via the limiter's own `resetAllFailedLogins()` using the app's already-connected
+ * pool AND its in-memory mirror. It is dynamically imported here (after the env and the
+ * app's modules are initialised) so this setup never forces an early/mis-ordered module
+ * or DB-pool load. The original short-lived-client truncate is kept intact as a fallback.
  */
 beforeAll(async () => {
   const url = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || "";
   if (!/\/cps_test(\?|$)/.test(url)) return; // safety: only ever act on cps_test
+
+  // Reliable reset via the app's own pool + in-memory mirror (cps_test-guarded above).
+  try {
+    const { resetAllFailedLogins } = await import("../middleware/authRateLimiter.js");
+    await resetAllFailedLogins();
+  } catch {
+    // fall through to the original best-effort truncate below
+  }
 
   const client = new Client({ connectionString: url });
   try {

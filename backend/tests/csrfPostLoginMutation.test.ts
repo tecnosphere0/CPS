@@ -3,11 +3,22 @@ dotenv.config();
 import request from "supertest";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
+import { resetAllFailedLogins } from "../middleware/authRateLimiter.js";
 
 const testPassword = process.env.TEST_PASSWORD || "TestPassword123!";
 
 describe("R6: CSRF Re-issuance on Login & Immediate Mutation without 403 Retry", () => {
   let superAdminUser: any;
+
+  // This suite exercises CSRF re-issuance on a single successful login — it does
+  // NOT test rate-limiting. Earlier suites can leave the shared loopback/account
+  // failed-login counter tripped; the cross-file per-file truncate is best-effort
+  // and can silently skip under load, so this suite's one login would then hit the
+  // captcha (400) instead of 200. Reset the limiter counter here (awaited, in this
+  // suite's own context) so the CSRF assertion sees a clean counter deterministically.
+  beforeEach(async () => {
+    await resetAllFailedLogins();
+  });
 
   beforeAll(async () => {
     superAdminUser = await prisma.user.findFirst({
