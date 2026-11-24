@@ -121,13 +121,13 @@ const AppRouter = () => (
 
     {/* ── Module 2 — Client Management ─────────────────── */}
     <Route path="/dashboard/super-admin/clients"
-      element={<P roles={["super_admin", "director", "ops_manager"]}><ClientsPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ClientsPage /></P>} />
     <Route path="/dashboard/super-admin/clients/icb"
-      element={<P roles={["super_admin", "ops_manager"]}><ICBListPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ICBListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/icb/:id"
-      element={<P roles={["super_admin", "ops_manager", "director"]}><ICBDetailPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ICBDetailPage /></P>} />
     <Route path="/dashboard/super-admin/clients/federation"
-      element={<P roles={["super_admin", "ops_manager"]}><FederationListPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><FederationListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/pcn"
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PCNListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/pcn/:id"
@@ -138,7 +138,7 @@ const AppRouter = () => (
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PracticeDetailPage /></P>} />
 
     <Route path="/dashboard/super-admin/rate-history"
-      element={<P roles={["super_admin", "director", "finance"]}><RateHistoryPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><RateHistoryPage /></P>} />
 
     {/* ── Email Templates (CLI 08) — provisional admin group, BLOCKED on CPS §10.3/§10.11 ── */}
     <Route path="/dashboard/super-admin/clients/email-templates"

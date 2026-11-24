@@ -3,13 +3,10 @@
  *
  * CRUD + render for reusable email templates (scope: PCN | Practice | Surgery).
  *
- * RBAC — PROVISIONAL, BLOCKED on CPS §10.3 + §10.11:
- *   create/update/delete and read/render are all guarded by the EXISTING
- *   client-management admin write group (super_admin, director, ops_manager) —
- *   the same group that guards createICB / createPCN / createPractice and the
- *   mass-email send. The exact set of roles permitted to create/edit templates is
- *   a pending CPS decision; this guard is a reuse of the existing group, NOT a new
- *   or changed role. Do not relax without CPS confirmation.
+ * RBAC — finalized per §10.3:
+ *   create / update / delete / render → super_admin, director, ops_manager.
+ *   read (list / get)                 → the same group plus finance (read-only).
+ *   compliance_training and all other roles have no access.
  */
 
 import { Router } from "express";
@@ -36,8 +33,9 @@ import {
 
 const router = Router();
 
-// Provisional admin group (see header note). Mirrors clientRoutes' `admin`.
-const admin = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];
+// Manage group (create/update/delete/render) and read group (adds finance, read-only).
+const admin    = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];
+const adminFin = [verifyToken, allowRoles("super_admin", "director", "ops_manager", "finance")];
 
 /**
  * @swagger
@@ -46,8 +44,8 @@ const admin = [verifyToken, allowRoles("super_admin", "director", "ops_manager")
  *     description: Reusable email templates (PCN / Practice / Surgery) with merge fields
  */
 
-router.get("/", ...admin, validateQuery(emailTemplateListQuerySchema), listEmailTemplates);
-router.get("/:id", ...admin, validateParams(idParamSchema), getEmailTemplate);
+router.get("/", ...adminFin, validateQuery(emailTemplateListQuerySchema), listEmailTemplates);
+router.get("/:id", ...adminFin, validateParams(idParamSchema), getEmailTemplate);
 router.post("/", ...admin, validateBody(createEmailTemplateSchema), createEmailTemplate);
 router.post(
   "/:id/render",

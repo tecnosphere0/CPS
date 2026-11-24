@@ -661,6 +661,22 @@ export const updateClientFacingData = async (req: Request, res: Response) => {
 /* ══════════════════════════════════════════════════════════════════
    HIERARCHY
 ══════════════════════════════════════════════════════════════════ */
+/**
+ * §10.3: for an ops_manager, surface the clients they own (createdBy === their id)
+ * first in list responses. No-op for every other role. Stable (preserves the existing
+ * name ordering within the "mine" and "others" partitions).
+ */
+const sortOwnFirst = <T extends { createdBy?: any }>(arr: T[], req: Request): T[] => {
+  // @ts-ignore — req.user populated by verifyToken
+  const role = String(req.user?.role || "").toLowerCase().trim();
+  // @ts-ignore
+  const me = String(req.user?._id || "");
+  if (role !== "ops_manager" || !me || !Array.isArray(arr)) return arr;
+  const mine = arr.filter((x) => String(x?.createdBy || "") === me);
+  const others = arr.filter((x) => String(x?.createdBy || "") !== me);
+  return [...mine, ...others];
+};
+
 export const getHierarchy = async (req: Request, res: Response) => {
   try {
     const [icbs, federationsRaw, pcnsRaw, practices] = await Promise.all([
@@ -782,7 +798,7 @@ export const getPCNs = async (req: Request, res: Response) => {
       return { ...pcn, federation };
     });
 
-    res.json({ pcns });
+    res.json({ pcns: sortOwnFirst(pcns, req) });
   } catch (err) {
     // @ts-ignore
     console.error("getPCNs ERROR:", err.message);
@@ -794,7 +810,7 @@ export const getPCNs = async (req: Request, res: Response) => {
 export const getICBs = async (req: Request, res: Response) => {
   try {
     const icbs = await ICB.find({ isActive: true }).sort({ name: 1 }).lean();
-    res.json({ icbs });
+    res.json({ icbs: sortOwnFirst(icbs, req) });
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch ICBs" });
   }
@@ -888,7 +904,7 @@ export const getFederations = async (req: Request, res: Response) => {
     // @ts-ignore
     if (req.query.icb) filter.icb = req.query.icb;
     const federations = await Federation.find(filter).populate("icb", "name region").sort({ name: 1 }).lean();
-    res.json({ federations });
+    res.json({ federations: sortOwnFirst(federations, req) });
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch federations" });
   }
@@ -1306,7 +1322,7 @@ export const getPractices = async (req: Request, res: Response) => {
       client: p.pcn ?? null,
     }));
 
-    res.json({ practices: normalized });
+    res.json({ practices: sortOwnFirst(normalized, req) });
   } catch (err) {
     // @ts-ignore
     console.error("getPractices ERROR:", err.message);
