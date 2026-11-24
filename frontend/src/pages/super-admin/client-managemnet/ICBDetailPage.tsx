@@ -167,6 +167,7 @@ export default function ICBDetailPage() {
       name:   icb.name   || "",
       region: icb.region || "",
       code:   icb.code   || "",
+      status: icb.status || "Active",
       notes:  icb.notes  || "",
     });
     const set = (k: keyof typeof form) => (v: string) => setForm(f => ({ ...f, [k]: v }));
@@ -209,6 +210,14 @@ export default function ICBDetailPage() {
               <EditRow label="ICB Name"  value={form.name}   onChange={set("name")} />
               <EditRow label="Region"    value={form.region} onChange={set("region")} />
               <EditRow label="Code"      value={form.code}   onChange={set("code")} />
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 py-2.5 border-b border-slate-50">
+                <label htmlFor="icb-status" className="text-xs font-bold text-slate-400 uppercase tracking-wider sm:w-36 shrink-0">Status</label>
+                <select id="icb-status" value={form.status} onChange={e => set("status")(e.target.value)}
+                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:border-blue-400 transition-all">
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
               <div className="pt-3">
                 <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-1.5">Notes</span>
                 <textarea rows={3} value={form.notes} onChange={e => set("notes")(e.target.value)}
@@ -220,6 +229,7 @@ export default function ICBDetailPage() {
               <DetailRow label="ICB Name" value={icb.name}   />
               <DetailRow label="Region"   value={icb.region} />
               <DetailRow label="Code"     value={icb.code}   />
+              <DetailRow label="Status"   value={icb.status || "Active"} />
               {icb.notes && (
                 <div className="pt-4 mt-2 border-t border-slate-50">
                   <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Notes</p>

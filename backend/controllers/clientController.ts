@@ -876,7 +876,7 @@ export const updateICB = async (req: Request, res: Response) => {
     // Persist only the fields actually sent, so a contacts-only update doesn't blank
     // name/region/code. §10.2: contacts / decisionMakers / financeContacts included.
     const update: Record<string, any> = {};
-    for (const f of ["name", "region", "code", "notes", "isActive", "website", "contacts", "decisionMakers", "financeContacts"]) {
+    for (const f of ["name", "region", "code", "notes", "isActive", "website", "status", "contacts", "decisionMakers", "financeContacts"]) {
       if (Object.prototype.hasOwnProperty.call(req.body, f)) update[f] = (req.body as any)[f];
     }
     const icb = await ICB.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });

@@ -609,12 +609,17 @@ export const clientContactSchema = z.object({
 
 const contactArray = z.array(clientContactSchema);
 
+// §10.2: ICB record status (approved enumerated values).
+export const ICB_STATUSES = ["Active", "Inactive"] as const;
+const icbStatus = z.enum(ICB_STATUSES, { message: "status must be Active or Inactive" });
+
 export const createICBSchema = z.object({
   name: z.string().trim().min(1, "ICB name is required").max(255),
   region: z.string().trim().max(100).optional(),
   code: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
   website: z.string().trim().max(500).optional(),
+  status: icbStatus.optional(),
   contacts: contactArray.optional(),
   decisionMakers: contactArray.optional(),
   financeContacts: contactArray.optional(),
@@ -626,6 +631,7 @@ export const updateICBSchema = z.object({
   code: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
   website: z.string().trim().max(500).optional(),
+  status: icbStatus.optional(),
   contacts: contactArray.optional(),
   decisionMakers: contactArray.optional(),
   financeContacts: contactArray.optional(),

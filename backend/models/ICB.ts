@@ -25,6 +25,7 @@ const ICB = createModel({
     website:  "",        // NEW: NHS ICB website URL
 
     // ── Meta ───────────────────────────────────────────────
+    status:   "Active",  // §10.2: "Active" | "Inactive"
     notes:    "",
     isActive: true,
     createdBy: null,

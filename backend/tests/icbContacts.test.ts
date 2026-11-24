@@ -132,6 +132,19 @@ describe("Module 02 / §10.2: ICB contacts, decision makers, finance contacts", 
     expect((await request(app).put(`/api/clients/icb/${adminIcb}/decision-makers`).set("Authorization", bearer(tok.compliance_training)).send({ decisionMakers: [SAMPLE] })).status).toBe(403);
   });
 
+  // ── ICB status (Active | Inactive) ──────────────────────────────────────────
+  it("sets and reads the ICB status, and rejects an invalid value", async () => {
+    const set = await request(app).put(`/api/clients/icb/${opsIcb}`)
+      .set("Authorization", bearer(tok.ops_manager)).send({ status: "Inactive" });
+    expect(set.status).toBe(200);
+    const get = await request(app).get(`/api/clients/icb/${opsIcb}`).set("Authorization", bearer(tok.ops_manager));
+    expect(get.body.icb.status).toBe("Inactive");
+
+    const bad = await request(app).put(`/api/clients/icb/${opsIcb}`)
+      .set("Authorization", bearer(tok.ops_manager)).send({ status: "Archived" });
+    expect(bad.status).toBe(400);
+  });
+
   // ── Federation (exists as a record type) — same shape works ──────────────────
   it("Federation decision makers use the same endpoint/shape", async () => {
     const fed = await request(app).post("/api/clients/federation")
