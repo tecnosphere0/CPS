@@ -21,8 +21,10 @@ const Federation = createModel({
     type: "",            // "federation" | "INT" (Integrated Neighbourhood Team)
     icb:  null,
 
-    // ── Contacts ───────────────────────────────────────────
-    contacts: [],        // NEW: [{ name, role, email, phone, type }]
+    // ── Contacts (§10.2: one shape { name, role, email, phone, type }) ──
+    contacts:        [],
+    decisionMakers:  [],
+    financeContacts: [],
     website:  "",        // NEW
     address:  "",        // NEW
 

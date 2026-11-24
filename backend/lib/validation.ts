@@ -595,11 +595,29 @@ export const restrictClinicianSchema = z.object({
 
 // ─── BATCH B: CLIENTS, COMPLIANCE, INTEGRATIONS ─────────────────────────────
 
+// §10.2: ONE contact shape for contacts, decision makers and finance contacts at
+// every client level. name required; email validated if present; role/phone/type free.
+export const clientContactSchema = z.object({
+  _id:   z.string().trim().max(100).optional(),
+  id:    z.string().trim().max(100).optional(),
+  name:  z.string().trim().min(1, "Contact name is required").max(255),
+  role:  z.string().trim().max(150).optional(),
+  email: z.union([z.string().trim().email("Invalid contact email").max(255), z.literal("")]).optional(),
+  phone: z.string().trim().max(50).optional(),
+  type:  z.string().trim().max(60).optional(),
+}).passthrough();
+
+const contactArray = z.array(clientContactSchema);
+
 export const createICBSchema = z.object({
   name: z.string().trim().min(1, "ICB name is required").max(255),
   region: z.string().trim().max(100).optional(),
   code: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  website: z.string().trim().max(500).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
 });
 
 export const updateICBSchema = z.object({
@@ -607,6 +625,10 @@ export const updateICBSchema = z.object({
   region: z.string().trim().max(100).optional(),
   code: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  website: z.string().trim().max(500).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -615,6 +637,9 @@ export const createFederationSchema = z.object({
   icb: z.string().trim().max(100).optional(),
   type: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
 });
 
 export const updateFederationSchema = z.object({
@@ -622,6 +647,10 @@ export const updateFederationSchema = z.object({
   icb: z.string().trim().max(100).optional(),
   type: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
+  isActive: z.boolean().optional(),
 });
 
 export const createPCNSchema = z.object({
@@ -631,8 +660,9 @@ export const createPCNSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
   tags: z.array(z.string()).optional(),
   priority: z.string().trim().max(50).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clientFacingData: z.record(z.string(), z.any()).optional(),
 });
 
@@ -643,8 +673,9 @@ export const updatePCNSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
   tags: z.array(z.string()).optional(),
   priority: z.string().trim().max(50).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clientFacingData: z.record(z.string(), z.any()).optional(),
   isActive: z.boolean().optional(),
 });
@@ -654,8 +685,9 @@ export const createPracticeSchema = z.object({
   pcn: z.string().trim().min(1, "PCN is required").max(100),
   odsCode: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clinicalSystem: z.string().trim().max(100).optional(),
 });
 
@@ -664,8 +696,9 @@ export const updatePracticeSchema = z.object({
   pcn: z.string().trim().max(100).optional(),
   odsCode: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clinicalSystem: z.string().trim().max(100).optional(),
   isActive: z.boolean().optional(),
 });
@@ -694,11 +727,11 @@ export const updateContactHistorySchema = z.object({
 });
 
 export const decisionMakersSchema = z.object({
-  decisionMakers: z.array(z.record(z.string(), z.any())),
+  decisionMakers: z.array(clientContactSchema),
 });
 
 export const financeContactsSchema = z.object({
-  financeContacts: z.array(z.record(z.string(), z.any())),
+  financeContacts: z.array(clientContactSchema),
 });
 
 export const toggleRestrictedSchema = z.object({

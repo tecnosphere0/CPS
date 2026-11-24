@@ -46,7 +46,7 @@ const Practice = createModel({
     restrictedClinicians: [],
 
     // ── System access ──────────────────────────────────────
-    systemAccess:      [], // [{ system, code, status, grantedAt, notes }]
+    systemAccess:      [], // §10.2 shape: [{ system, accessLevel, status, notes }]
     systemAccessNotes: "",
 
     // ── Contract ───────────────────────────────────────────

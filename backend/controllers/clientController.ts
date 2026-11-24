@@ -198,10 +198,14 @@ const getEntityModelByType = (entityType) => {
 };
 
 // @ts-ignore
-const getPCNOrPracticeModel = (entityType) => {
-  if (entityType === "PCN")      return PCN;
-  if (entityType === "Practice") return Practice;
-  const error = new Error("entityType must be PCN or Practice for this endpoint");
+// §10.2: contacts / decision-makers / finance-contacts live on every client level
+// (ICB, Federation, PCN, Practice) with the same shape, so the resolver accepts all four.
+const getContactableModel = (entityType) => {
+  if (entityType === "ICB")        return ICB;
+  if (entityType === "Federation") return Federation;
+  if (entityType === "PCN")        return PCN;
+  if (entityType === "Practice")   return Practice;
+  const error = new Error("entityType must be ICB, Federation, PCN or Practice for this endpoint");
   // @ts-ignore
   error.statusCode = 400;
   throw error;
@@ -258,7 +262,7 @@ export const getReportingArchive = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const { month, year } = req.query;
@@ -293,7 +297,7 @@ export const addToReportingArchive = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const entity = await Model.findById(entityId).lean();
@@ -362,7 +366,7 @@ export const deleteFromReportingArchive = async (req: Request, res: Response) =>
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
     const { reportId } = req.params;
 
@@ -478,7 +482,7 @@ export const getDecisionMakers = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const entity = await Model.findById(entityId)
@@ -499,7 +503,7 @@ export const updateDecisionMakers = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const { decisionMakers } = req.body;
@@ -541,7 +545,7 @@ export const getFinanceContacts = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const entity = await Model.findById(entityId)
@@ -562,7 +566,7 @@ export const updateFinanceContacts = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const { financeContacts } = req.body;
@@ -869,12 +873,13 @@ export const createICB = async (req: Request, res: Response) => {
 
 export const updateICB = async (req: Request, res: Response) => {
   try {
-    const { name, region, code, notes, isActive } = req.body;
-    const icb = await ICB.findByIdAndUpdate(
-      req.params.id,
-      { name, region, code, notes, ...(isActive !== undefined && { isActive }) },
-      { new: true, runValidators: true }
-    );
+    // Persist only the fields actually sent, so a contacts-only update doesn't blank
+    // name/region/code. §10.2: contacts / decisionMakers / financeContacts included.
+    const update: Record<string, any> = {};
+    for (const f of ["name", "region", "code", "notes", "isActive", "website", "contacts", "decisionMakers", "financeContacts"]) {
+      if (Object.prototype.hasOwnProperty.call(req.body, f)) update[f] = (req.body as any)[f];
+    }
+    const icb = await ICB.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
     if (!icb) return res.status(404).json({ message: "ICB not found" });
     res.json({ icb, message: "ICB updated" });
   } catch (err) {
