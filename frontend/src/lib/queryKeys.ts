@@ -28,6 +28,7 @@ export const QK = {
   PCN:              (id: string | number) => ["pcns", id] as QueryKeyArray,
   PCN_ROLLUP:       (id: string | number) => ["pcns", id, "rollup"] as QueryKeyArray,
   PCN_MEETINGS:     (id: string | number) => ["pcns", id, "meetings"] as QueryKeyArray,
+  MEETING_TRACKER:  (params: Record<string, unknown> = {}) => ["pcns", "meetings-tracker", params] as QueryKeyArray,
   PCN_RATE_HISTORY: (id: string | number) => ["pcns", id, "rate-history"] as QueryKeyArray,
   PCN_RATE_SUMMARY: ["pcn-rate-summary"] as QueryKeyArray,
 

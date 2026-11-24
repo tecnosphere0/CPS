@@ -21,6 +21,7 @@ import {
   createPracticeSchema,
   updatePracticeSchema,
   addPCNMeetingSchema,
+  meetingTrackerQuerySchema,
   addContactHistorySchema,
   updateContactHistorySchema,
   decisionMakersSchema,
@@ -49,7 +50,7 @@ import {
   getICBs, getICBById, createICB, updateICB, deleteICB,
   getFederations, createFederation, updateFederation, deleteFederation,
   getPCNs, getPCNById, createPCN, updatePCN, deletePCN,
-  updateRestrictedClinicians, getMonthlyMeetings, upsertMonthlyMeeting, getPCNRollup,
+  updateRestrictedClinicians, getMonthlyMeetings, upsertMonthlyMeeting, getMeetingTracker, getPCNRollup,
   getPractices, getPracticeById, createPractice, updatePractice, deletePractice,
   updatePracticeRestricted, requestSystemAccess,
   getContactHistory, addContactHistory, updateContactHistory,
@@ -285,6 +286,25 @@ router.get("/pcn", ...adminFin, getPCNs);
  *         description: Forbidden
  */
 router.get("/pcn/rate-history/summary", ...adminFin, getAllPCNRateSummary);
+
+/**
+ * @swagger
+ * /api/clients/pcn/meetings-tracker:
+ *   get:
+ *     summary: Meetings tracker (§10.10) — PCNs with booked / not-booked status
+ *     tags: [Client - GET]
+ *     parameters:
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [booked, not-booked]
+ *         description: Optional filter by booked / not-booked
+ *     responses:
+ *       200:
+ *         description: Tracker rows + summary counts
+ */
+router.get("/pcn/meetings-tracker", ...adminFin, validateQuery(meetingTrackerQuerySchema), getMeetingTracker);
 
 /**
  * @swagger

@@ -727,11 +727,26 @@ export const updatePracticeSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+/**
+ * §10.10 approved meeting types. Stored as slugs; the four below are the only
+ * values accepted on write. Legacy rows (e.g. "clinician_meeting", "governance")
+ * remain readable and are displayed as-is / defaulted sensibly in the UI.
+ */
+export const MEETING_TYPES = ["monthly_review", "ad_hoc", "onboarding", "other"] as const;
+
 export const addPCNMeetingSchema = z.object({
-  date: z.string().trim().min(1, "Meeting date is required").max(50),
+  month: z.string().trim().min(1, "Month is required").max(50),
+  date: z.string().trim().max(50).optional(),
+  type: z.enum(MEETING_TYPES, { message: "Invalid meeting type" }).optional().default("other"),
+  status: z.string().trim().max(50).optional(),
   title: z.string().trim().max(255).optional(),
   notes: z.string().trim().max(2000).optional(),
   attendees: z.any().optional(),
+});
+
+/** Query filter for the §10.10 meetings tracker. */
+export const meetingTrackerQuerySchema = z.object({
+  status: z.enum(["booked", "not-booked"]).optional(),
 });
 
 export const addContactHistorySchema = z.object({

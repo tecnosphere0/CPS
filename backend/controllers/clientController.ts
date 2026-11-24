@@ -1194,6 +1194,71 @@ export const upsertMonthlyMeeting = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * §10.10 meetings tracker — lists PCNs with their meeting status so the team can
+ * see, at a glance, which clients have NO meeting booked. Meetings live only at
+ * the PCN level (the only level with a meeting store), so the tracker is PCN-scoped.
+ *  - booked      → has an upcoming meeting (date in the future, not cancelled)
+ *  - not-booked  → no upcoming meeting
+ *  - noMeeting   → the explicit "no meeting booked" flag (inverse of booked)
+ * Optional ?status=booked|not-booked filters the list. ops_manager owned-first.
+ */
+const EXCLUDED_MEETING_STATUSES = new Set(["cancelled", "not_booked"]);
+
+export const getMeetingTracker = async (req: Request, res: Response) => {
+  try {
+    const pcns = await PCN.find({ isActive: true })
+      .select("name monthlyMeetings createdBy icb federation")
+      .sort({ name: 1 })
+      .lean();
+
+    const now = Date.now();
+
+    const rows = pcns.map((p: any) => {
+      const meetings = Array.isArray(p.monthlyMeetings) ? p.monthlyMeetings : [];
+      const upcoming = meetings
+        .filter((m: any) => {
+          const t = new Date(m?.date).getTime();
+          const status = String(m?.status || "").toLowerCase();
+          return !Number.isNaN(t) && t >= now && !EXCLUDED_MEETING_STATUSES.has(status);
+        })
+        .sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+      const next = upcoming[0] || null;
+      const booked = !!next;
+
+      return {
+        _id: String(p._id),
+        id: String(p._id),
+        name: p.name,
+        createdBy: p.createdBy ?? null,
+        booked,
+        noMeeting: !booked,
+        totalMeetings: meetings.length,
+        nextMeeting: next
+          ? { date: next.date, type: next.type || "other", status: next.status || null }
+          : null,
+      };
+    });
+
+    const summary = {
+      total: rows.length,
+      booked: rows.filter((r: any) => r.booked).length,
+      notBooked: rows.filter((r: any) => !r.booked).length,
+    };
+
+    // @ts-ignore — req.query validated by meetingTrackerQuerySchema
+    const filter = String(req.query.status || "").toLowerCase();
+    let clients = rows;
+    if (filter === "booked") clients = rows.filter((r: any) => r.booked);
+    else if (filter === "not-booked") clients = rows.filter((r: any) => !r.booked);
+
+    res.json({ clients: sortOwnFirst(clients, req), summary });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to fetch meetings tracker" });
+  }
+};
+
 export const getPCNRollup = async (req: Request, res: Response) => {
   try {
     const pcn = await PCN.findById(req.params.id).populate("icb", "name region").populate("federation", "name type").lean();

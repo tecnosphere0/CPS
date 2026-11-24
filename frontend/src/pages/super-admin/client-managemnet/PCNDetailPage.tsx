@@ -226,12 +226,16 @@ const MeetingModal = ({ existing, onClose, onSave }: { existing?: any, onClose: 
   const [saving, setSaving] = useState(false);
   const set = (k: string) => (v: any) => setForm((f: any) => ({ ...f, [k]: v }));
 
+  // §10.10 — the four approved types; legacy/unknown values default sensibly to "other".
+  const MEETING_TYPES = ["monthly_review", "ad_hoc", "onboarding", "other"];
+  const normType = (t?: string) => (t && MEETING_TYPES.includes(t) ? t : t ? "other" : "monthly_review");
+
   useEffect(() => {
     if (existing) {
       setForm({
         month:     existing.month || "",
         date:      existing.date ? new Date(existing.date).toISOString().split("T")[0] : "",
-        type:      existing.type || "monthly_review",
+        type:      normType(existing.type),
         status:    existing.status || "scheduled",
         notes:     existing.notes || "",
         attendees: existing.attendees?.join(", ") || "",
@@ -281,7 +285,7 @@ const MeetingModal = ({ existing, onClose, onSave }: { existing?: any, onClose: 
           <input type="date" value={form.date} onChange={e => set("date")(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-blue-400" />
         </div>
       </div>
-      <Sel label="Meeting Type" k="type" opts={[["monthly_review","Monthly Review"],["clinician_meeting","Clinician Meeting"],["governance","Governance"],["other","Other"]]} />
+      <Sel label="Meeting Type" k="type" opts={[["monthly_review","Monthly Review"],["ad_hoc","Ad-hoc"],["onboarding","Onboarding"],["other","Other"]]} />
       <Sel label="Status" k="status" opts={[["scheduled","Scheduled"],["completed","Completed"],["cancelled","Cancelled"],["not_booked","Not Booked"]]} />
       <div>
         <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Attendees (comma separated)</label>
@@ -814,7 +818,7 @@ export default function PCNDetailPage() {
 
   const MeetingsPanel = () => {
     const meetings   = [...(pcn.monthlyMeetings||[])].sort((a: any,b: any)=>new Date(b.date||0).getTime()-new Date(a.date||0).getTime());
-    const TYPE_LABEL: Record<string, string> = { monthly_review:"Monthly Review", clinician_meeting:"Clinician Meeting", governance:"Governance", other:"Other" };
+    const TYPE_LABEL: Record<string, string> = { monthly_review:"Monthly Review", ad_hoc:"Ad-hoc", onboarding:"Onboarding", other:"Other", clinician_meeting:"Clinician Meeting", governance:"Governance" };
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3">

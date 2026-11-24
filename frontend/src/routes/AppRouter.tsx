@@ -28,6 +28,7 @@ const PracticeListPage = lazy(() => import("../pages/super-admin/client-managemn
 const PracticeDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/PracticeDetailPage"));
 const RateHistoryPage = lazy(() => import("../pages/super-admin/client-managemnet/RateHistoryPage/RateHistoryPage"));
 const EmailTemplatesPage = lazy(() => import("../pages/super-admin/client-managemnet/EmailTemplatesPage"));
+const MeetingsTrackerPage = lazy(() => import("../pages/super-admin/client-managemnet/MeetingsTrackerPage"));
 const NotificationsPage = lazy(() => import("../pages/super-admin/NotificationsPage"));
 
 // ── Module 2 — Compliance
@@ -143,6 +144,10 @@ const AppRouter = () => (
     {/* ── Email Templates (CLI 08) — provisional admin group, BLOCKED on CPS §10.3/§10.11 ── */}
     <Route path="/dashboard/super-admin/clients/email-templates"
       element={<P roles={["super_admin", "director", "ops_manager"]}><EmailTemplatesPage /></P>} />
+
+    {/* ── Meetings Tracker (§10.10) — booked / not-booked across PCNs; finance read ── */}
+    <Route path="/dashboard/super-admin/clients/meetings-tracker"
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><MeetingsTrackerPage /></P>} />
 
     {/* ── Notifications (CLI 13) — admin-audience alerts (e.g. HubSpot sync failure) ── */}
     <Route path="/dashboard/super-admin/notifications"
