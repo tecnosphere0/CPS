@@ -670,6 +670,7 @@ export const createPCNSchema = z.object({
   decisionMakers: contactArray.optional(),
   financeContacts: contactArray.optional(),
   clientFacingData: z.record(z.string(), z.any()).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
 });
 
 export const updatePCNSchema = z.object({
@@ -683,6 +684,7 @@ export const updatePCNSchema = z.object({
   decisionMakers: contactArray.optional(),
   financeContacts: contactArray.optional(),
   clientFacingData: z.record(z.string(), z.any()).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
   isActive: z.boolean().optional(),
 });
 

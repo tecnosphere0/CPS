@@ -461,6 +461,7 @@ export default function PCNDetailPage() {
       federation:          String(getId(pcn.federation) || ""),
       contractType:        pcn.contractType         || "",
       hourlyRate:          pcn.hourlyRate            ?? "",
+      annualSpend:         pcn.annualSpend           ?? "",
       xeroCode:            pcn.xeroCode             || "",
       xeroCategory:        pcn.xeroCategory         || "",
       // ✅ contractStartDate intentionally NOT included in form —
@@ -595,6 +596,7 @@ export default function PCNDetailPage() {
 
               <EditRow label="Contract Type"    value={form.contractType}        onChange={set("contractType")}        options={["ARRS","EA","Direct","Mixed"]} />
               <EditRow label="Hourly Rate £/hr" value={form.hourlyRate}          onChange={set("hourlyRate")}          type="number" />
+              <EditRow label="Annual Spend £"   value={form.annualSpend}         onChange={set("annualSpend")}         type="number" />
               <EditRow label="Xero Code"        value={form.xeroCode}            onChange={set("xeroCode")} />
               <EditRow label="Xero Category"    value={form.xeroCategory}        onChange={set("xeroCategory")}        options={["PCN","GPX","EAX"]} />
 
@@ -658,6 +660,7 @@ export default function PCNDetailPage() {
               <DetailRow label="Compliance Groups" value={selectedGroupNames} />
               <DetailRow label="Contract Type"     value={pcn.contractType} />
               <DetailRow label="Hourly Rate"       value={pcn.hourlyRate != null && pcn.hourlyRate !== "" ? `£${Number(pcn.hourlyRate).toFixed(2)}/hr` : null} />
+              <DetailRow label="Annual Spend"      value={pcn.annualSpend != null && pcn.annualSpend !== "" ? `£${Number(pcn.annualSpend).toLocaleString()}` : null} />
               <DetailRow label="Xero Code"         value={pcn.xeroCode} />
               <DetailRow label="Xero Category"     value={pcn.xeroCategory} />
               <DetailRow label="Contract Start"    value={fmtDate(pcn.contractStartDate)} />

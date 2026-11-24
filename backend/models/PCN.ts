@@ -44,7 +44,8 @@ const PCN = createModel({
     financeContacts: [],
 
     // ── Contract ───────────────────────────────────────────
-    hourlyRate:           null,
+    hourlyRate:           null,  // rate per clinician hour (distinct from annualSpend)
+    annualSpend:          null,  // §10.12: typed-in annual spend (£) — manual entry
     contractType:         "",
     contractStartDate:    null,
     contractRenewalDate:  null,
