@@ -689,8 +689,33 @@ export const updatePCNSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+/**
+ * §10.2 system-access record shape: { system, accessLevel, status, notes }.
+ * `system` is required. Legacy records used `code`; it is accepted and mapped to
+ * `accessLevel` (when accessLevel is not set) so existing data is not lost.
+ * accessLevel/status are validated free strings — the accessible spec does not
+ * enumerate a fixed allowed-value set, so no enum is invented here.
+ * passthrough keeps incidental fields the UI relies on (e.g. _id, grantedAt).
+ */
+export const systemAccessItemSchema = z.object({
+  system: z.string().trim().min(1, "system is required").max(100),
+  accessLevel: z.string().trim().max(100).optional(),
+  code: z.string().trim().max(100).optional(), // legacy → accessLevel
+  status: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+}).passthrough().transform((item: any) => {
+  const out = { ...item };
+  if ((out.accessLevel === undefined || out.accessLevel === "") && out.code) {
+    out.accessLevel = out.code;
+  }
+  return out;
+});
+export const systemAccessArray = z.array(systemAccessItemSchema);
+
 export const createPracticeSchema = z.object({
   name: z.string().trim().min(1, "Practice name is required").max(255),
+  systemAccess: systemAccessArray.optional(),
+  systemAccessNotes: z.string().trim().max(2000).optional(),
   // pcn required for the norm; a "Direct" surgery supplies `icb` instead (enforced in the controller).
   pcn: z.string().trim().max(100).optional(),
   icb: z.string().trim().max(100).optional(),
@@ -715,6 +740,8 @@ export const createPracticeSchema = z.object({
 
 export const updatePracticeSchema = z.object({
   name: z.string().trim().max(255).optional(),
+  systemAccess: systemAccessArray.optional(),
+  systemAccessNotes: z.string().trim().max(2000).optional(),
   pcn: z.string().trim().max(100).optional(),
   icb: z.string().trim().max(100).optional(),
   contractType: z.string().trim().max(50).optional(),
