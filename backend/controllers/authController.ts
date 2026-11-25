@@ -1039,7 +1039,14 @@ export const cronAnonymiseLeavers = async (req: Request, res: Response) => {
   try {
     const result = await runGdprAnonymise({ execute: true, silent: true });
     // §10.7 — the same retention job also purges expired client documents.
-    const documentPurge = await runDocumentRetentionPurge({ silent: true });
+    // GATED OFF by default pending CPS approval (GDPR processor decision): the document
+    // purge only runs when DOCUMENT_RETENTION_PURGE_ENABLED is explicitly "true". When it
+    // is off the user-anonymisation path above still runs; no document deletion is attempted.
+    const documentPurgeEnabled =
+      String(process.env.DOCUMENT_RETENTION_PURGE_ENABLED ?? "").trim().toLowerCase() === "true";
+    const documentPurge = documentPurgeEnabled
+      ? await runDocumentRetentionPurge({ silent: true })
+      : { skipped: true as const, reason: "DOCUMENT_RETENTION_PURGE_ENABLED is not enabled" };
     return res.json({
       success: true,
       eligibleCount: result.eligibleCount,
