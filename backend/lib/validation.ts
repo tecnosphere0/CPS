@@ -7,6 +7,8 @@
 
 import { z } from "zod";
 import { Request, Response, NextFunction } from "express";
+import { findUnknownPlaceholders } from "./mergeFields.js";
+import { validateDocumentFile } from "./documentPolicy.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
 export const loginSchema = z.object({
@@ -594,11 +596,34 @@ export const restrictClinicianSchema = z.object({
 
 // ─── BATCH B: CLIENTS, COMPLIANCE, INTEGRATIONS ─────────────────────────────
 
+// §10.2: ONE contact shape for contacts, decision makers and finance contacts at
+// every client level. name required; email validated if present; role/phone/type free.
+export const clientContactSchema = z.object({
+  _id:   z.string().trim().max(100).optional(),
+  id:    z.string().trim().max(100).optional(),
+  name:  z.string().trim().min(1, "Contact name is required").max(255),
+  role:  z.string().trim().max(150).optional(),
+  email: z.union([z.string().trim().email("Invalid contact email").max(255), z.literal("")]).optional(),
+  phone: z.string().trim().max(50).optional(),
+  type:  z.string().trim().max(60).optional(),
+}).passthrough();
+
+const contactArray = z.array(clientContactSchema);
+
+// §10.2: ICB record status (approved enumerated values).
+export const ICB_STATUSES = ["Active", "Inactive"] as const;
+const icbStatus = z.enum(ICB_STATUSES, { message: "status must be Active or Inactive" });
+
 export const createICBSchema = z.object({
   name: z.string().trim().min(1, "ICB name is required").max(255),
   region: z.string().trim().max(100).optional(),
   code: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  website: z.string().trim().max(500).optional(),
+  status: icbStatus.optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
 });
 
 export const updateICBSchema = z.object({
@@ -606,6 +631,11 @@ export const updateICBSchema = z.object({
   region: z.string().trim().max(100).optional(),
   code: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  website: z.string().trim().max(500).optional(),
+  status: icbStatus.optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -614,6 +644,9 @@ export const createFederationSchema = z.object({
   icb: z.string().trim().max(100).optional(),
   type: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
 });
 
 export const updateFederationSchema = z.object({
@@ -621,6 +654,10 @@ export const updateFederationSchema = z.object({
   icb: z.string().trim().max(100).optional(),
   type: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
+  isActive: z.boolean().optional(),
 });
 
 export const createPCNSchema = z.object({
@@ -630,9 +667,11 @@ export const createPCNSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
   tags: z.array(z.string()).optional(),
   priority: z.string().trim().max(50).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clientFacingData: z.record(z.string(), z.any()).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
 });
 
 export const updatePCNSchema = z.object({
@@ -642,38 +681,100 @@ export const updatePCNSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
   tags: z.array(z.string()).optional(),
   priority: z.string().trim().max(50).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clientFacingData: z.record(z.string(), z.any()).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
   isActive: z.boolean().optional(),
 });
 
+/**
+ * §10.2 system-access record shape: { system, accessLevel, status, notes }.
+ * `system` is required. Legacy records used `code`; it is accepted and mapped to
+ * `accessLevel` (when accessLevel is not set) so existing data is not lost.
+ * accessLevel/status are validated free strings — the accessible spec does not
+ * enumerate a fixed allowed-value set, so no enum is invented here.
+ * passthrough keeps incidental fields the UI relies on (e.g. _id, grantedAt).
+ */
+export const systemAccessItemSchema = z.object({
+  system: z.string().trim().min(1, "system is required").max(100),
+  accessLevel: z.string().trim().max(100).optional(),
+  code: z.string().trim().max(100).optional(), // legacy → accessLevel
+  status: z.string().trim().max(100).optional(),
+  notes: z.string().trim().max(2000).optional(),
+}).passthrough().transform((item: any) => {
+  const out = { ...item };
+  if ((out.accessLevel === undefined || out.accessLevel === "") && out.code) {
+    out.accessLevel = out.code;
+  }
+  return out;
+});
+export const systemAccessArray = z.array(systemAccessItemSchema);
+
 export const createPracticeSchema = z.object({
   name: z.string().trim().min(1, "Practice name is required").max(255),
-  pcn: z.string().trim().min(1, "PCN is required").max(100),
+  systemAccess: systemAccessArray.optional(),
+  systemAccessNotes: z.string().trim().max(2000).optional(),
+  // pcn required for the norm; a "Direct" surgery supplies `icb` instead (enforced in the controller).
+  pcn: z.string().trim().max(100).optional(),
+  icb: z.string().trim().max(100).optional(),
+  contractType: z.string().trim().max(50).optional(),
   odsCode: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clinicalSystem: z.string().trim().max(100).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
+}).superRefine((data, ctx) => {
+  // §10.1: a "Direct" surgery needs an ICB; every other practice needs a PCN. Enforced
+  // at the validation layer so the rejection keeps the standard VALIDATION_ERROR shape.
+  const isDirect = String(data.contractType || "").trim().toLowerCase() === "direct";
+  if (isDirect) {
+    if (!data.icb) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["icb"], message: "A Direct surgery must be linked to an ICB" });
+  } else if (!data.pcn) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["pcn"], message: "PCN is required" });
+  }
 });
 
 export const updatePracticeSchema = z.object({
   name: z.string().trim().max(255).optional(),
+  systemAccess: systemAccessArray.optional(),
+  systemAccessNotes: z.string().trim().max(2000).optional(),
   pcn: z.string().trim().max(100).optional(),
+  icb: z.string().trim().max(100).optional(),
+  contractType: z.string().trim().max(50).optional(),
   odsCode: z.string().trim().max(50).optional(),
   notes: z.string().trim().max(2000).optional(),
-  decisionMakers: z.array(z.any()).optional(),
-  financeContacts: z.array(z.any()).optional(),
+  contacts: contactArray.optional(),
+  decisionMakers: contactArray.optional(),
+  financeContacts: contactArray.optional(),
   clinicalSystem: z.string().trim().max(100).optional(),
+  annualSpend: z.coerce.number().nonnegative("Annual spend must be a non-negative number").optional(),
   isActive: z.boolean().optional(),
 });
 
+/**
+ * §10.10 approved meeting types. Stored as slugs; the four below are the only
+ * values accepted on write. Legacy rows (e.g. "clinician_meeting", "governance")
+ * remain readable and are displayed as-is / defaulted sensibly in the UI.
+ */
+export const MEETING_TYPES = ["monthly_review", "ad_hoc", "onboarding", "other"] as const;
+
 export const addPCNMeetingSchema = z.object({
-  date: z.string().trim().min(1, "Meeting date is required").max(50),
+  month: z.string().trim().min(1, "Month is required").max(50),
+  date: z.string().trim().max(50).optional(),
+  type: z.enum(MEETING_TYPES, { message: "Invalid meeting type" }).optional().default("other"),
+  status: z.string().trim().max(50).optional(),
   title: z.string().trim().max(255).optional(),
   notes: z.string().trim().max(2000).optional(),
   attendees: z.any().optional(),
+});
+
+/** Query filter for the §10.10 meetings tracker. */
+export const meetingTrackerQuerySchema = z.object({
+  status: z.enum(["booked", "not-booked"]).optional(),
 });
 
 export const addContactHistorySchema = z.object({
@@ -693,11 +794,11 @@ export const updateContactHistorySchema = z.object({
 });
 
 export const decisionMakersSchema = z.object({
-  decisionMakers: z.array(z.record(z.string(), z.any())),
+  decisionMakers: z.array(clientContactSchema),
 });
 
 export const financeContactsSchema = z.object({
-  financeContacts: z.array(z.record(z.string(), z.any())),
+  financeContacts: z.array(clientContactSchema),
 });
 
 export const toggleRestrictedSchema = z.object({
@@ -710,11 +811,73 @@ export const massEmailSchema = z.object({
   subject: z.string().trim().min(1, "Subject is required").max(255),
   body: z.string().trim().max(10000).optional(),
   message: z.string().trim().max(10000).optional(),
-  recipients: z.array(z.string()).optional(),
+  // Recipients are { name?, email } objects — the shape the compose modal actually
+  // sends. (Previously z.array(z.string()), which never matched the controller's
+  // r.email access, so the validated route always 400'd.)
+  recipients: z.array(z.object({
+    name:  z.string().trim().max(255).optional(),
+    email: z.string().trim().email("Invalid recipient email").max(255),
+  })).optional(),
 }).refine(d => (d.body && d.body.trim().length > 0) || (d.message && d.message.trim().length > 0), {
   message: "Body or message is required",
   path: ["body"],
 });
+
+// ─── EMAIL TEMPLATES (Module 02 / CLI 08) ───────────────────────────────────
+// Scope is EXACTLY these three client levels per spec — no ICB/Federation/others.
+export const EMAIL_TEMPLATE_SCOPES = ["PCN", "Practice", "Surgery"] as const;
+
+const emailTemplateScope = z.enum(EMAIL_TEMPLATE_SCOPES, {
+  message: "Scope must be one of: PCN, Practice, Surgery",
+});
+
+// Reject any placeholder outside the four supported merge fields.
+const flagUnknownPlaceholders = (
+  data: { subject?: string; body?: string },
+  ctx: z.RefinementCtx
+) => {
+  const unknown = findUnknownPlaceholders(data.subject || "", data.body || "");
+  if (unknown.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["body"],
+      message:
+        `Unknown placeholder(s): ${unknown.map((u) => `{{${u}}}`).join(", ")}. ` +
+        `Allowed: {{clientName}}, {{pcnName}}, {{contactName}}, {{date}}`,
+    });
+  }
+};
+
+export const createEmailTemplateSchema = z
+  .object({
+    name:    z.string().trim().min(1, "Name is required").max(150),
+    scope:   emailTemplateScope,
+    subject: z.string().trim().min(1, "Subject is required").max(255),
+    body:    z.string().trim().min(1, "Body is required").max(20000),
+  })
+  .superRefine(flagUnknownPlaceholders);
+
+export const updateEmailTemplateSchema = z
+  .object({
+    name:    z.string().trim().min(1, "Name is required").max(150).optional(),
+    scope:   emailTemplateScope.optional(),
+    subject: z.string().trim().min(1, "Subject is required").max(255).optional(),
+    body:    z.string().trim().min(1, "Body is required").max(20000).optional(),
+  })
+  .superRefine(flagUnknownPlaceholders);
+
+export const emailTemplateListQuerySchema = z.object({
+  scope: emailTemplateScope.optional(),
+});
+
+export const renderEmailTemplateSchema = z
+  .object({
+    clientName:  z.string().trim().max(255).optional(),
+    pcnName:     z.string().trim().max(255).optional(),
+    contactName: z.string().trim().max(255).optional(),
+    date:        z.string().trim().max(100).optional(),
+  })
+  .passthrough();
 
 export const systemAccessRequestSchema = z.object({
   clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
@@ -816,6 +979,11 @@ export const reportingArchiveSchema = z.object({
   month: z.union([z.number(), z.string()]).optional(),
   year: z.union([z.number(), z.string()]).optional(),
   notes: z.string().trim().max(2000).optional(),
+}).superRefine((data, ctx) => {
+  // §10.7 — enforce allowed type + max 25MB on the monthly report file.
+  for (const e of validateDocumentFile(data, { requireFileName: false })) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [e.field], message: e.message });
+  }
 });
 
 export const addEntityDocumentUploadsSchema = z.object({
@@ -823,6 +991,13 @@ export const addEntityDocumentUploadsSchema = z.object({
   expiryDate: z.string().trim().max(50).nullable().optional(),
   notes: z.string().trim().max(2000).optional(),
   reference: z.string().trim().max(255).optional(),
+}).superRefine((data, ctx) => {
+  // §10.7 — enforce allowed type + max 25MB on every uploaded document.
+  (data.uploads || []).forEach((u: any, i: number) => {
+    for (const e of validateDocumentFile(u, { requireFileName: true })) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["uploads", i, e.field], message: e.message });
+    }
+  });
 });
 
 export const upsertEntityDocumentSchema = z.object({

@@ -88,6 +88,24 @@ export const emailAPI = {
     api.post(`/clients/${entityType}/${entityId}/mass-email`, data),
 };
 
+// Notifications (Module 02 / CLI 13) — in-app admin/user alerts
+export const notificationAPI = {
+  getAll: (params?: Record<string, unknown>): Promise<AxiosResponse> => api.get("/notifications", { params }),
+  markRead: (id: string | number): Promise<AxiosResponse> => api.patch(`/notifications/${id}/read`),
+  markAllRead: (): Promise<AxiosResponse> => api.patch("/notifications/read-all"),
+};
+
+// Email Templates (Module 02 / CLI 08) — scope: PCN | Practice | Surgery
+export const emailTemplateAPI = {
+  getAll: (params?: Record<string, unknown>): Promise<AxiosResponse> => api.get("/email-templates", { params }),
+  getById: (id: string | number): Promise<AxiosResponse> => api.get(`/email-templates/${id}`),
+  create: (data: Record<string, unknown>): Promise<AxiosResponse> => api.post("/email-templates", data),
+  update: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => api.put(`/email-templates/${id}`, data),
+  delete: (id: string | number): Promise<AxiosResponse> => api.delete(`/email-templates/${id}`),
+  render: (id: string | number, context: Record<string, unknown>): Promise<AxiosResponse> =>
+    api.post(`/email-templates/${id}/render`, context),
+};
+
 export const complianceAPI = {
   getStatus:      (entityType: string, entityId: string | number): Promise<AxiosResponse>                => api.get(`/clients/${entityType}/${entityId}/compliance/status`),
   upsertDoc:      (entityType: string, entityId: string | number, docKey: string, data: Record<string, unknown> | FormData): Promise<AxiosResponse>  =>
@@ -194,6 +212,7 @@ export default {
   ...practiceAPI,
   ...historyAPI,
   ...emailAPI,
+  ...emailTemplateAPI,
   ...complianceAPI,
   ...complianceDocsAPI,
   ...documentGroupsAPI,

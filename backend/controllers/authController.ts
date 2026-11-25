@@ -30,6 +30,7 @@ import {
 import { verifyCaptcha } from "../lib/captcha/index.js";
 import { sendServerError } from "../lib/sendServerError.js";
 import { runGdprAnonymise } from "../scripts/gdpr-anonymise.js";
+import { runDocumentRetentionPurge } from "../services/documentRetentionService.js";
 import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 
 const PASSWORD_ROUNDS = 12;
@@ -1037,12 +1038,15 @@ export const cronAnonymiseLeavers = async (req: Request, res: Response) => {
 
   try {
     const result = await runGdprAnonymise({ execute: true, silent: true });
+    // §10.7 — the same retention job also purges expired client documents.
+    const documentPurge = await runDocumentRetentionPurge({ silent: true });
     return res.json({
       success: true,
       eligibleCount: result.eligibleCount,
       anonymisedCount: result.anonymisedCount,
       cutoffDate: result.cutoffDate,
       anonymiseAfterYears: result.anonymiseAfterYears,
+      documentPurge,
     });
   } catch (error: any) {
     return sendServerError(req, res, error, "cronAnonymiseLeavers");

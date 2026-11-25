@@ -31,6 +31,8 @@ import enterMyHoursRoutes from "./routes/enterMyHoursRoutes.js";
 import hubspotRoutes from "./integrations/hubspot/hubspot.routes.js";
 import uploadRoutes from "./routes/uploadRoutes.js";
 import configRoutes from "./routes/configRoutes.js";
+import emailTemplateRoutes from "./routes/emailTemplateRoutes.js";
+import notificationRoutes from "./routes/notificationRoutes.js";
 import { verifyToken } from "./middleware/auth.js";
 import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
@@ -288,6 +290,8 @@ app.use("/api/xero", xeroRoutes);
 app.use("/api/hubspot", hubspotRoutes);
 app.use("/api/upload", uploadRoutes);
 app.use("/api/config", configRoutes);
+app.use("/api/email-templates", emailTemplateRoutes);
+app.use("/api/notifications", notificationRoutes);
 
 
 /*   HEALTH CHECK   */

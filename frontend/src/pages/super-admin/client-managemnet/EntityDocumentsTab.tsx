@@ -26,6 +26,27 @@ export const STATUS_STYLE: Record<string, string> = {
 const formatDate = (value: any) =>
   value ? new Date(value).toLocaleDateString("en-GB") : "—";
 
+// §10.7 — document repository rules (kept in sync with the backend allowlist).
+const ALLOWED_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".csv", ".txt"];
+const MAX_DOCUMENT_SIZE_MB = 25;
+const MAX_DOCUMENT_SIZE_BYTES = MAX_DOCUMENT_SIZE_MB * 1024 * 1024;
+const ALLOWED_TYPES_HINT = "PDF, Word, Excel, images, CSV, TXT";
+const DOCUMENT_RULES_HINT = `Allowed: ${ALLOWED_TYPES_HINT} · Max ${MAX_DOCUMENT_SIZE_MB}MB`;
+const extOf = (name: string) => {
+  const m = /\.[^.]+$/.exec((name || "").toLowerCase());
+  return m ? m[0] : "";
+};
+/** Throws a clear error if any file violates the §10.7 rules. */
+function assertDocumentFiles(files: File[]) {
+  for (const f of files) {
+    const ext = extOf(f.name);
+    if (!ext || !ALLOWED_EXTENSIONS.includes(ext))
+      throw new Error(`File type ${ext || "unknown"} is not allowed. Allowed: ${ALLOWED_TYPES_HINT}.`);
+    if (f.size > MAX_DOCUMENT_SIZE_BYTES)
+      throw new Error(`"${f.name}" is too large (max ${MAX_DOCUMENT_SIZE_MB}MB).`);
+  }
+}
+
 interface UploadPayload {
   uploads: {
     fileName: string;
@@ -45,6 +66,7 @@ async function uploadFilesAndBuildPayload({ files, expiryDate, notes, reference,
   reference?: string;
   expirable?: boolean;
 }): Promise<UploadPayload> {
+  assertDocumentFiles(files); // §10.7 — enforce type + size before upload
   const uploaded = await uploadFilesToStorage(files);
   return {
     uploads: uploaded.map((u: any) => ({
@@ -183,9 +205,11 @@ function UploadModal({ row, accent = "blue", onClose, onSave, saving }: {
             </label>
             <input
               type="file" multiple
+              accept={ALLOWED_EXTENSIONS.join(",")}
               onChange={(e) => setFiles(Array.from(e.target.files || []))}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
             />
+            <p className="mt-1 text-xs text-slate-400">{DOCUMENT_RULES_HINT}</p>
             {files.length > 0 && (
               <p className="mt-2 text-xs text-slate-400">{files.length} file(s) selected</p>
             )}
@@ -297,7 +321,7 @@ function UploadsModal({ row, accent = "blue", onClose, onSave, onDelete, onAdd, 
 
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
-      <input ref={fileInputRef} type="file" className="hidden" onChange={handleFileSelected} />
+      <input ref={fileInputRef} type="file" accept={ALLOWED_EXTENSIONS.join(",")} className="hidden" onChange={handleFileSelected} />
 
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
@@ -333,6 +357,7 @@ function UploadsModal({ row, accent = "blue", onClose, onSave, onDelete, onAdd, 
                       <p className="text-xs text-slate-400 mt-0.5">
                         Uploaded: {formatDate(u.uploadedAt)}
                         {u.fileSize && ` · ${(u.fileSize / 1024).toFixed(1)} KB`}
+                        {(u as any).retainUntil && ` · Retain until ${formatDate((u as any).retainUntil)}`}
                       </p>
                     </div>
                   </div>
@@ -699,9 +724,11 @@ function BulkUploadModal({ allDocuments, accent = "blue", onClose, onSave, savin
 
                     <input
                       type="file" multiple
+                      accept={ALLOWED_EXTENSIONS.join(",")}
                       onChange={(e) => updateDoc(doc.documentId, "files", Array.from(e.target.files || []))}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
                     />
+                    <p className="text-xs text-slate-400">{DOCUMENT_RULES_HINT}</p>
                     {state.files.length > 0 && (
                       <p className="text-xs text-slate-400">{state.files.length} file(s) selected</p>
                     )}

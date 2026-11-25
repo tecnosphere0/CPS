@@ -107,6 +107,18 @@ export default function FederationListPage() {
       ),
     },
     {
+      id: "spend",
+      header: "Spend (roll-up)",
+      render: (row: any) =>
+        (Number(row.spendRollup) || 0) > 0 ? (
+          <span className="text-sm font-semibold text-green-600" title="Roll-up: Σ its PCNs (PCN + practices)">
+            £{Number(row.spendRollup).toLocaleString()}
+          </span>
+        ) : (
+          <span className="text-slate-300">—</span>
+        ),
+    },
+    {
       id: "notes",
       header: "Notes",
       render: (row: any) =>

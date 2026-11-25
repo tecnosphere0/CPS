@@ -13,6 +13,8 @@ import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
 import { normalizeId } from '../lib/ids.js';
+import { renderMergeFields, stripKnownMergeTokens } from '../lib/mergeFields.js';
+import { pcnSpendRollup, parentSpendRollup } from '../lib/spendRollup.js';
 import { uploadBufferToStorage } from '../services/storageService.js';
 import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
@@ -197,10 +199,14 @@ const getEntityModelByType = (entityType) => {
 };
 
 // @ts-ignore
-const getPCNOrPracticeModel = (entityType) => {
-  if (entityType === "PCN")      return PCN;
-  if (entityType === "Practice") return Practice;
-  const error = new Error("entityType must be PCN or Practice for this endpoint");
+// §10.2: contacts / decision-makers / finance-contacts live on every client level
+// (ICB, Federation, PCN, Practice) with the same shape, so the resolver accepts all four.
+const getContactableModel = (entityType) => {
+  if (entityType === "ICB")        return ICB;
+  if (entityType === "Federation") return Federation;
+  if (entityType === "PCN")        return PCN;
+  if (entityType === "Practice")   return Practice;
+  const error = new Error("entityType must be ICB, Federation, PCN or Practice for this endpoint");
   // @ts-ignore
   error.statusCode = 400;
   throw error;
@@ -257,7 +263,7 @@ export const getReportingArchive = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const { month, year } = req.query;
@@ -292,7 +298,7 @@ export const addToReportingArchive = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const entity = await Model.findById(entityId).lean();
@@ -361,7 +367,7 @@ export const deleteFromReportingArchive = async (req: Request, res: Response) =>
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
     const { reportId } = req.params;
 
@@ -477,7 +483,7 @@ export const getDecisionMakers = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const entity = await Model.findById(entityId)
@@ -498,7 +504,7 @@ export const updateDecisionMakers = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const { decisionMakers } = req.body;
@@ -540,7 +546,7 @@ export const getFinanceContacts = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const entity = await Model.findById(entityId)
@@ -561,7 +567,7 @@ export const updateFinanceContacts = async (req: Request, res: Response) => {
   try {
     // @ts-ignore
     const entityType = normalizeEntityType(req.params.entityType);
-    const Model      = getPCNOrPracticeModel(entityType);
+    const Model      = getContactableModel(entityType);
     const entityId   = validateObjectIdOr400(req.params.entityId, `${entityType} id`);
 
     const { financeContacts } = req.body;
@@ -623,6 +629,81 @@ export const getClientFacingData = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * §10.6 — internal, staff-facing, READ-ONLY front screen for a PCN/INT.
+ * Consolidates the approved default content (identity, monthly meetings,
+ * clinician meetings, documents) into one payload. No writes, no external auth.
+ *
+ * Clinician-meetings gap: there is no dedicated clinician-meetings record type
+ * reachable in this module — the front screen surfaces the active-clinician
+ * roster plus any legacy clinician-type meetings, and notes the gap rather than
+ * inventing data.
+ */
+export const getPCNFrontScreen = async (req: Request, res: Response) => {
+  try {
+    const pcn: any = await PCN.findById(req.params.id)
+      .populate("activeClinicians", "name role email")
+      .populate("icb", "name")
+      .populate("federation", "name")
+      .select("name isActive priority clientFacingData monthlyMeetings reportingArchive activeClinicians icb federation")
+      .lean();
+    if (!pcn) return res.status(404).json({ message: "PCN not found" });
+
+    const now = Date.now();
+    const meetings = Array.isArray(pcn.monthlyMeetings) ? pcn.monthlyMeetings : [];
+    const parse = (d: any) => new Date(d).getTime();
+
+    const upcomingMeetings = meetings
+      .filter((m: any) => m?.date && !Number.isNaN(parse(m.date)) && parse(m.date) >= now)
+      .sort((a: any, b: any) => parse(a.date) - parse(b.date));
+    const recentMeetings = meetings
+      .filter((m: any) => m?.date && !Number.isNaN(parse(m.date)) && parse(m.date) < now)
+      .sort((a: any, b: any) => parse(b.date) - parse(a.date))
+      .slice(0, 5);
+
+    // Legacy clinician-type meetings, if any rows still carry that type.
+    const clinicianTypeMeetings = meetings.filter(
+      (m: any) => String(m?.type || "").toLowerCase() === "clinician_meeting"
+    );
+    const clinicians = (pcn.activeClinicians || []).map((c: any) => ({
+      _id: c._id, name: c.name, role: c.role, email: c.email,
+    }));
+
+    const documents = (Array.isArray(pcn.reportingArchive) ? pcn.reportingArchive : [])
+      .slice()
+      .sort((a: any, b: any) => (b.year !== a.year ? b.year - a.year : b.month - a.month));
+
+    res.json({
+      entity: {
+        _id: String(pcn._id),
+        id: String(pcn._id),
+        name: pcn.name,
+        status: pcn.isActive === false ? "Inactive" : "Active",
+        priority: pcn.priority || "normal",
+        icb: pcn.icb ? { _id: String(pcn.icb._id), name: pcn.icb.name } : null,
+        federation: pcn.federation ? { _id: String(pcn.federation._id), name: pcn.federation.name } : null,
+      },
+      clientFacing: pcn.clientFacingData || {},
+      monthlyMeetings: { upcoming: upcomingMeetings, recent: recentMeetings },
+      clinicianMeetings: {
+        clinicians,
+        meetings: clinicianTypeMeetings,
+        note: "No dedicated clinician-meetings record type is reachable in this module; showing the active-clinician roster and any legacy clinician-type meetings.",
+      },
+      documents,
+      counts: {
+        upcomingMeetings: upcomingMeetings.length,
+        clinicians: clinicians.length,
+        documents: documents.length,
+      },
+    });
+  } catch (err) {
+    // @ts-ignore
+    console.error("getPCNFrontScreen ERROR:", err.message);
+    res.status(500).json({ message: "Failed to fetch front screen" });
+  }
+};
+
 export const updateClientFacingData = async (req: Request, res: Response) => {
   try {
     const { showMonthlyMeetings, showClinicianMeetings, publicNotes } = req.body;
@@ -660,6 +741,22 @@ export const updateClientFacingData = async (req: Request, res: Response) => {
 /* ══════════════════════════════════════════════════════════════════
    HIERARCHY
 ══════════════════════════════════════════════════════════════════ */
+/**
+ * §10.3: for an ops_manager, surface the clients they own (createdBy === their id)
+ * first in list responses. No-op for every other role. Stable (preserves the existing
+ * name ordering within the "mine" and "others" partitions).
+ */
+const sortOwnFirst = <T extends { createdBy?: any }>(arr: T[], req: Request): T[] => {
+  // @ts-ignore — req.user populated by verifyToken
+  const role = String(req.user?.role || "").toLowerCase().trim();
+  // @ts-ignore
+  const me = String(req.user?._id || "");
+  if (role !== "ops_manager" || !me || !Array.isArray(arr)) return arr;
+  const mine = arr.filter((x) => String(x?.createdBy || "") === me);
+  const others = arr.filter((x) => String(x?.createdBy || "") !== me);
+  return [...mine, ...others];
+};
+
 export const getHierarchy = async (req: Request, res: Response) => {
   try {
     const [icbs, federationsRaw, pcnsRaw, practices] = await Promise.all([
@@ -781,7 +878,7 @@ export const getPCNs = async (req: Request, res: Response) => {
       return { ...pcn, federation };
     });
 
-    res.json({ pcns });
+    res.json({ pcns: sortOwnFirst(pcns, req) });
   } catch (err) {
     // @ts-ignore
     console.error("getPCNs ERROR:", err.message);
@@ -793,7 +890,7 @@ export const getPCNs = async (req: Request, res: Response) => {
 export const getICBs = async (req: Request, res: Response) => {
   try {
     const icbs = await ICB.find({ isActive: true }).sort({ name: 1 }).lean();
-    res.json({ icbs });
+    res.json({ icbs: sortOwnFirst(icbs, req) });
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch ICBs" });
   }
@@ -804,31 +901,40 @@ export const getICBById = async (req: Request, res: Response) => {
     const icb = await ICB.findById(req.params.id).lean();
     if (!icb) return res.status(404).json({ message: "ICB not found" });
 
-    const [federations, pcnsRaw] = await Promise.all([
+    const [federations, pcnsRaw, directPractices] = await Promise.all([
       Federation.find({ icb: req.params.id, isActive: true }).select("name type notes").sort({ name: 1 }).lean(),
       PCN.find({ icb: req.params.id, isActive: true })
         .populate("federation", "name type")
-        .select("name contractType hourlyRate contractStartDate federation xeroCode")
+        .select("name contractType hourlyRate annualSpend contractStartDate federation xeroCode")
         .sort({ name: 1 }).lean(),
+      // §10.1: Direct practices attach straight to the ICB (no PCN parent).
+      Practice.find({ icb: req.params.id, isActive: true })
+        .select("name odsCode fte contractType annualSpend pcn icb").lean(),
     ]);
 
-    const practicesByPCN = {};
+    const practicesByPCN: Record<string, any[]> = {};
     if (pcnsRaw.length > 0) {
       // @ts-ignore
       const allPractices = await Practice.find({ pcn: { $in: pcnsRaw.map(p => p._id) }, isActive: true })
-        .select("name odsCode fte contractType pcn").lean();
+        .select("name odsCode fte contractType annualSpend pcn").lean();
       for (const pr of allPractices) {
         const key = String(pr.pcn);
-        // @ts-ignore
         if (!practicesByPCN[key]) practicesByPCN[key] = [];
-        // @ts-ignore
         practicesByPCN[key].push(pr);
       }
     }
 
-    // @ts-ignore
-    const pcns = pcnsRaw.map(pcn => ({ ...pcn, practices: practicesByPCN[String(pcn._id)] || [] }));
-    res.json({ icb: { ...icb, federations, pcns } });
+    const pcns = pcnsRaw.map((pcn: any) => {
+      const practices = practicesByPCN[String(pcn._id)] || [];
+      return { ...pcn, practices, spendRollup: pcnSpendRollup(pcn, practices) };
+    });
+
+    // Direct practices = those linked to the ICB with no PCN parent (avoid double-count).
+    const directOnly = directPractices.filter((p: any) => !p.pcn);
+    // §10.1 rule (b): ICB roll-up = Σ PCN totals + Σ Direct practices (computed, not stored).
+    const spendRollup = parentSpendRollup(pcns.map((p: any) => p.spendRollup), directOnly);
+
+    res.json({ icb: { ...icb, federations, pcns, directPractices: directOnly, spendRollup } });
   } catch (err) {
     // @ts-ignore
     console.error("getICBById ERROR:", err.message);
@@ -852,12 +958,13 @@ export const createICB = async (req: Request, res: Response) => {
 
 export const updateICB = async (req: Request, res: Response) => {
   try {
-    const { name, region, code, notes, isActive } = req.body;
-    const icb = await ICB.findByIdAndUpdate(
-      req.params.id,
-      { name, region, code, notes, ...(isActive !== undefined && { isActive }) },
-      { new: true, runValidators: true }
-    );
+    // Persist only the fields actually sent, so a contacts-only update doesn't blank
+    // name/region/code. §10.2: contacts / decisionMakers / financeContacts included.
+    const update: Record<string, any> = {};
+    for (const f of ["name", "region", "code", "notes", "isActive", "website", "status", "contacts", "decisionMakers", "financeContacts"]) {
+      if (Object.prototype.hasOwnProperty.call(req.body, f)) update[f] = (req.body as any)[f];
+    }
+    const icb = await ICB.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
     if (!icb) return res.status(404).json({ message: "ICB not found" });
     res.json({ icb, message: "ICB updated" });
   } catch (err) {
@@ -887,7 +994,36 @@ export const getFederations = async (req: Request, res: Response) => {
     // @ts-ignore
     if (req.query.icb) filter.icb = req.query.icb;
     const federations = await Federation.find(filter).populate("icb", "name region").sort({ name: 1 }).lean();
-    res.json({ federations });
+
+    // §10.1 rule (b): Federation roll-up = Σ its PCNs' totals (PCN own spend + its practices).
+    if (federations.length > 0) {
+      // @ts-ignore
+      const fedIds = federations.map((f) => f._id);
+      const pcns = await PCN.find({ federation: { $in: fedIds }, isActive: true })
+        .select("annualSpend federation").lean();
+      const practicesByPCN: Record<string, any[]> = {};
+      if (pcns.length > 0) {
+        // @ts-ignore
+        const practices = await Practice.find({ pcn: { $in: pcns.map((p) => p._id) }, isActive: true })
+          .select("annualSpend pcn").lean();
+        for (const pr of practices) {
+          const key = String(pr.pcn);
+          (practicesByPCN[key] ||= []).push(pr);
+        }
+      }
+      const rollupByFed: Record<string, number> = {};
+      for (const pcn of pcns) {
+        const total = pcnSpendRollup(pcn, practicesByPCN[String(pcn._id)] || []);
+        const fedKey = String(pcn.federation || "");
+        rollupByFed[fedKey] = (rollupByFed[fedKey] || 0) + total;
+      }
+      for (const f of federations) {
+        // @ts-ignore
+        f.spendRollup = rollupByFed[String(f._id)] || 0;
+      }
+    }
+
+    res.json({ federations: sortOwnFirst(federations, req) });
   } catch (err) {
     res.status(500).json({ message: "Failed to fetch federations" });
   }
@@ -961,9 +1097,11 @@ export const getPCNById = async (req: Request, res: Response) => {
     }
 
     const practices = await Practice.find({ pcn: pcn._id, isActive: true })
-      .select("name odsCode address city postcode fte contractType systemAccessNotes isActive linkedClinicians ndaSigned dsaSigned mouReceived welcomePackSent mobilisationPlanSent templateInstalled reportsImported")
+      .select("name odsCode address city postcode fte contractType annualSpend systemAccessNotes isActive linkedClinicians ndaSigned dsaSigned mouReceived welcomePackSent mobilisationPlanSent templateInstalled reportsImported")
       .lean();
     pcn.practices = practices;
+    // §10.1 rule (b): computed read-time roll-up = PCN's own typed spend + Σ practices.
+    (pcn as any).spendRollup = pcnSpendRollup(pcn, practices);
 
     // @ts-ignore
     recordView(PCN, req.params.id, req.user._id);
@@ -1172,6 +1310,71 @@ export const upsertMonthlyMeeting = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * §10.10 meetings tracker — lists PCNs with their meeting status so the team can
+ * see, at a glance, which clients have NO meeting booked. Meetings live only at
+ * the PCN level (the only level with a meeting store), so the tracker is PCN-scoped.
+ *  - booked      → has an upcoming meeting (date in the future, not cancelled)
+ *  - not-booked  → no upcoming meeting
+ *  - noMeeting   → the explicit "no meeting booked" flag (inverse of booked)
+ * Optional ?status=booked|not-booked filters the list. ops_manager owned-first.
+ */
+const EXCLUDED_MEETING_STATUSES = new Set(["cancelled", "not_booked"]);
+
+export const getMeetingTracker = async (req: Request, res: Response) => {
+  try {
+    const pcns = await PCN.find({ isActive: true })
+      .select("name monthlyMeetings createdBy icb federation")
+      .sort({ name: 1 })
+      .lean();
+
+    const now = Date.now();
+
+    const rows = pcns.map((p: any) => {
+      const meetings = Array.isArray(p.monthlyMeetings) ? p.monthlyMeetings : [];
+      const upcoming = meetings
+        .filter((m: any) => {
+          const t = new Date(m?.date).getTime();
+          const status = String(m?.status || "").toLowerCase();
+          return !Number.isNaN(t) && t >= now && !EXCLUDED_MEETING_STATUSES.has(status);
+        })
+        .sort((a: any, b: any) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+      const next = upcoming[0] || null;
+      const booked = !!next;
+
+      return {
+        _id: String(p._id),
+        id: String(p._id),
+        name: p.name,
+        createdBy: p.createdBy ?? null,
+        booked,
+        noMeeting: !booked,
+        totalMeetings: meetings.length,
+        nextMeeting: next
+          ? { date: next.date, type: next.type || "other", status: next.status || null }
+          : null,
+      };
+    });
+
+    const summary = {
+      total: rows.length,
+      booked: rows.filter((r: any) => r.booked).length,
+      notBooked: rows.filter((r: any) => !r.booked).length,
+    };
+
+    // @ts-ignore — req.query validated by meetingTrackerQuerySchema
+    const filter = String(req.query.status || "").toLowerCase();
+    let clients = rows;
+    if (filter === "booked") clients = rows.filter((r: any) => r.booked);
+    else if (filter === "not-booked") clients = rows.filter((r: any) => !r.booked);
+
+    res.json({ clients: sortOwnFirst(clients, req), summary });
+  } catch (err) {
+    res.status(500).json({ message: "Failed to fetch meetings tracker" });
+  }
+};
+
 export const getPCNRollup = async (req: Request, res: Response) => {
   try {
     const pcn = await PCN.findById(req.params.id).populate("icb", "name region").populate("federation", "name type").lean();
@@ -1305,7 +1508,7 @@ export const getPractices = async (req: Request, res: Response) => {
       client: p.pcn ?? null,
     }));
 
-    res.json({ practices: normalized });
+    res.json({ practices: sortOwnFirst(normalized, req) });
   } catch (err) {
     // @ts-ignore
     console.error("getPractices ERROR:", err.message);
@@ -1360,15 +1563,25 @@ export const createPractice = async (req: Request, res: Response) => {
   try {
     delete req.body.hubspotSyncEnabled;
       delete req.body.approvalStatus;
-      const { name, pcn } = req.body;
+      const { name, pcn, icb, contractType } = req.body;
     if (!name?.trim()) return res.status(400).json({ message: "Practice name is required" });
-    if (!pcn)          return res.status(400).json({ message: "PCN is required" });
-    // CLI 01: a Practice must link to an EXISTING PCN (an INT is a renamed PCN, same record
-    // type). Looking the id up in the PCN bucket inherently rejects ICB / Federation /
-    // non-existent ids, which is the intended refusal.
-    // @ts-ignore
-    const parentPcn = await PCN.findById(pcn).lean();
-    if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
+
+    // §10.1 hierarchy:
+    //  - A "Direct" surgery attaches DIRECTLY under an ICB (no PCN parent).
+    //  - Every other practice must link to an EXISTING PCN (an INT is a renamed PCN,
+    //    same record type). Looking the id up in the PCN bucket inherently rejects
+    //    ICB / Federation / non-existent ids — the intended refusal.
+    const isDirect = String(contractType || "").trim().toLowerCase() === "direct";
+    if (isDirect) {
+      if (!icb) return res.status(400).json({ message: "A Direct surgery must be linked to an ICB" });
+      const parentIcb = await ICB.findById(icb).lean();
+      if (!parentIcb) return res.status(400).json({ message: "Direct surgery must be linked to an existing ICB" });
+    } else {
+      if (!pcn) return res.status(400).json({ message: "PCN is required" });
+      // @ts-ignore
+      const parentPcn = await PCN.findById(pcn).lean();
+      if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
+    }
     const payload  = normalizeComplianceGroup(req.body);
     // @ts-ignore
     const practice = await Practice.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });
@@ -1804,12 +2017,21 @@ export const sendMassEmail = async (req: Request, res: Response) => {
 
     const recipientResults = [];
     for (const r of valid) {
+      // Per-recipient personalization: resolve {{contactName}} with this recipient's
+      // name. Other merge fields are already resolved at compose/render time; a
+      // direct-compose body (no tokens) is left unchanged.
+      const perSubject = renderMergeFields(subject, { contactName: r.name || "" });
+      const perBody    = renderMergeFields(body,    { contactName: r.name || "" });
+      // Safety net: strip any STILL-remaining supported merge tokens so a recipient
+      // never receives a literal {{token}} (unresolved → empty).
+      const safeSubject = stripKnownMergeTokens(perSubject);
+      const safeBody    = stripKnownMergeTokens(perBody);
       try {
         await transporter.sendMail({
           from:    process.env.EMAIL_FROM,
           to:      r.name ? `"${r.name}" <${r.email}>` : r.email,
-          subject,
-          html:    body + pixel,
+          subject: safeSubject,
+          html:    safeBody + pixel,
         });
         recipientResults.push({ email: r.email, name: r.name || "", opened: false });
       } catch (_) {

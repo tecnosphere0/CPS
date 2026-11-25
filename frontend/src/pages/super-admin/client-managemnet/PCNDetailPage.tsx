@@ -5,7 +5,7 @@ import {
   Users, FileCheck, Calendar, Stethoscope, MessageSquare,
   UserX, Mail, Check, X, Phone, AlertTriangle, Plus, Edit2, Trash2,
   Save, FileText, CheckCircle2, XCircle, Hash, DollarSign, Clock,
-  Archive
+  Archive, Eye
 } from "lucide-react";
 import { usePCN, useUpdatePCN, useUpsertMeeting } from "../../../hooks/usePCN";
 import { useICBs } from "../../../hooks/useICB";
@@ -226,12 +226,16 @@ const MeetingModal = ({ existing, onClose, onSave }: { existing?: any, onClose: 
   const [saving, setSaving] = useState(false);
   const set = (k: string) => (v: any) => setForm((f: any) => ({ ...f, [k]: v }));
 
+  // §10.10 — the four approved types; legacy/unknown values default sensibly to "other".
+  const MEETING_TYPES = ["monthly_review", "ad_hoc", "onboarding", "other"];
+  const normType = (t?: string) => (t && MEETING_TYPES.includes(t) ? t : t ? "other" : "monthly_review");
+
   useEffect(() => {
     if (existing) {
       setForm({
         month:     existing.month || "",
         date:      existing.date ? new Date(existing.date).toISOString().split("T")[0] : "",
-        type:      existing.type || "monthly_review",
+        type:      normType(existing.type),
         status:    existing.status || "scheduled",
         notes:     existing.notes || "",
         attendees: existing.attendees?.join(", ") || "",
@@ -281,7 +285,7 @@ const MeetingModal = ({ existing, onClose, onSave }: { existing?: any, onClose: 
           <input type="date" value={form.date} onChange={e => set("date")(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-blue-400" />
         </div>
       </div>
-      <Sel label="Meeting Type" k="type" opts={[["monthly_review","Monthly Review"],["clinician_meeting","Clinician Meeting"],["governance","Governance"],["other","Other"]]} />
+      <Sel label="Meeting Type" k="type" opts={[["monthly_review","Monthly Review"],["ad_hoc","Ad-hoc"],["onboarding","Onboarding"],["other","Other"]]} />
       <Sel label="Status" k="status" opts={[["scheduled","Scheduled"],["completed","Completed"],["cancelled","Cancelled"],["not_booked","Not Booked"]]} />
       <div>
         <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Attendees (comma separated)</label>
@@ -461,6 +465,7 @@ export default function PCNDetailPage() {
       federation:          String(getId(pcn.federation) || ""),
       contractType:        pcn.contractType         || "",
       hourlyRate:          pcn.hourlyRate            ?? "",
+      annualSpend:         pcn.annualSpend           ?? "",
       xeroCode:            pcn.xeroCode             || "",
       xeroCategory:        pcn.xeroCategory         || "",
       // ✅ contractStartDate intentionally NOT included in form —
@@ -595,6 +600,7 @@ export default function PCNDetailPage() {
 
               <EditRow label="Contract Type"    value={form.contractType}        onChange={set("contractType")}        options={["ARRS","EA","Direct","Mixed"]} />
               <EditRow label="Hourly Rate £/hr" value={form.hourlyRate}          onChange={set("hourlyRate")}          type="number" />
+              <EditRow label="Annual Spend £"   value={form.annualSpend}         onChange={set("annualSpend")}         type="number" />
               <EditRow label="Xero Code"        value={form.xeroCode}            onChange={set("xeroCode")} />
               <EditRow label="Xero Category"    value={form.xeroCategory}        onChange={set("xeroCategory")}        options={["PCN","GPX","EAX"]} />
 
@@ -658,6 +664,8 @@ export default function PCNDetailPage() {
               <DetailRow label="Compliance Groups" value={selectedGroupNames} />
               <DetailRow label="Contract Type"     value={pcn.contractType} />
               <DetailRow label="Hourly Rate"       value={pcn.hourlyRate != null && pcn.hourlyRate !== "" ? `£${Number(pcn.hourlyRate).toFixed(2)}/hr` : null} />
+              <DetailRow label="Annual Spend (typed)" value={pcn.annualSpend != null && pcn.annualSpend !== "" ? `£${Number(pcn.annualSpend).toLocaleString()}` : null} />
+              <DetailRow label="Spend (roll-up, incl. practices)" value={pcn.spendRollup != null ? `£${Number(pcn.spendRollup).toLocaleString()}` : null} />
               <DetailRow label="Xero Code"         value={pcn.xeroCode} />
               <DetailRow label="Xero Category"     value={pcn.xeroCategory} />
               <DetailRow label="Contract Start"    value={fmtDate(pcn.contractStartDate)} />
@@ -811,7 +819,7 @@ export default function PCNDetailPage() {
 
   const MeetingsPanel = () => {
     const meetings   = [...(pcn.monthlyMeetings||[])].sort((a: any,b: any)=>new Date(b.date||0).getTime()-new Date(a.date||0).getTime());
-    const TYPE_LABEL: Record<string, string> = { monthly_review:"Monthly Review", clinician_meeting:"Clinician Meeting", governance:"Governance", other:"Other" };
+    const TYPE_LABEL: Record<string, string> = { monthly_review:"Monthly Review", ad_hoc:"Ad-hoc", onboarding:"Onboarding", other:"Other", clinician_meeting:"Clinician Meeting", governance:"Governance" };
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-3">
@@ -1028,6 +1036,7 @@ export default function PCNDetailPage() {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <Btn variant="ghost" size="sm" onClick={() => navigate(`/dashboard/super-admin/clients/pcn/${id}/front-screen`)}><Eye size={13} /> Front Screen</Btn>
             <button onClick={() => refetch()} aria-label="Refresh" title="Refresh" className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><RefreshCw size={15} /></button>
             <Btn variant="ghost" size="sm" onClick={() => navigate("/dashboard/super-admin/clients/pcn")}><ArrowLeft size={13} /> Back</Btn>
           </div>
@@ -1059,7 +1068,7 @@ export default function PCNDetailPage() {
         <TemplateModal existing={templateModal?._id?templateModal:null} onClose={() => setTemplateModal(null)} onSave={saveTemplate} />
       )}
       {massEmail && (
-        <MassEmailModal entityType="PCN" entityId={pcn._id} contacts={pcn.contacts||[]} onClose={() => setMassEmail(false)} />
+        <MassEmailModal entityType="PCN" entityId={pcn._id} contacts={pcn.contacts||[]} entityName={pcn.name} pcnName={pcn.name} onClose={() => setMassEmail(false)} />
       )}
     </div>
   );

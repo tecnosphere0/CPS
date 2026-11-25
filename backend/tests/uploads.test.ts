@@ -66,6 +66,14 @@ describe("AUTH 14: Upload Validation, Limits, and Ownership", () => {
     clinicianRecordAId = clinicianRecord?.id || "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
     clinicianAToken = makeToken("clinician", clinicianUser.id, clinicianRecordAId, clinicianUser.tokenVersion ?? 0);
 
+    // Isolation: these tests exercise uploads, not account lifecycle. The cps_test DB is
+    // shared across files and an earlier suite can leave the chosen super_admin/clinician
+    // deactivated (isActive=false); verifyToken then rejects every authed upload with 403.
+    // Re-assert the precondition this suite depends on — an active user for each token —
+    // so the suite is deterministic regardless of prior-file state. No runtime change.
+    await prisma.user.update({ where: { id: adminUser.id }, data: { isActive: true } });
+    await prisma.user.update({ where: { id: clinicianUser.id }, data: { isActive: true } });
+
     // Ensure uploads directory exists with sample test files
     const uploadsDir = path.resolve(__dirname, "../uploads");
     if (!fs.existsSync(uploadsDir)) {

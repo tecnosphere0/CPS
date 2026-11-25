@@ -18,11 +18,14 @@ const ICB = createModel({
     code:   "",          // e.g. "QOP", "QE1"
     region: "",          // e.g. "North West"
 
-    // ── Contacts ───────────────────────────────────────────
-    contacts: [],        // NEW: [{ name, role, email, phone, type }]
+    // ── Contacts (§10.2: one shape { name, role, email, phone, type }) ──
+    contacts:        [],
+    decisionMakers:  [],
+    financeContacts: [],
     website:  "",        // NEW: NHS ICB website URL
 
     // ── Meta ───────────────────────────────────────────────
+    status:   "Active",  // §10.2: "Active" | "Inactive"
     notes:    "",
     isActive: true,
     createdBy: null,

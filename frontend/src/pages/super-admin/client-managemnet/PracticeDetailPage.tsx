@@ -951,6 +951,8 @@ export default function PracticeDetailPage() {
           entityType="Practice"
           entityId={practice._id}
           contacts={practice.contacts || []}
+          entityName={practice.name}
+          pcnName={linkedClient?.name || ""}
           onClose={() => setMassEmail(false)}
         />
       )}

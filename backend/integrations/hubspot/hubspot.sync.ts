@@ -1,6 +1,46 @@
+import crypto from 'crypto';
 import { hubspotClient } from './hubspot.client.js';
 import { mapClientToCompany, mapContactToHubSpotContact } from './hubspot.mapping.js';
 import { query } from '../../config/db.js';
+
+/**
+ * CLI 13 — admin alert on terminal HubSpot sync failure.
+ *
+ * Raised ONLY when a job reaches the dead-letter (terminal) state — retries
+ * exhausted or a non-retryable error — never on a transient failure that will be
+ * retried. Reuses the existing in-app notification store (app_records model
+ * "notification", the same mechanism the leave workflow uses); scoped to the admin
+ * group (super_admin / director / ops_manager). Best-effort: a failure to raise the
+ * alert must never affect the sync/dead-letter bookkeeping.
+ */
+async function raiseHubSpotSyncFailureAlert(job: any, err: any): Promise<void> {
+  try {
+    const now = new Date().toISOString();
+    const reason = err?.message ? String(err.message).substring(0, 500) : 'Unknown error';
+    const data = {
+      type:       'hubspot_sync_failure',
+      audience:   'admin',
+      roles:      ['super_admin', 'director', 'ops_manager'],
+      provider:   'hubspot',
+      entityType: job.entity_type,
+      entityId:   job.entity_id,
+      operation:  job.action,
+      jobId:      job.id,
+      reason,
+      failedAt:   now,
+      message:    `HubSpot sync failed for ${job.entity_type} ${job.entity_id} (${job.action}): ${reason}`,
+      read:       false,
+      createdAt:  now,
+    };
+    await query(
+      `INSERT INTO app_records (model, id, data, created_at, updated_at)
+       VALUES ($1, $2, $3::jsonb, NOW(), NOW())`,
+      ['notification', crypto.randomUUID(), JSON.stringify(data)]
+    );
+  } catch (alertErr: any) {
+    console.error(`[HubSpot Alert] Failed to raise admin alert for job ${job?.id}:`, alertErr.message);
+  }
+}
 
 export function isHubSpotSyncEligible(entity: any, entityType: string): boolean {
   if (entityType !== 'pcn' && entityType !== 'practice') return false;
@@ -60,6 +100,9 @@ export async function handleFailedJob(job: any, err: any) {
           updated_at = NOW()
       WHERE id = $2
     `, [err.message?.substring(0, 500) || 'Unknown error', job.id]);
+
+    // Terminal failure (dead-letter) — raise the admin alert (§8 acceptance).
+    await raiseHubSpotSyncFailureAlert(job, err);
   }
 }
 

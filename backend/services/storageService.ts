@@ -43,6 +43,10 @@ export interface IStorageService {
   uploadBuffer(buffer: Buffer, originalName: string, mimeType?: string, subfolder?: string): Promise<StorageUploadResult>;
   deleteFile(storedPath: string): Promise<void>;
   getPublicUrl(storedPath: string): string;
+  /** Derive the stored key/path from a previously-returned public URL ("" if not derivable). */
+  storedPathFromUrl(fileUrl: string): string;
+  /** Delete the stored object addressed by a public URL. No-op for a URL that maps to no key. */
+  deleteByUrl(fileUrl: string): Promise<void>;
 }
 
 /**
@@ -118,6 +122,27 @@ class LocalDiskStorageService implements IStorageService {
 
   getPublicUrl(storedPath: string): string {
     return `${this.baseUrl}/${storedPath.replace(/\\/g, "/")}`;
+  }
+
+  /**
+   * Recover the stored key/path from a public URL this service produced.
+   * Matches the serving mount ("/uploads/") or the configured base URL.
+   */
+  storedPathFromUrl(fileUrl: string): string {
+    if (!fileUrl || typeof fileUrl !== "string") return "";
+    const marker = "/uploads/";
+    const idx = fileUrl.lastIndexOf(marker);
+    if (idx >= 0) return decodeURIComponent(fileUrl.slice(idx + marker.length));
+    if (fileUrl.startsWith(this.baseUrl + "/")) {
+      return decodeURIComponent(fileUrl.slice(this.baseUrl.length + 1));
+    }
+    return "";
+  }
+
+  async deleteByUrl(fileUrl: string): Promise<void> {
+    const key = this.storedPathFromUrl(fileUrl);
+    if (!key) return; // URL maps to no local key — nothing to delete
+    await this.deleteFile(key);
   }
 }
 

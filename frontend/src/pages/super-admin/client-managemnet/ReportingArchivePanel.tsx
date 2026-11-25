@@ -20,6 +20,25 @@ const MONTHS: string[] = [
   "July","August","September","October","November","December",
 ];
 
+// §10.7 — document repository rules (kept in sync with the backend allowlist).
+const ALLOWED_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".docx", ".xlsx", ".csv", ".txt"];
+const MAX_DOCUMENT_SIZE_MB = 25;
+const MAX_DOCUMENT_SIZE_BYTES = MAX_DOCUMENT_SIZE_MB * 1024 * 1024;
+const ALLOWED_TYPES_HINT = "PDF, Word, Excel, images, CSV, TXT";
+const extOf = (name: string) => {
+  const m = /\.[^.]+$/.exec((name || "").toLowerCase());
+  return m ? m[0] : "";
+};
+/** Returns an error message if the file violates the §10.7 rules, else "". */
+const validateDocumentFile = (f: File): string => {
+  const ext = extOf(f.name);
+  if (!ext || !ALLOWED_EXTENSIONS.includes(ext))
+    return `File type ${ext || "unknown"} is not allowed. Allowed: ${ALLOWED_TYPES_HINT}.`;
+  if (f.size > MAX_DOCUMENT_SIZE_BYTES)
+    return `File is too large (max ${MAX_DOCUMENT_SIZE_MB}MB).`;
+  return "";
+};
+
 interface UploadPayload {
   fileUrl: string;
   fileName: string;
@@ -50,6 +69,8 @@ const UploadModal: React.FC<UploadModalProps> = ({ onClose, onSave, saving }) =>
     if (!file)  { setErr("Please select a file"); return; }
     if (!month) { setErr("Month is required");    return; }
     if (!year)  { setErr("Year is required");     return; }
+    const fileErr = validateDocumentFile(file);
+    if (fileErr) { setErr(fileErr); return; }
     setErr("");
     setUploading(true);
 
@@ -116,11 +137,16 @@ const UploadModal: React.FC<UploadModalProps> = ({ onClose, onSave, saving }) =>
             <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Report File *</label>
             <input
               type="file"
-              accept=".pdf,.doc,.docx,.xlsx,.pptx"
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
+              accept={ALLOWED_EXTENSIONS.join(",")}
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                setFile(f);
+                setErr(f ? validateDocumentFile(f) : "");
+              }}
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-blue-100 file:px-4 file:py-1.5 file:text-sm file:text-blue-700"
             />
-            {file && <p className="text-xs text-slate-400 mt-1">{file.name}</p>}
+            <p className="text-xs text-slate-400 mt-1">Allowed: {ALLOWED_TYPES_HINT} · Max {MAX_DOCUMENT_SIZE_MB}MB</p>
+            {file && <p className="text-xs text-slate-500 mt-0.5">{file.name}</p>}
           </div>
 
           <div>
@@ -265,6 +291,11 @@ export default function ReportingArchivePanel({ entityType, entityId }: Reportin
                       {report.uploadedAt && (
                         <span className="text-xs text-slate-400 flex items-center gap-1">
                           <Calendar size={10} /> {fmtDate(report.uploadedAt)}
+                        </span>
+                      )}
+                      {report.retainUntil && (
+                        <span className="text-xs text-slate-400 flex items-center gap-1" title="Retention aligned to the 7-year policy">
+                          <Archive size={10} /> Retain until {fmtDate(report.retainUntil)}
                         </span>
                       )}
                     </div>

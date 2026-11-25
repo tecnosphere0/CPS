@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { X, Mail, Send, Plus, Trash2, Check } from "lucide-react";
+import { X, Mail, Send, Plus, Trash2, Check, FileText } from "lucide-react";
 import { useSendMassEmail } from "../../../hooks/useEmail";
+import { useEmailTemplates, useRenderEmailTemplate, EmailTemplate } from "../../../hooks/useEmailTemplates";
 import { toast } from "sonner";
 
 interface Contact {
@@ -13,6 +14,10 @@ interface MassEmailModalProps {
   entityType: string;
   entityId: string;
   contacts?: Contact[];
+  /** Name of the entity this email is sent from — fills {{clientName}}. */
+  entityName?: string;
+  /** PCN/INT name for this entity — fills {{pcnName}} (value only; label stays configurable). */
+  pcnName?: string;
   onClose: () => void;
 }
 
@@ -22,7 +27,7 @@ interface Recipient {
   selected: boolean;
 }
 
-export default function MassEmailModal({ entityType, entityId, contacts = [], onClose }: MassEmailModalProps) {
+export default function MassEmailModal({ entityType, entityId, contacts = [], entityName, pcnName, onClose }: MassEmailModalProps) {
   const [subject,    setSubject]    = useState<string>("");
   const [body,       setBody]       = useState<string>("");
   const [recipients, setRecipients] = useState<Recipient[]>(
@@ -30,9 +35,38 @@ export default function MassEmailModal({ entityType, entityId, contacts = [], on
   );
   const [custom, setCustom] = useState<{ name: string; email: string }>({ name: "", email: "" });
   const [sent,   setSent]   = useState<boolean>(false);
+  const [templateId, setTemplateId] = useState<string>("");
 
   // ✅ React Query
   const sendEmail = useSendMassEmail();
+
+  // CLI 08 — Email Templates: select a template to prefill subject/body with merge
+  // fields resolved. The direct-compose (no template) path is untouched.
+  const { data: tplData } = useEmailTemplates();
+  const templates: EmailTemplate[] = tplData?.templates || [];
+  const renderTemplate = useRenderEmailTemplate();
+
+  const applyTemplate = async (id: string) => {
+    setTemplateId(id);
+    if (!id) return;
+    try {
+      const resolved = await renderTemplate.mutateAsync({
+        id,
+        context: {
+          // Resolve client + PCN/INT name from the entity this email is sent from,
+          // and the date now. {{contactName}} is intentionally left unresolved so the
+          // send step personalizes it per recipient.
+          clientName: entityName || "",
+          pcnName: pcnName || "",
+          date: new Date().toISOString().slice(0, 10),
+        },
+      });
+      setSubject(resolved.subject || "");
+      setBody(resolved.body || "");
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || e.message || "Failed to apply template");
+    }
+  };
 
   const toggle    = (i: number) => setRecipients(prev => prev.map((r, idx) => idx === i ? {...r, selected: !r.selected} : r));
   const addCustom = () => {
@@ -93,6 +127,26 @@ export default function MassEmailModal({ entityType, entityId, contacts = [], on
               </div>
             </div>
           </div>
+          {templates.length > 0 && (
+            <div>
+              <label htmlFor="mass-email-template" className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">
+                <span className="inline-flex items-center gap-1"><FileText size={11} /> Use a template (optional)</span>
+              </label>
+              <select
+                id="mass-email-template"
+                value={templateId}
+                onChange={e => applyTemplate(e.target.value)}
+                disabled={renderTemplate.isPending}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-[13px] text-slate-800 bg-slate-50 focus:outline-none focus:border-blue-400 focus:bg-white transition-all"
+              >
+                <option value="">— No template (compose directly) —</option>
+                {templates.map(t => (
+                  <option key={String(t._id || t.id)} value={String(t._id || t.id)}>{t.name} ({t.scope})</option>
+                ))}
+              </select>
+              <p className="mt-1 text-[11px] text-slate-400">Selecting a template fills Subject and Message with merge fields resolved. You can still edit before sending.</p>
+            </div>
+          )}
           <div>
             <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Subject *</label>
             <input value={subject} onChange={e => setSubject(e.target.value)} placeholder="Email subject…"

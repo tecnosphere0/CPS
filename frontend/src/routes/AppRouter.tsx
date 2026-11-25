@@ -27,6 +27,10 @@ const PCNDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/
 const PracticeListPage = lazy(() => import("../pages/super-admin/client-managemnet/PracticeListPage"));
 const PracticeDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/PracticeDetailPage"));
 const RateHistoryPage = lazy(() => import("../pages/super-admin/client-managemnet/RateHistoryPage/RateHistoryPage"));
+const EmailTemplatesPage = lazy(() => import("../pages/super-admin/client-managemnet/EmailTemplatesPage"));
+const MeetingsTrackerPage = lazy(() => import("../pages/super-admin/client-managemnet/MeetingsTrackerPage"));
+const ClientFrontScreenPage = lazy(() => import("../pages/super-admin/client-managemnet/ClientFrontScreenPage"));
+const NotificationsPage = lazy(() => import("../pages/super-admin/NotificationsPage"));
 
 // ── Module 2 — Compliance
 const ComplianceDocumentsListPage = lazy(() => import("../pages/super-admin/client-managemnet/ComplianceDocumentsListPage"));
@@ -119,24 +123,38 @@ const AppRouter = () => (
 
     {/* ── Module 2 — Client Management ─────────────────── */}
     <Route path="/dashboard/super-admin/clients"
-      element={<P roles={["super_admin", "director", "ops_manager"]}><ClientsPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ClientsPage /></P>} />
     <Route path="/dashboard/super-admin/clients/icb"
-      element={<P roles={["super_admin", "ops_manager"]}><ICBListPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ICBListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/icb/:id"
-      element={<P roles={["super_admin", "ops_manager", "director"]}><ICBDetailPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ICBDetailPage /></P>} />
     <Route path="/dashboard/super-admin/clients/federation"
-      element={<P roles={["super_admin", "ops_manager"]}><FederationListPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><FederationListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/pcn"
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PCNListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/pcn/:id"
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PCNDetailPage /></P>} />
+    <Route path="/dashboard/super-admin/clients/pcn/:id/front-screen"
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><ClientFrontScreenPage /></P>} />
     <Route path="/dashboard/super-admin/clients/practice"
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PracticeListPage /></P>} />
     <Route path="/dashboard/super-admin/clients/practice/:id"
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><PracticeDetailPage /></P>} />
 
     <Route path="/dashboard/super-admin/rate-history"
-      element={<P roles={["super_admin", "director", "finance"]}><RateHistoryPage /></P>} />
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><RateHistoryPage /></P>} />
+
+    {/* ── Email Templates (CLI 08) — provisional admin group, BLOCKED on CPS §10.3/§10.11 ── */}
+    <Route path="/dashboard/super-admin/clients/email-templates"
+      element={<P roles={["super_admin", "director", "ops_manager"]}><EmailTemplatesPage /></P>} />
+
+    {/* ── Meetings Tracker (§10.10) — booked / not-booked across PCNs; finance read ── */}
+    <Route path="/dashboard/super-admin/clients/meetings-tracker"
+      element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><MeetingsTrackerPage /></P>} />
+
+    {/* ── Notifications (CLI 13) — admin-audience alerts (e.g. HubSpot sync failure) ── */}
+    <Route path="/dashboard/super-admin/notifications"
+      element={<P roles={["super_admin", "director", "ops_manager"]}><NotificationsPage /></P>} />
 
 
 

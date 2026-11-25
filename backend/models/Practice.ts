@@ -17,6 +17,7 @@ const Practice = createModel({
   modelName: "Practice",
   refs: {
     pcn:                  { model: "PCN" },
+    icb:                  { model: "ICB" },   // §10.1: set when a "Direct" surgery attaches straight to an ICB
     complianceGroup:      { model: "DocumentGroup" },
     linkedClinicians:     { model: "User" },
     restrictedClinicians: { model: "User" },
@@ -26,6 +27,7 @@ const Practice = createModel({
     // ── Core identity ──────────────────────────────────────
     name:            "",
     pcn:             null,
+    icb:             null,   // §10.1: parent for a "Direct" surgery (else null; PCN is the norm)
     odsCode:         "",
     patientListSize: 0,
 
@@ -46,11 +48,12 @@ const Practice = createModel({
     restrictedClinicians: [],
 
     // ── System access ──────────────────────────────────────
-    systemAccess:      [], // [{ system, code, status, grantedAt, notes }]
+    systemAccess:      [], // §10.2 shape: [{ system, accessLevel, status, notes }]
     systemAccessNotes: "",
 
     // ── Contract ───────────────────────────────────────────
     contractType:       "",   // ARRS | EA | Direct
+    annualSpend:        null, // §10.12: typed-in annual spend (£) — manual entry
     fte:                "",
     contractSignedDate: null,
     xeroCode:           "",

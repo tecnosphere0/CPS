@@ -11,9 +11,42 @@ import {
 } from "lucide-react";
 import { useICB, useUpdateICB } from "../../../hooks/useICB";
 import ContactHistoryPanel from "./ContactHistoryPanel";
+import ContactsPanel from "./practice-tabs/ContactsPanel/ContactsPanel";
+import MassEmailModal from "./MassEmailModal";
+import { ModalShell } from "../../../components/ui/ModalShell";
+import { useConfirm } from "../../../contexts/ConfirmContext";
 import { toast } from "sonner";
 import { LoadingFallback } from "../../../components/ui/Spinner";
 import { useTerminology } from "../../../hooks/useTerminology";
+
+/* ── ICB contact add/edit modal (§10.2 shape: name, role, email, phone, type) ── */
+interface ICBContactForm { _id?: string; id?: string; name?: string; role?: string; email?: string; phone?: string; type?: string; }
+const ICBContactModal = ({ existing, saving, onClose, onSave }: { existing: ICBContactForm | null; saving: boolean; onClose: () => void; onSave: (c: ICBContactForm) => void; }) => {
+  const [form, setForm] = useState<ICBContactForm>(existing || {});
+  const set = (p: Partial<ICBContactForm>) => setForm(f => ({ ...f, ...p }));
+  const emailOk = !form.email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email);
+  const valid = !!form.name?.trim() && emailOk;
+  const field = (label: string, key: keyof ICBContactForm, type = "text", required = false) => (
+    <div>
+      <label htmlFor={`icb-contact-${key}`} className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">{label}{required ? " *" : ""}</label>
+      <input id={`icb-contact-${key}`} type={type} value={(form[key] as string) || ""} onChange={e => set({ [key]: e.target.value })}
+        className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-[13px] text-slate-800 bg-slate-50 focus:outline-none focus:border-blue-400 focus:bg-white transition-all" />
+    </div>
+  );
+  return (
+    <ModalShell title={existing ? "Edit Contact" : "Add Contact"} onClose={onClose} footer={<>
+      <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-200 text-[13px] font-semibold text-slate-600 hover:bg-slate-50 transition-all">Cancel</button>
+      <button type="button" onClick={() => valid && onSave(form)} disabled={!valid || saving} className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white text-[13px] font-semibold hover:bg-blue-700 disabled:opacity-50 transition-all">{saving ? "Saving…" : "Save Contact"}</button>
+    </>}>
+      {field("Name", "name", "text", true)}
+      {!emailOk && <p className="-mt-2 text-[11px] text-red-500">Enter a valid email</p>}
+      {field("Role", "role")}
+      {field("Email", "email", "email")}
+      {field("Phone", "phone")}
+      {field("Type", "type")}
+    </ModalShell>
+  );
+};
 
 /* ══════════════════════════════════════════════════════════
    SHARED UI ATOMS
@@ -67,6 +100,7 @@ const EditRow = ({ label, value, onChange, type = "text" }: { label: string; val
 ══════════════════════════════════════════════════════════ */
 const TABS = [
   { id: "overview",     label: "Overview",     icon: Building2     },
+  { id: "contacts",     label: "Contacts",     icon: Users         },
   { id: "federations",  label: "Federations",  icon: Layers        },
   { id: "pcns",         label: "PCNs",         icon: Network       },
   { id: "history",      label: "History",      icon: MessageSquare },
@@ -86,6 +120,9 @@ export default function ICBDetailPage() {
   const icb = data?.icb ?? null;
 
   const [tab, setTab] = useState<string>("overview");
+  const [contactModal, setContactModal] = useState<any | null>(null);
+  const [massEmail, setMassEmail] = useState<boolean>(false);
+  const confirm = useConfirm();
 
   const patch = useCallback(async (body: any) => {
     try {
@@ -94,6 +131,21 @@ export default function ICBDetailPage() {
       toast.error(e.message);
     }
   }, [id, updateICB]);
+
+  /* ── Contacts (§10.2) — whole-array edit via the ICB update, mirroring PCN/Practice ── */
+  const saveContact = async (form: any) => {
+    const contacts = [...((icb?.contacts as any[]) || [])];
+    const key = form._id || form.id;
+    const i = key ? contacts.findIndex((c: any) => (c._id || c.id) === key) : -1;
+    if (i > -1) contacts[i] = { ...contacts[i], ...form };
+    else contacts.push({ ...form, _id: (globalThis.crypto as any)?.randomUUID?.() || `c_${Date.now()}` });
+    await patch({ contacts });
+    setContactModal(null);
+  };
+  const deleteContact = async (cid: string) => {
+    if (!(await confirm({ title: "Delete this contact?" }))) return;
+    await patch({ contacts: ((icb?.contacts as any[]) || []).filter((c: any) => (c._id || c.id) !== cid) });
+  };
 
   /* ── Loading / not found ── */
   if (isLoading) return <LoadingFallback text="Loading ICB..." />;
@@ -115,6 +167,7 @@ export default function ICBDetailPage() {
       name:   icb.name   || "",
       region: icb.region || "",
       code:   icb.code   || "",
+      status: icb.status || "Active",
       notes:  icb.notes  || "",
     });
     const set = (k: keyof typeof form) => (v: string) => setForm(f => ({ ...f, [k]: v }));
@@ -129,7 +182,10 @@ export default function ICBDetailPage() {
     const fedCount = icb.summary?.federationCount ?? (icb.federations?.length || 0);
     const pcnCount = icb.summary?.pcnCount ?? (icb.pcns?.length || 0);
     const practiceCount = icb.summary?.practiceCount ?? (icb.pcns?.reduce((s: number, p: any) => s + (p.practices?.length || 0), 0) || 0);
-    const totalSpend = icb.summary?.totalAnnualSpend ?? (icb.pcns?.reduce((s: number, p: any) => s + (Number(p.annualSpend) || 0), 0) || 0);
+    // §10.1 roll-up (rule b): backend-computed total = Σ PCN totals + Σ Direct practices.
+    const totalSpend = icb.spendRollup
+      ?? icb.summary?.totalAnnualSpend
+      ?? (icb.pcns?.reduce((s: number, p: any) => s + (Number(p.spendRollup ?? p.annualSpend) || 0), 0) || 0);
     const contractBreakdown = (icb.pcns || []).reduce((acc: any, pcn: any) => {
       if (pcn.contractType) acc[pcn.contractType] = (acc[pcn.contractType] || 0) + 1;
       return acc;
@@ -157,6 +213,14 @@ export default function ICBDetailPage() {
               <EditRow label="ICB Name"  value={form.name}   onChange={set("name")} />
               <EditRow label="Region"    value={form.region} onChange={set("region")} />
               <EditRow label="Code"      value={form.code}   onChange={set("code")} />
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 py-2.5 border-b border-slate-50">
+                <label htmlFor="icb-status" className="text-xs font-bold text-slate-400 uppercase tracking-wider sm:w-36 shrink-0">Status</label>
+                <select id="icb-status" value={form.status} onChange={e => set("status")(e.target.value)}
+                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:border-blue-400 transition-all">
+                  <option value="Active">Active</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
               <div className="pt-3">
                 <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-1.5">Notes</span>
                 <textarea rows={3} value={form.notes} onChange={e => set("notes")(e.target.value)}
@@ -168,6 +232,7 @@ export default function ICBDetailPage() {
               <DetailRow label="ICB Name" value={icb.name}   />
               <DetailRow label="Region"   value={icb.region} />
               <DetailRow label="Code"     value={icb.code}   />
+              <DetailRow label="Status"   value={icb.status || "Active"} />
               {icb.notes && (
                 <div className="pt-4 mt-2 border-t border-slate-50">
                   <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Notes</p>
@@ -186,7 +251,7 @@ export default function ICBDetailPage() {
               { label: "Federations", value: fedCount,                                                color: "bg-indigo-50 text-indigo-700", icon: Layers      },
               { label: pcnLabelPlural, value: pcnCount,                                               color: "bg-purple-50 text-purple-700", icon: Network     },
               { label: "Practices",   value: practiceCount,                                           color: "bg-teal-50 text-teal-700",     icon: Stethoscope },
-              { label: "Total Spend", value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700",  icon: DollarSign  },
+              { label: "Spend (roll-up)", value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700",  icon: DollarSign  },
             ].map(s => {
               const Icon = s.icon;
               return (
@@ -289,7 +354,8 @@ export default function ICBDetailPage() {
       Mixed:  "bg-purple-50 text-purple-700 border-purple-200",
     };
 
-    const totalSpend    = pcns.reduce((s: number, p: any) => s + (Number(p.annualSpend) || 0), 0);
+    // §10.1 roll-up: sum of per-PCN totals (PCN own spend + its practices).
+    const totalSpend    = pcns.reduce((s: number, p: any) => s + (Number(p.spendRollup ?? p.annualSpend) || 0), 0);
     const totalPractices = pcns.reduce((s: number, p: any) => s + (p.practices?.length || 0), 0);
 
     return (
@@ -300,7 +366,7 @@ export default function ICBDetailPage() {
             {[
               { label: `Total ${pcnLabelPlural}`, value: pcns.length,                                       color: "bg-purple-50 text-purple-700" },
               { label: "Total Practices", value: totalPractices,                                          color: "bg-teal-50 text-teal-700"     },
-              { label: "Total Spend",     value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700"   },
+              { label: "Spend (roll-up)", value: totalSpend > 0 ? `£${totalSpend.toLocaleString()}` : "—", color: "bg-green-50 text-green-700"   },
             ].map(s => (
               <div key={s.label} className={`rounded-xl px-3 py-2.5 text-center ${s.color}`}>
                 <p className="text-lg font-bold">{s.value}</p>
@@ -346,9 +412,9 @@ export default function ICBDetailPage() {
                       <span className="text-xs text-slate-400">
                         {practiceCount} practice{practiceCount !== 1 ? "s" : ""}
                       </span>
-                      {pcn.annualSpend > 0 && (
-                        <span className="text-xs font-semibold text-green-600">
-                          £{Number(pcn.annualSpend).toLocaleString()}
+                      {(Number(pcn.spendRollup ?? pcn.annualSpend) || 0) > 0 && (
+                        <span className="text-xs font-semibold text-green-600" title="Roll-up: PCN + its practices">
+                          £{Number(pcn.spendRollup ?? pcn.annualSpend).toLocaleString()} <span className="font-normal opacity-70">roll-up</span>
                         </span>
                       )}
                       {pcn.xeroCode && (
@@ -377,6 +443,15 @@ export default function ICBDetailPage() {
 
   const PANELS: Record<string, React.ReactNode> = {
     overview:    <OverviewPanel />,
+    contacts:    (
+      <ContactsPanel
+        practice={icb as any}
+        onAddContact={() => setContactModal({})}
+        onEditContact={(c: any) => setContactModal(c)}
+        onDeleteContact={(cid?: string) => { if (cid) deleteContact(cid); }}
+        onMassEmail={() => setMassEmail(true)}
+      />
+    ),
     federations: <FederationsPanel />,
     pcns:        <PCNsPanel />,
     history:     <ContactHistoryPanel entityType="ICB" entityId={icb._id} />,
@@ -457,6 +532,18 @@ export default function ICBDetailPage() {
 
       {/* Panel */}
       <div>{PANELS[tab]}</div>
+
+      {contactModal !== null && (
+        <ICBContactModal
+          existing={(contactModal?._id || contactModal?.id || contactModal?.name) ? contactModal : null}
+          saving={updateICB.isPending}
+          onClose={() => setContactModal(null)}
+          onSave={saveContact}
+        />
+      )}
+      {massEmail && (
+        <MassEmailModal entityType="ICB" entityId={icb._id} contacts={icb.contacts || []} entityName={icb.name} onClose={() => setMassEmail(false)} />
+      )}
     </div>
   );
 }

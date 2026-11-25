@@ -13,6 +13,12 @@ export const pcnService = {
   getMeetings: (id: string | number): Promise<AxiosResponse> => apiClient.get(`/clients/pcn/${id}/meetings`),
   upsertMeeting: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post(`/clients/pcn/${id}/meetings`, data),
 
+  // §10.10 — meetings tracker (booked / not-booked across PCNs)
+  getMeetingTracker: (params?: Record<string, unknown>): Promise<AxiosResponse> => apiClient.get("/clients/pcn/meetings-tracker", { params }),
+
+  // §10.6 — internal read-only client front screen
+  getFrontScreen: (id: string | number): Promise<AxiosResponse> => apiClient.get(`/clients/pcn/${id}/front-screen`),
+
   // NEW — Rate & Contract History (Jun 2026)
   getRateSummary: (): Promise<AxiosResponse> => apiClient.get("/clients/pcn/rate-history/summary"),
   getRateHistory: (id: string | number): Promise<AxiosResponse> => apiClient.get(`/clients/pcn/${id}/rate-history`),
