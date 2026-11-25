@@ -16,8 +16,8 @@ import { Request, Response, NextFunction } from "express";
 import PCN from "../models/PCN.js";
 import Practice from "../models/Practice.js";
 import { logAudit } from "../middleware/auditLogger.js";
-import { createId, isValidId } from "../lib/ids.js";
-import { computeRetainUntil } from "../lib/documentPolicy.js";
+import { isValidId } from "../lib/ids.js";
+import { saveMonthlyReport } from "../services/monthlyReportService.js";
 
 /* ── helpers ─────────────────────────────────────────────────────── */
 function normalizeEntityType(entityType: string = "") {
@@ -84,39 +84,19 @@ export const addToReportingArchive = async (req: Request, res: Response, next: N
     const monthNum = Number(month);
     const yearNum  = Number(year);
 
-    if (isNaN(monthNum) || monthNum < 1 || monthNum > 12) {
-      return res.status(400).json({ message: "month must be between 1 and 12" });
-    }
-    if (isNaN(yearNum) || yearNum < 2000 || yearNum > 2100) {
-      return res.status(400).json({ message: "year is invalid" });
-    }
-
-    const Model = getModel(normalizedType);
-    const entity = await Model.findById(req.params.entityId).lean();
-    if (!entity) return res.status(404).json({ message: `${normalizedType} not found` });
-
-    const uploadedAt = new Date();
-    const newReport = {
-      reportId:   createId(),
-      month:      monthNum,
-      year:       yearNum,
-      fileName:   fileName  || "",
-      reportUrl:  fileUrl,
-      mimeType:   mimeType  || "",
-      fileSize:   fileSize  || 0,
-      notes:      notes?.trim() || "",
-      uploadedAt,
-      uploadedBy: (req as any).user?._id || null,
-      starred:    false,
-      // §10.7 — retention aligned to the 7-year leaver-anonymisation policy.
-      retainUntil: computeRetainUntil(uploadedAt),
-    };
-
-    await Model.findByIdAndUpdate(
-      req.params.entityId,
-      { $push: { reportingArchive: newReport } as any },
-      { new: true, runValidators: false }
-    );
+    // Save to the archive AND create the starred contact-history entry (CLI 11 hook).
+    await saveMonthlyReport({
+      entityType: normalizedType,
+      entityId:   String(req.params.entityId),
+      fileUrl,
+      fileName,
+      mimeType,
+      fileSize,
+      month,
+      year,
+      notes,
+      userId:     (req as any).user?._id || null,
+    });
 
     await logAudit(req as any, "REPORT_UPLOAD", "ReportingArchive", {
       // @ts-ignore
@@ -125,6 +105,7 @@ export const addToReportingArchive = async (req: Request, res: Response, next: N
       after: { entityType: normalizedType, entityId: req.params.entityId, month: monthNum, year: yearNum },
     });
 
+    const Model = getModel(normalizedType);
     const updated: any = await Model.findById(req.params.entityId).select("name reportingArchive").lean();
     const archive = (updated.reportingArchive || [])
       .slice()
@@ -141,6 +122,7 @@ export const addToReportingArchive = async (req: Request, res: Response, next: N
     });
   } catch (err: any) {
     console.error("addToReportingArchive ERROR:", err.message, err.stack);
+    if (err?.statusCode) return res.status(err.statusCode).json({ message: err.message });
     return res.status(500).json({ message: "Failed to upload report" });
   }
 };
