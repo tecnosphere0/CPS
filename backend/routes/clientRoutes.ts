@@ -902,7 +902,7 @@ router.post("/pcn", ...admin, validateBody(createPCNSchema), createPCN);
  *       404:
  *         description: PCN not found
  */
-router.post("/pcn/:id/meetings", ...admin, validateParams(idParamSchema), validateBody(addPCNMeetingSchema), upsertMonthlyMeeting);
+router.post("/pcn/:id/meetings", ...admin, requireClientManage("pcn", "id"), validateParams(idParamSchema), validateBody(addPCNMeetingSchema), upsertMonthlyMeeting);
 
 /**
  * @swagger
