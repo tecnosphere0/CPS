@@ -8,6 +8,7 @@ import {
   isCaptchaRequired,
 } from "../middleware/authRateLimiter.js";
 import { hashEmail } from "../lib/crypto.js";
+import authConfig from "../config/authConfig.js";
 
 const testPassword = process.env.TEST_PASSWORD || "TestPassword123!";
 const wrongPassword = "WrongPassword999!";
@@ -16,6 +17,13 @@ describe("R7: CAPTCHA Threshold & Rate Limiting Flow", () => {
   let superAdminUser: any;
   let emailHash: string;
   const testIp = "192.168.10.42";
+
+  // Guard: this suite exercises the REAL configured default (it never overrides
+  // maxFailedAttempts). AUTH 05 requires the block at 5 failed attempts per IP, so a
+  // silent regression of the default back to 10 must fail here.
+  it("uses the real configured lockout default of 5 (no local override)", () => {
+    expect(authConfig.rateLimiting.maxFailedAttempts).toBe(5);
+  });
 
   beforeAll(async () => {
     superAdminUser = await prisma.user.findFirst({
