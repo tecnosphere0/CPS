@@ -777,8 +777,29 @@ export const meetingTrackerQuerySchema = z.object({
   status: z.enum(["booked", "not-booked"]).optional(),
 });
 
+/**
+ * CLI 05 / D5 — contact-history entry types. The signed spec lists six communication
+ * types: emails, calls, meetings, contracts, complaints, system access requests →
+ * canonical tokens email, call, meeting, contract, complaint, system_access. The system
+ * additionally ships note/document/report/other (documented in models/ContactHistory and
+ * used by the frontend picker + the internal monthly-report hook). The enum below is the
+ * existing documented vocabulary — no invented types — so the six are accepted and a
+ * genuinely unknown value is rejected, without regressing the shipped types.
+ */
+export const CONTACT_HISTORY_TYPES = [
+  "email", "call", "meeting", "contract", "complaint", "system_access",
+  "note", "document", "report", "other",
+] as const;
+
+const contactHistoryType = z
+  .preprocess(
+    (v) => (typeof v === "string" ? v.trim().toLowerCase() : v),
+    z.enum(CONTACT_HISTORY_TYPES, { message: "Invalid contact-history type" })
+  )
+  .optional();
+
 export const addContactHistorySchema = z.object({
-  type: z.string().trim().max(100).optional(),
+  type: contactHistoryType,
   subject: z.string().trim().min(1, "Subject is required").max(255),
   body: z.string().trim().max(4000).optional(),
   notes: z.string().trim().max(4000).optional(),
@@ -786,7 +807,7 @@ export const addContactHistorySchema = z.object({
 });
 
 export const updateContactHistorySchema = z.object({
-  type: z.string().trim().max(100).optional(),
+  type: contactHistoryType,
   subject: z.string().trim().max(255).optional(),
   body: z.string().trim().max(4000).optional(),
   notes: z.string().trim().max(4000).optional(),
