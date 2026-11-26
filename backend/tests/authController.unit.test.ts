@@ -41,9 +41,16 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     return res;
   };
 
-  afterEach(() => {
-    resetAllFailedLogins();
+  afterEach(async () => {
+    // Must be awaited: resetAllFailedLogins() runs a TRUNCATE query, and if it is left
+    // pending it can execute after the Jest environment tears down, which makes pg
+    // `require` a module post-teardown and crashes the worker.
+    await resetAllFailedLogins();
     jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
   });
 
   it("getAllUsers: lines 285-286 catch block handles unexpected error and sanitizes message", async () => {
