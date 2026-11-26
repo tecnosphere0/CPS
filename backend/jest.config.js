@@ -16,6 +16,7 @@ export default {
   moduleNameMapper: {
     "^(\\.{1,2}/.*)\\.js$": "$1",
   },
+  setupFilesAfterEnv: ["<rootDir>/tests/jest.setup.ts"],
   testMatch: ["**/tests/**/*.test.ts"],
   testTimeout: 30000,
 };
