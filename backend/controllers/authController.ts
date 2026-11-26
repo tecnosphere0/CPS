@@ -11,7 +11,6 @@ import { logger } from "../lib/logger.js";
 
 import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
-import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { v4 as uuidv4 } from "uuid";
 import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
@@ -143,19 +142,13 @@ export const signToken = (id: string, tv: number = 0, jti: string = crypto.rando
     expiresIn: (authConfig.session.jwtExpiresIn as any) || "8h",
   });
 
-/* ── Rate Limiter for Login ───────────────────────────────────────── */
-export const loginLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  keyGenerator: (req: Request) => getClientIp(req),
-  skipSuccessfulRequests: true,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  validate: false,
-  handler: (req: Request, res: Response) => {
-    res.status(429).json({ message: "Too many failed login attempts." });
-  },
-});
+/*
+ * NOTE: the live login lockout is the custom `authRateLimiter` middleware
+ * (middleware/authRateLimiter.ts), mounted on POST /api/auth/login, which blocks per IP
+ * (and per account) after `authConfig.rateLimiting.maxFailedAttempts` (= 5, AUTH 05).
+ * A previous express-rate-limit `loginLimiter` (hardcoded max 10) was never mounted on any
+ * route and has been removed so no stray "10" reads like the lockout threshold.
+ */
 
 /* ── POST /api/auth/login ─────────────────────────────────────────── */
 export const login = async (req: Request, res: Response) => {

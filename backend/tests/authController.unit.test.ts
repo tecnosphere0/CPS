@@ -5,13 +5,10 @@
  * error handling catch blocks, email decryption fallbacks, and clinician linking.
  */
 
-import express from "express";
-import request from "supertest";
 import bcrypt from "bcryptjs";
 import { jest } from "@jest/globals";
 import {
   login,
-  loginLimiter,
   createUser,
   updateUser,
   deactivateUser,
@@ -47,20 +44,6 @@ describe("authController Defense-in-Depth Unit Tests", () => {
   afterEach(() => {
     resetAllFailedLogins();
     jest.restoreAllMocks();
-  });
-
-  it("loginLimiter: blocks after 10 failed attempts", async () => {
-    const app = express();
-    app.set("trust proxy", 1);
-    app.post("/test-limit", loginLimiter, (req, res) => res.status(401).json({ error: "bad" }));
-
-    const testIp = `198.51.100.${Math.floor(Math.random() * 200) + 10}`;
-    let lastRes: any = null;
-    for (let i = 0; i < 11; i++) {
-      lastRes = await request(app).post("/test-limit").set("X-Forwarded-For", testIp);
-    }
-    expect(lastRes.status).toBe(429);
-    expect(lastRes.body.message).toContain("Too many failed login attempts");
   });
 
   it("getAllUsers: lines 285-286 catch block handles unexpected error and sanitizes message", async () => {

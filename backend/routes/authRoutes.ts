@@ -33,7 +33,7 @@ import {
   roleKeyParamSchema,
 } from "../lib/validation.js";
 import {
-  login, loginLimiter,
+  login,
   getMe, logout,
   getLockStatusHandler,
   getCaptchaConfigHandler,
