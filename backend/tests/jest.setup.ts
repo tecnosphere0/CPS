@@ -36,6 +36,14 @@ dotenv.config();
  * account. The seed creates all of these active, so this only ever restores the seeded
  * precondition for rows left behind by an earlier file; a suite's own within-file
  * deactivation happens later (after this hook) and is unaffected. cps_test-guarded.
+ *
+ * CREDENTIAL PRECONDITION (added): the same `findFirst({ role: "super_admin" })` can also
+ * return a super_admin whose password is NOT the test password (a test-created one left
+ * behind, or a seed account whose password a prior suite changed), and a login with
+ * TEST_PASSWORD then fails with 401. So also restore the password of every super_admin and
+ * seed account to TEST_PASSWORD (hashed with the app's bcryptjs). Done by direct SQL so it
+ * never bumps tokenVersion; a suite's own within-file password change happens later and is
+ * unaffected.
  */
 const SEED_EMAIL_DOMAIN = "@coreprescribing.co.uk";
 
@@ -63,6 +71,18 @@ beforeAll(async () => {
         "UPDATE users SET is_active = true WHERE (role = 'super_admin' OR email LIKE $1) AND is_active = false",
         [`%${SEED_EMAIL_DOMAIN}`]
       );
+      // Re-assert the credential precondition: restore the test password for every
+      // super_admin and seed account (so a findFirst-super_admin or seed login always
+      // authenticates with TEST_PASSWORD). Direct SQL → no tokenVersion bump.
+      const testPassword = process.env.TEST_PASSWORD;
+      if (testPassword) {
+        const bcrypt = (await import("bcryptjs")).default;
+        const hash = await bcrypt.hash(testPassword, 12);
+        await client.query(
+          "UPDATE users SET password_hash = $2 WHERE role = 'super_admin' OR email LIKE $1",
+          [`%${SEED_EMAIL_DOMAIN}`, hash]
+        );
+      }
     }
   } catch {
     // Best-effort: never fail a suite because this cleanup could not run.
