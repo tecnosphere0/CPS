@@ -453,6 +453,26 @@ export const sendRotaSchema = z.object({
   year: z.union([z.number(), z.string()]).optional(),
 });
 
+export const setAvailabilitySchema = z.object({
+  availability: z.object({
+    days:  z.array(z.string().trim().max(10)).optional(),
+    hours: z.union([z.number(), z.string()]).optional(),
+    notes: z.string().trim().max(1000).optional(),
+  }).passthrough().optional(),
+}).passthrough();
+
+export const bulkComplianceSchema = z.object({
+  documents: z.array(z.object({
+    clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
+    docName:     z.string().trim().min(1, "docName is required").max(255),
+    docKey:      z.string().trim().max(100).optional(),
+    fileUrl:     z.string().trim().max(1000).optional(),
+    fileName:    z.string().trim().max(255).optional(),
+    expiryDate:  z.string().trim().max(50).nullable().optional(),
+    mandatory:   z.boolean().optional(),
+  })).min(1, "documents[] must not be empty"),
+});
+
 export const createClinicianSchema = z.object({
   fullName: z.string().trim().min(1).max(255).optional(),
   name: z.string().trim().min(1).max(255).optional(),

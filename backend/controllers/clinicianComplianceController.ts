@@ -21,6 +21,7 @@ import ClinicianComplianceDoc    from "../models/ClinicianComplianceDoc.js";
 import Clinician                 from "../models/Clinician.js";
 import DocumentGroup             from "../models/DocumentGroup.js";
 import { logAudit }              from "../middleware/auditLogger.js";
+import { recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
 import { normalizeId }           from "../lib/ids.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
 import { uploadBufferToStorage } from "../services/storageService.js";
@@ -166,6 +167,7 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       after:  safeJson(saved),
     });
 
+    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on every upload
     res.json({ doc: saved });
   } catch (err) {
     next(err);
@@ -205,6 +207,7 @@ export const approveDoc = async (req: Request, res: Response, next: NextFunction
       after:  { status: "approved" },
     });
 
+    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on approve
     res.json({ doc: updated });
   } catch (err) {
     next(err);
@@ -246,6 +249,7 @@ export const rejectDoc = async (req: Request, res: Response, next: NextFunction)
       after:  { status: "rejected", rejectReason: reason },
     });
 
+    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on reject
     res.json({ doc: updated });
   } catch (err) {
     next(err);

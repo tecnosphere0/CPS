@@ -19,6 +19,9 @@ import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, a
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { requireClinicianSelf } from "../middleware/clinicianSelfAccess.js";
+import { bulkUploadCompliance, getPreStartChecklist, complianceExpiryCron } from "../controllers/clinicianComplianceExtra.js";
+import { bulkComplianceSchema, setAvailabilitySchema } from "../lib/validation.js";
+import { setAvailability, coverSearchHandler, getEntityAccess, getCombinedLeaveBalance } from "../controllers/clinicianCoverController.js";
 import { upload, handleMulterError } from "../middleware/upload.js";
 import { leaveBalanceRedactionMiddleware } from "../lib/leaveSerializer.js";
 
@@ -109,6 +112,8 @@ const clinicianLeaveWriter = [
   allowRoles("clinician", "super_admin", "director", "ops_manager"),
 ];
 
+const complianceBulk = [verifyToken, allowRoles("super_admin", "compliance_training", "training")];
+
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN CRUD                                       */
 /* ═════════════════════════════════════════════════════════ */
@@ -191,7 +196,19 @@ router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians)
  *       401:
  *         description: Unauthorized
  */
+// CLN 04 — bulk compliance upload (compliance_training) + scheduled expiry (CRON_SECRET).
+router.post("/compliance/bulk", ...complianceBulk, validateBody(bulkComplianceSchema), bulkUploadCompliance);
+router.get("/cron/compliance-expiry", complianceExpiryCron);
+router.post("/cron/compliance-expiry", complianceExpiryCron);
+
+// CLN 11/05/06 — cover search, entity access + take-off, combined leave (management only).
+// Registered before "/:id" so these literal paths are not captured by the id param.
+router.get("/cover-search", ...writer, coverSearchHandler);
+router.get("/access/:entityType/:entityId", ...reader, getEntityAccess);
+router.get("/leave-balance/combined/:entityType/:entityId", ...reader, getCombinedLeaveBalance);
+
 router.get("/:id", ...leaveReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
+router.get("/:id/compliance/pre-start", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getPreStartChecklist);
 
 /**
  * @swagger
@@ -922,6 +939,8 @@ router.post("/:id/onboarding/welcome", ...admin, validateParams(idParamSchema), 
  *         description: Insufficient permissions
  */
 router.put("/:id", ...writer, validateParams(idParamSchema), validateBody(updateClinicianSchema), updateClinician);
+// CLN 11 — a clinician sets their OWN availability (self only); management may also set it.
+router.put("/:id/availability", ...clinicianLeaveWriter, requireClinicianSelf("id"), validateParams(idParamSchema), validateBody(setAvailabilitySchema), setAvailability);
 
 /**
  * @swagger
