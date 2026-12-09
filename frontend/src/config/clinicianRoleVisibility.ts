@@ -1,0 +1,48 @@
+/**
+ * config/clinicianRoleVisibility.ts — frontend mirror of the backend
+ * CLINICIAN_ROLE_VISIBILITY (§10 pt5/pt6 FLAGGED DEFAULTS, NOT a signed decision).
+ *
+ * Drives which clinician-profile tabs a role sees. The Step 2 API already REFUSES
+ * disallowed access; this hides the tabs in the UI too. Every rule here is an
+ * ASSUMPTION TO CONFIRM (§10 pt5/pt6) — change here when a decision lands.
+ */
+
+export type ClinicianTabId =
+  | "basic" | "skills" | "compliance" | "scope" | "history"
+  | "calendar" | "supervision" | "cppe" | "onboarding" | "projects";
+
+/** Live this phase (CLN 02–10): Basic Info, Skills, Compliance, Scope, Client History. */
+export const LIVE_TAB_IDS: ClinicianTabId[] = ["basic", "skills", "compliance", "scope", "history", "projects"];
+
+/** Owning module not shipped yet → layout + empty state, NO fake data (§2.2). */
+export const LATER_MODULE_TAB_IDS: ClinicianTabId[] = ["calendar", "supervision", "cppe", "onboarding"];
+
+const MANAGEMENT = ["super_admin", "director", "ops_manager"];
+
+/**
+ * Tabs a role may see (intersected with the tabs actually rendered).
+ * - management + clinician (own record only): all rendered tabs
+ * - finance: none (§10 pt6 ASSUMPTION — finance not named for clinician profiles)
+ * - compliance_training: basic/compliance/scope/cppe
+ * - workforce: basic/scope/calendar
+ */
+export function visibleTabsForRole(role: string | undefined, rendered: string[]): string[] {
+  const r = String(role || "").toLowerCase();
+  if (MANAGEMENT.includes(r)) return rendered;
+  if (r === "clinician") return rendered; // own record only — enforced by API/route guard
+  if (r === "compliance_training" || r === "training")
+    return rendered.filter((t) => ["basic", "compliance", "scope", "cppe"].includes(t));
+  if (r === "workforce" || r === "workforce_manager")
+    return rendered.filter((t) => ["basic", "scope", "calendar"].includes(t));
+  if (r === "finance") return []; // §10 pt6 ASSUMPTION (flagged)
+  return rendered.filter((t) => t === "basic");
+}
+
+/** CLN 06 / AUTH 08 — a clinician must NEVER see leave balances. */
+export function canSeeLeaveBalance(role: string | undefined): boolean {
+  return String(role || "").toLowerCase() !== "clinician";
+}
+
+export function isLaterModuleTab(id: string): boolean {
+  return (LATER_MODULE_TAB_IDS as string[]).includes(id);
+}

@@ -1,0 +1,44 @@
+import { describe, it, expect } from "vitest";
+import { visibleTabsForRole, canSeeLeaveBalance, isLaterModuleTab, LATER_MODULE_TAB_IDS } from "./clinicianRoleVisibility";
+
+const RENDERED = ["basic", "compliance", "history", "projects", "calendar", "supervision", "cppe", "onboarding", "scope"];
+
+describe("clinician role-based tab visibility (§10 pt5/pt6 flagged defaults)", () => {
+  it("management roles see every rendered tab", () => {
+    for (const r of ["super_admin", "director", "ops_manager"]) {
+      expect(visibleTabsForRole(r, RENDERED)).toEqual(RENDERED);
+    }
+  });
+
+  it("a clinician (own record only) sees all rendered tabs", () => {
+    expect(visibleTabsForRole("clinician", RENDERED)).toEqual(RENDERED);
+  });
+
+  it("finance sees NO clinician-profile tabs (pt6 assumption)", () => {
+    expect(visibleTabsForRole("finance", RENDERED)).toEqual([]);
+  });
+
+  it("compliance_training sees only basic/compliance/scope/cppe", () => {
+    expect(visibleTabsForRole("compliance_training", RENDERED)).toEqual(["basic", "compliance", "cppe", "scope"]);
+  });
+
+  it("workforce sees only basic/scope/calendar", () => {
+    expect(visibleTabsForRole("workforce", RENDERED)).toEqual(["basic", "calendar", "scope"]);
+  });
+
+  it("an unknown role sees only basic", () => {
+    expect(visibleTabsForRole("mystery", RENDERED)).toEqual(["basic"]);
+  });
+
+  it("CLN 06/AUTH 08 — a clinician never sees leave balances; management does", () => {
+    expect(canSeeLeaveBalance("clinician")).toBe(false);
+    expect(canSeeLeaveBalance("super_admin")).toBe(true);
+    expect(canSeeLeaveBalance("ops_manager")).toBe(true);
+  });
+
+  it("later-module tabs are flagged (empty state until their module ships)", () => {
+    expect(LATER_MODULE_TAB_IDS).toEqual(["calendar", "supervision", "cppe", "onboarding"]);
+    expect(isLaterModuleTab("cppe")).toBe(true);
+    expect(isLaterModuleTab("basic")).toBe(false);
+  });
+});
