@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { visibleTabsForRole, canSeeLeaveBalance, isLaterModuleTab, LATER_MODULE_TAB_IDS } from "./clinicianRoleVisibility";
+import { visibleTabsForRole, canSeeLeaveBalance, isLaterModuleTab, LATER_MODULE_TAB_IDS, canSeeCoverSearch, canSeeCombinedLeaveBalance, canSetOwnAvailability } from "./clinicianRoleVisibility";
 
 const RENDERED = ["basic", "compliance", "history", "projects", "calendar", "supervision", "cppe", "onboarding", "scope"];
 
@@ -40,5 +40,24 @@ describe("clinician role-based tab visibility (§10 pt5/pt6 flagged defaults)", 
     expect(LATER_MODULE_TAB_IDS).toEqual(["calendar", "supervision", "cppe", "onboarding"]);
     expect(isLaterModuleTab("cppe")).toBe(true);
     expect(isLaterModuleTab("basic")).toBe(false);
+  });
+
+  it("Step 5 — cover search is management/ops only; a clinician cannot see it", () => {
+    expect(canSeeCoverSearch("ops_manager")).toBe(true);
+    expect(canSeeCoverSearch("super_admin")).toBe(true);
+    expect(canSeeCoverSearch("clinician")).toBe(false);
+    expect(canSeeCoverSearch("finance")).toBe(false);
+  });
+
+  it("Step 5 — combined leave balance is never visible to a clinician", () => {
+    expect(canSeeCombinedLeaveBalance("ops_manager")).toBe(true);
+    expect(canSeeCombinedLeaveBalance("finance")).toBe(true);
+    expect(canSeeCombinedLeaveBalance("clinician")).toBe(false);
+  });
+
+  it("Step 5 — a clinician (own record) or management may set availability", () => {
+    expect(canSetOwnAvailability("clinician")).toBe(true);
+    expect(canSetOwnAvailability("ops_manager")).toBe(true);
+    expect(canSetOwnAvailability("finance")).toBe(false);
   });
 });

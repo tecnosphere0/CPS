@@ -42,6 +42,7 @@ const DocumentGroupDetailPage = lazy(() => import("../pages/super-admin/client-m
 const CliniciansListPage = lazy(() => import("../pages/super-admin/Clinician-Management/CliniciansListPage"));
 const CliniciansDetailPage = lazy(() => import("../pages/super-admin/Clinician-Management/CliniciansDetailPage"));
 const RestrictedCliniciansPage = lazy(() => import("../pages/super-admin/Clinician-Management/RestrictedCliniciansPage"));
+const CoverSearchPage = lazy(() => import("../pages/super-admin/Clinician-Management/CoverSearchPage"));
 
 // ── Role Dashboards
 const DirectorDashboard = lazy(() => import("../pages/director/DirectorDashboard"));
@@ -175,6 +176,8 @@ const AppRouter = () => (
       element={<P roles={CM_ROLES}><CliniciansListPage /></P>} />
     <Route path="/dashboard/clinicians/restricted"
       element={<P roles={["super_admin", "ops_manager"]}><RestrictedCliniciansPage /></P>} />
+    <Route path="/dashboard/clinicians/cover-search"
+      element={<P roles={["super_admin", "director", "ops_manager"]}><CoverSearchPage /></P>} />
     {/* Static paths MUST be before :id — otherwise "projects" etc. match as clinician id */}
     <Route path="/dashboard/clinicians/basic-info" element={<Navigate to="/dashboard/clinicians?tab=basic-info" replace />} />
     <Route path="/dashboard/clinicians/skills" element={<Navigate to="/dashboard/clinicians?tab=skills" replace />} />

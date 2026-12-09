@@ -4,6 +4,16 @@ import { AxiosResponse } from "axios";
 const base = "/clinicians";
 
 export const clinicianService = {
+  /* ── Step 5: availability / cover search / access / combined leave ── */
+  setAvailability: (id: string | number, availability: Record<string, unknown>): Promise<AxiosResponse> =>
+    apiClient.put(`${base}/${id}/availability`, { availability }),
+  coverSearch: (params: Record<string, unknown> = {}): Promise<AxiosResponse> =>
+    apiClient.get(`${base}/cover-search`, { params }),
+  getEntityAccess: (entityType: string, entityId: string): Promise<AxiosResponse> =>
+    apiClient.get(`${base}/access/${entityType}/${entityId}`),
+  getCombinedLeaveBalance: (entityType: string, entityId: string): Promise<AxiosResponse> =>
+    apiClient.get(`${base}/leave-balance/combined/${entityType}/${entityId}`),
+
   /* ── Clinicians ─────────────────────────────────────── */
   getAll:    (params: Record<string, unknown> = {}): Promise<AxiosResponse> => apiClient.get(base, { params }),
   getById:   (id: string | number): Promise<AxiosResponse>          => apiClient.get(`${base}/${id}`),

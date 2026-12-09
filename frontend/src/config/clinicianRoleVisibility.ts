@@ -51,6 +51,26 @@ export function canSeeLeaveBalance(role: string | undefined): boolean {
   return String(role || "").toLowerCase() !== "clinician";
 }
 
+/** Step 5 role gates (mirror the backend route guards; API also enforces). */
+const MGMT = ["super_admin", "director", "ops_manager"];
+
+/** Ops cover search — management/ops only (hidden from clinician). */
+export function canSeeCoverSearch(role: string | undefined): boolean {
+  return MGMT.includes(String(role || "").toLowerCase());
+}
+
+/** Combined leave balance — MANAGEMENT ONLY; never a clinician. */
+export function canSeeCombinedLeaveBalance(role: string | undefined): boolean {
+  const r = String(role || "").toLowerCase();
+  return r !== "clinician" && (MGMT.includes(r) || ["finance", "training_manager", "workforce_manager", "compliance_training", "workforce", "training"].includes(r));
+}
+
+/** Setting own availability — a clinician (own record) or management. */
+export function canSetOwnAvailability(role: string | undefined): boolean {
+  const r = String(role || "").toLowerCase();
+  return r === "clinician" || MGMT.includes(r);
+}
+
 export function isLaterModuleTab(id: string): boolean {
   return (LATER_MODULE_TAB_IDS as string[]).includes(id);
 }
