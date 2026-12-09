@@ -14,6 +14,8 @@ import {
   complianceReminders,
   preStartComplete,
 } from "../lib/clinicianCompliance.js";
+import { basicInfoReminders } from "../lib/clinicianBasicInfo.js";
+import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
 
 /** Bulk upload by compliance_training: JSON documents[] each linked to its clinician. */
 export const bulkUploadCompliance = async (req: Request, res: Response) => {
@@ -88,6 +90,19 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
       reminders: reminders.length,
       reminderPoints: reminders.map((r) => ({ docId: String(r.doc._id ?? r.doc.id), daysUntil: r.daysUntil })),
     });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message });
+  }
+};
+
+/** CLN 02 — daily "missing Basic-Info detail" reminder (CRON_SECRET). Raised until filled. */
+export const basicInfoReminderCron = async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization;
+  const expected = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
+  if (!safeEqualSecret(authHeader, expected)) return res.status(401).json({ success: false, error: "Unauthorized" });
+  try {
+    const reminders = await basicInfoReminders();
+    return res.json({ success: true, reminders: reminders.length, recipients: BASIC_INFO_REMINDER_RECIPIENTS, items: reminders });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });
   }

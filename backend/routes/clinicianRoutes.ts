@@ -19,7 +19,7 @@ import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, a
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { requireClinicianSelf } from "../middleware/clinicianSelfAccess.js";
-import { bulkUploadCompliance, getPreStartChecklist, complianceExpiryCron } from "../controllers/clinicianComplianceExtra.js";
+import { bulkUploadCompliance, getPreStartChecklist, complianceExpiryCron, basicInfoReminderCron } from "../controllers/clinicianComplianceExtra.js";
 import { bulkComplianceSchema, setAvailabilitySchema } from "../lib/validation.js";
 import { setAvailability, coverSearchHandler, getEntityAccess, getCombinedLeaveBalance } from "../controllers/clinicianCoverController.js";
 import { upload, handleMulterError } from "../middleware/upload.js";
@@ -200,6 +200,9 @@ router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians)
 router.post("/compliance/bulk", ...complianceBulk, validateBody(bulkComplianceSchema), bulkUploadCompliance);
 router.get("/cron/compliance-expiry", complianceExpiryCron);
 router.post("/cron/compliance-expiry", complianceExpiryCron);
+// CLN 02 — daily missing Basic-Info reminder (CRON_SECRET).
+router.get("/cron/basic-info-reminders", basicInfoReminderCron);
+router.post("/cron/basic-info-reminders", basicInfoReminderCron);
 
 // CLN 11/05/06 — cover search, entity access + take-off, combined leave (management only).
 // Registered before "/:id" so these literal paths are not captured by the id param.
