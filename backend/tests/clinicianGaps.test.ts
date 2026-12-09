@@ -58,6 +58,22 @@ describe("Module 03 / Step 6 — §8 gap closers", () => {
     expect((await request(app).post("/api/clinicians/cron/basic-info-reminders")).status).toBe(401);
   });
 
+  it("CLN 02: a GPhC renewal date near/at expiry triggers an alert; a far-future date does not", async () => {
+    const days = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+    const expired = idOf(await (Clinician as any).create({ fullName: "GPhC Expired", clinicianType: "ip", gphcNumber: "2022222", gphcExpiry: days(-1) }));
+    const soon    = idOf(await (Clinician as any).create({ fullName: "GPhC Soon",    clinicianType: "ip", gphcNumber: "2033333", gphcExpiry: days(7) }));
+    const safe    = idOf(await (Clinician as any).create({ fullName: "GPhC Safe",    clinicianType: "ip", gphcNumber: "2044444", gphcExpiry: days(200) }));
+
+    const res = await request(app).post("/api/clinicians/cron/basic-info-reminders").set("Authorization", `Bearer ${CRON}`);
+    expect(res.status).toBe(200);
+    const ids = (res.body.gphcItems || []).map((g: any) => g.clinicianId);
+    expect(ids).toContain(expired);
+    expect(ids).toContain(soon);          // daysUntil 7 is an agreed reminder point
+    expect(ids).not.toContain(safe);
+    const exp = (res.body.gphcItems || []).find((g: any) => g.clinicianId === expired);
+    expect(exp.expired).toBe(true);
+  });
+
   it("CLN 01: deactivating a clinician leaver keeps profile + history but refuses access", async () => {
     const clinToken = (await login("clinician@coreprescribing.co.uk")).body.token;
     const user = await prisma.user.findFirst({ where: { email: "clinician@coreprescribing.co.uk" } });

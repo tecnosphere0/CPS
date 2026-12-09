@@ -41,8 +41,10 @@ export default function AvailabilityControl({
             key={d}
             type="button"
             disabled={!canEdit}
+            aria-pressed={days.includes(d)}
+            aria-label={`Available on ${d}`}
             onClick={() => toggle(d)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500
               ${days.includes(d) ? "bg-blue-600 text-white border-blue-600" : "bg-slate-50 text-slate-600 border-slate-200"}
               ${!canEdit ? "opacity-50 cursor-not-allowed" : "hover:bg-slate-100"}`}
           >

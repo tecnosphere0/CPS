@@ -14,7 +14,7 @@ import {
   complianceReminders,
   preStartComplete,
 } from "../lib/clinicianCompliance.js";
-import { basicInfoReminders } from "../lib/clinicianBasicInfo.js";
+import { basicInfoReminders, gphcExpiryAlerts } from "../lib/clinicianBasicInfo.js";
 import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
 
 /** Bulk upload by compliance_training: JSON documents[] each linked to its clinician. */
@@ -102,7 +102,15 @@ export const basicInfoReminderCron = async (req: Request, res: Response) => {
   if (!safeEqualSecret(authHeader, expected)) return res.status(401).json({ success: false, error: "Unauthorized" });
   try {
     const reminders = await basicInfoReminders();
-    return res.json({ success: true, reminders: reminders.length, recipients: BASIC_INFO_REMINDER_RECIPIENTS, items: reminders });
+    const gphc = await gphcExpiryAlerts(); // CLN 02 — GPhC renewal expiry alerts
+    return res.json({
+      success: true,
+      reminders: reminders.length,
+      recipients: BASIC_INFO_REMINDER_RECIPIENTS,
+      items: reminders,
+      gphcAlerts: gphc.length,
+      gphcItems: gphc,
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });
   }

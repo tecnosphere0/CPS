@@ -45,15 +45,15 @@ export default function CoverSearchPage() {
       {/* Cover search */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-          <input placeholder="System (EMIS…)" value={filters.system} onChange={set("system")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-          <input placeholder="Day (Tue)" value={filters.day} onChange={set("day")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
-          <select value={filters.type} onChange={set("type")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm">
+          <input aria-label="Filter by clinical system" placeholder="System (EMIS…)" value={filters.system} onChange={set("system")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+          <input aria-label="Filter by day" placeholder="Day (Tue)" value={filters.day} onChange={set("day")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+          <select aria-label="Filter by clinician type" value={filters.type} onChange={set("type")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm">
             <option value="">Any type</option><option value="pharmacist">Pharmacist</option><option value="technician">Technician</option><option value="ip">IP</option>
           </select>
-          <select value={filters.cppe} onChange={set("cppe")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm">
+          <select aria-label="Filter by CPPE status" value={filters.cppe} onChange={set("cppe")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm">
             <option value="">Any CPPE</option><option value="enrolled">Enrolled</option><option value="completed">Completed</option><option value="exempt">Exempt</option>
           </select>
-          <input placeholder="Workstream (SMR…)" value={filters.workstream} onChange={set("workstream")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+          <input aria-label="Filter by workstream" placeholder="Workstream (SMR…)" value={filters.workstream} onChange={set("workstream")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
         </div>
         <button onClick={() => cover.refetch()} className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-bold">
           {cover.isFetching ? "Searching…" : "Search"}
@@ -73,10 +73,10 @@ export default function CoverSearchPage() {
       {/* Entity access + take-off + combined leave */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
         <div className="flex flex-wrap gap-2 items-center">
-          <select value={entity.entityType} onChange={(e) => setEntity((x: any) => ({ ...x, entityType: e.target.value }))} className="px-3 py-2 rounded-xl border border-slate-200 text-sm">
+          <select aria-label="Entity type" value={entity.entityType} onChange={(e) => setEntity((x: any) => ({ ...x, entityType: e.target.value }))} className="px-3 py-2 rounded-xl border border-slate-200 text-sm">
             <option value="practice">Practice / Surgery</option><option value="pcn">PCN</option>
           </select>
-          <input placeholder="Entity id" value={entity.entityId} onChange={(e) => setEntity((x: any) => ({ ...x, entityId: e.target.value }))} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+          <input aria-label="Entity id" placeholder="Entity id" value={entity.entityId} onChange={(e) => setEntity((x: any) => ({ ...x, entityId: e.target.value }))} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
         </div>
 
         {access.data && (
