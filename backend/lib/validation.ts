@@ -467,6 +467,10 @@ export const createClinicianSchema = z.object({
   gphcNumber: z.string().trim().max(100).optional(),
   dbsNumber: z.string().trim().max(100).optional(),
   indemnityNumber: z.string().trim().max(100).optional(),
+  // CLN 01 — optionally provision a linked login account (role clinician) on create.
+  // Previously these were stripped by validateBody, silently disabling the create-login flow.
+  createLogin: z.union([z.boolean(), z.string()]).optional(),
+  loginPassword: passwordPolicySchema.optional(),
 }).refine(d => d.fullName || d.name, {
   message: "Full name is required",
   path: ["fullName"],

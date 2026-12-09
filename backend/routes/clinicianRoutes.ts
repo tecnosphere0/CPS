@@ -18,6 +18,7 @@ import { z } from "zod";
 import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
+import { requireClinicianSelf } from "../middleware/clinicianSelfAccess.js";
 import { upload, handleMulterError } from "../middleware/upload.js";
 import { leaveBalanceRedactionMiddleware } from "../lib/leaveSerializer.js";
 
@@ -190,7 +191,7 @@ router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians)
  *       401:
  *         description: Unauthorized
  */
-router.get("/:id", ...reader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
+router.get("/:id", ...leaveReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
 
 /**
  * @swagger
@@ -250,7 +251,7 @@ router.get("/me/leave", ...clinicianSelf, leaveBalanceRedactionMiddleware, getMy
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/compliance", ...leaveReader, validateParams(idParamSchema), getCompliance);
+router.get("/:id/compliance", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getCompliance);
 
 /**
  * @swagger
@@ -281,7 +282,7 @@ router.get("/:id/compliance", ...leaveReader, validateParams(idParamSchema), get
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/compliance-groups", ...leaveReader, validateParams(idParamSchema), getClinicianComplianceGroups);
+router.get("/:id/compliance-groups", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getClinicianComplianceGroups);
 
 /**
  * @swagger
@@ -353,7 +354,7 @@ router.get("/:id/client-history", ...reader, validateParams(idParamSchema), getC
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/leave", ...leaveReader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getLeave);
+router.get("/:id/leave", ...leaveReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getLeave);
 
 /**
  * @swagger
@@ -425,7 +426,7 @@ router.get("/:id/project-mappings", ...reader, validateParams(idParamSchema), ge
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/supervision", ...leaveReader, validateParams(idParamSchema), getSupervisionLogs);
+router.get("/:id/supervision", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getSupervisionLogs);
 
 /**
  * @swagger
@@ -454,7 +455,7 @@ router.get("/:id/supervision", ...leaveReader, validateParams(idParamSchema), ge
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/cppe", ...leaveReader, validateParams(idParamSchema), getCPPE);
+router.get("/:id/cppe", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getCPPE);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN CREATE                                     */
@@ -619,7 +620,7 @@ router.post("/:id/client-history", ...writer, validateParams(idParamSchema), val
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/leave", ...clinicianLeaveWriter, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
+router.post("/:id/leave", ...clinicianLeaveWriter, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
 
 /**
  * @swagger
@@ -1141,7 +1142,7 @@ router.put("/:id/project-mappings/:mappingId", ...writer, validateParams(z.objec
  *       404:
  *         description: Log or clinician not found
  */
-router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), validateBody(addSupervisionLogSchema), updateSupervisionLog);
+router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, requireClinicianSelf("id"), validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), validateBody(addSupervisionLogSchema), updateSupervisionLog);
 
 /**
  * @swagger
@@ -1190,7 +1191,7 @@ router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, validateParams(z.
  *       404:
  *         description: Document or clinician not found
  */
-router.patch("/:id/compliance/:docId", ...complianceUploadAuth, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), handleMulterError, upsertDoc);
+router.patch("/:id/compliance/:docId", ...complianceUploadAuth, requireClinicianSelf("id"), validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), handleMulterError, upsertDoc);
 
 /**
  * @swagger

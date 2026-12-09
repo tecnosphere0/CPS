@@ -53,3 +53,24 @@ export const AVAILABILITY_SHAPE: "weekly" | "dates" = "weekly";
  * ASSUMPTION TO CONFIRM (§10 pt10).
  */
 export const CLINICAL_DATA_SOURCE: "clinician_record" | "external" = "clinician_record";
+
+/**
+ * §10 pt5/pt6 — role visibility for clinician profiles. FLAGGED DEFAULTS, NOT signed.
+ * These document the intended visibility; the firm AUTH 06 rule (clinician = own record
+ * only) is ENFORCED in code via requireClinicianSelf. The unsettled parts below are NOT
+ * hard-enforced on the existing route groups yet (they would change shipped behaviour) —
+ * they are recorded here to confirm.
+ * ASSUMPTION TO CONFIRM (§10 pt5/pt6).
+ */
+export const CLINICIAN_ROLE_VISIBILITY = {
+  // pt6 — finance is NOT named for clinician profiles (assumed excluded). NOTE: the live
+  // `reader` group still includes finance; exclusion deferred until pt6 is confirmed.
+  financeSeesClinicianProfiles: false,
+  // pt5 — ops_manager scoped to their OWN staff (the createdBy ownership pattern). NOTE:
+  // list is not yet scoped by createdBy for ops_manager; deferred until pt5 is confirmed.
+  opsManagerOwnStaffOnly: true,
+  // which management roles may EDIT clinician tabs (assumed: the existing writer group).
+  tabEditors: ["super_admin", "director", "ops_manager"] as const,
+  // clinician self-service = own record only (ENFORCED now via requireClinicianSelf).
+  clinicianSelfOwnRecordOnly: true,
+} as const;
