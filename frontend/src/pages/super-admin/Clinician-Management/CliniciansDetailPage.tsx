@@ -20,7 +20,7 @@ import { useAppSelector } from "../../../hooks/redux";
 import BasicInfoPanel     from "./panels/BasicInfoPanel";
 import CompliancePanel    from "./panels/CompliancePanel";
 import ClientHistoryPanel from "./panels/ClientHistoryPanel";
-import { visibleTabsForRole } from "../../../config/clinicianRoleVisibility";
+import { visibleTabsForRole, isLaterModuleTab, LATER_MODULE_OWNER } from "../../../config/clinicianRoleVisibility";
 import CalendarPanel      from "./panels/Timeline";
 import SupervisionPanel   from "./panels/SupervisionPanel";
 import CPPEPanel          from "./panels/CPPEPanel";
@@ -414,6 +414,11 @@ export default function CliniciansDetailPage() {
 
       {/* ── Active Panel ── */}
       <div className="pb-8">
+        {isLaterModuleTab(activeTab) && (
+          <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
+            Full view owned by {LATER_MODULE_OWNER[activeTab]} — completes when that module ships. Live data shown where available.
+          </div>
+        )}
         {renderActive()}
       </div>
 

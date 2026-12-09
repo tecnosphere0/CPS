@@ -17,6 +17,14 @@ export const LIVE_TAB_IDS: ClinicianTabId[] = ["basic", "skills", "compliance", 
 /** Owning module not shipped yet → layout + empty state, NO fake data (§2.2). */
 export const LATER_MODULE_TAB_IDS: ClinicianTabId[] = ["calendar", "supervision", "cppe", "onboarding"];
 
+/** Which module owns the full view of each later-module tab (shown as a small indicator). */
+export const LATER_MODULE_OWNER: Record<string, string> = {
+  calendar:    "Module 08 (Calendar & Leave)",
+  supervision: "Module 07 (Supervision)",
+  cppe:        "Module 05 (CPPE)",
+  onboarding:  "Module 11 (Onboarding & IT)",
+};
+
 const MANAGEMENT = ["super_admin", "director", "ops_manager"];
 
 /**
