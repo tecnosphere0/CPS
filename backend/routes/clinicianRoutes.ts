@@ -88,6 +88,25 @@ const reader = [
   allowRoles("super_admin", "director", "ops_manager", "finance", "training_manager", "workforce_manager", "training", "workforce"),
 ];
 
+// Review #10 / §10 pt6 (provisional) — finance is NOT a clinician-PROFILE reader. Same
+// roles as `reader`/`leaveReader` but with finance removed. Applied to the clinician list
+// and the single-profile route only (not to access/pre-start, which keep the wider group).
+const profileListReader = [
+  verifyToken,
+  allowRoles("super_admin", "director", "ops_manager", "training_manager", "workforce_manager", "training", "workforce"),
+];
+const profileReader = [
+  verifyToken,
+  allowRoles("super_admin", "director", "ops_manager", "training_manager", "workforce_manager", "clinician"),
+];
+
+// Review #4 / AUTH 08 §7.1 — combined leave balance reader: management roles that may see
+// summed balances, EXCLUDING compliance_training/training (they never see leave balances).
+const combinedLeaveReader = [
+  verifyToken,
+  allowRoles("super_admin", "director", "finance", "ops_manager", "workforce", "workforce_manager"),
+];
+
 const writer = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];
 const complianceUploadAuth = [verifyToken, allowRoles("super_admin", "director", "ops_manager", "clinician")];
 
@@ -166,7 +185,7 @@ const complianceBulk = [verifyToken, allowRoles("super_admin", "compliance_train
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians);
+router.get("/", ...profileListReader, validateQuery(genericListQuerySchema), getClinicians);
 
 /**
  * @swagger
@@ -213,9 +232,9 @@ router.post("/:id/compliance/blob-upload-token", ...complianceUploadAuth, requir
 // Registered before "/:id" so these literal paths are not captured by the id param.
 router.get("/cover-search", ...writer, coverSearchHandler);
 router.get("/access/:entityType/:entityId", ...reader, getEntityAccess);
-router.get("/leave-balance/combined/:entityType/:entityId", ...reader, getCombinedLeaveBalance);
+router.get("/leave-balance/combined/:entityType/:entityId", ...combinedLeaveReader, getCombinedLeaveBalance);
 
-router.get("/:id", ...leaveReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
+router.get("/:id", ...profileReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
 router.get("/:id/compliance/pre-start", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getPreStartChecklist);
 
 /**

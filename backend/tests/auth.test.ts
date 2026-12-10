@@ -384,7 +384,8 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
           .get("/api/clinicians")
           .set("Authorization", `Bearer ${token}`);
 
-        if (roleDef.role === "clinician") {
+        // Review #10 / §10 pt6: finance is excluded from the clinician list (like clinician).
+        if (roleDef.role === "clinician" || roleDef.role === "finance") {
           expect(res.status).toBe(403);
         } else {
           expect([200, 404]).toContain(res.status);

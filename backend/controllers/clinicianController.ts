@@ -25,7 +25,11 @@ import { sendWelcomeEmail }    from "../utils/sendEmail.js";
 import { query }               from "../config/db.js";
 import { fetchShiftCountsByClinician } from "../lib/shiftCounts.js";
 import { prisma } from "../lib/prisma.js";
+import { CLINICIAN_ROLE_VISIBILITY } from "../config/clinicianConfig.js";
 import crypto from "crypto";
+
+// Review #10 / §10 pt5 (provisional) — ops_manager sees only their own staff on the list/cover-search.
+const OPS_MANAGER_OWN_STAFF_ONLY = CLINICIAN_ROLE_VISIBILITY.opsManagerOwnStaffOnly;
 
 /* ─── helpers ────────────────────────────────────────────── */
 // @ts-ignore
@@ -80,6 +84,14 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
     } = req.query;
 
     let docs = await Clinician.find({}).lean();
+
+    // Review #10 / §10 pt5 (provisional): an ops_manager sees only their OWN staff
+    // (the createdBy ownership pattern). Other management roles see all. Flagged default
+    // in CLINICIAN_ROLE_VISIBILITY.opsManagerOwnStaffOnly, pending CPS confirmation.
+    if (OPS_MANAGER_OWN_STAFF_ONLY && (req as any).user?.role === "ops_manager") {
+      const me = String((req as any).user?._id || (req as any).user?.id || "");
+      docs = docs.filter((d: any) => String(d.createdBy || "") === me);
+    }
 
     // CLN 12 — derived restriction badge from Module 02 RestrictedClinician (display/filter only).
     const activeRestrictions = await RestrictedClinician.find({ isActive: true }).lean();
@@ -361,10 +373,13 @@ export const getClinicianById = async (req: Request, res: Response, next: NextFu
     const restrictedClients   = await getRestrictedEntities(id);
     const isRestrictedDerived = restrictedClients.length > 0;
 
-    // CPS Module 01 Requirement: Clinicians must NEVER see leave balances
+    // CPS Module 01 Requirement: Clinicians must NEVER see leave balances.
+    // Review #11 / §10 pt7: a clinician's OWN record must also NOT expose the restriction
+    // flag or the list of flagged clients — those are management-only. (Management branch
+    // below still returns isRestricted + restrictedClients.)
     if ((req as any).user?.role === "clinician") {
-      const { leave_balances, leaveBalances, alBalance, ...safeClinician } = clinician as any;
-      return res.json({ clinician: { ...safeClinician, isRestricted: isRestrictedDerived, restrictedClients } });
+      const { leave_balances, leaveBalances, alBalance, isRestricted, restrictedClients: _rc, ...safeClinician } = clinician as any;
+      return res.json({ clinician: { ...safeClinician } });
     }
 
     const leaveEntries  = await ClinicianLeaveEntry.find({ clinician: id }).lean();
