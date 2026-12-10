@@ -20,7 +20,17 @@ interface DiscoveredRoute {
   allowedRoles: string[];
   permissionCheck?: string;
   clinicianScoped: boolean;
+  cronProtected: boolean;
   middlewares: string[];
+}
+
+/**
+ * #7 — Scheduled (cron) endpoints authenticate with the CRON_SECRET bearer inside the
+ * handler (safeEqualSecret), not via verifyToken/allowRoles middleware. They must therefore
+ * NOT be labelled "All Authenticated"; they are system routes protected by CRON_SECRET.
+ */
+function isCronProtected(routePath: string): boolean {
+  return /\/cron\//.test(routePath);
 }
 
 const PUBLIC_ALLOWLIST = new Set([
@@ -91,19 +101,23 @@ function traverseStack(stack: any[], basePath = "", inheritedMiddlewares: any[] 
       for (const method of methods) {
         const isPublic = isRoutePublic(method, routePath);
         const roles = Array.from(allowedRolesSet);
+        const cronProtected = isCronProtected(routePath);
 
         routes.push({
           method,
           path: routePath,
           isPublic,
-          authRequired: !isPublic && (hasAuthMiddleware || routePath.startsWith("/api")),
+          authRequired: !isPublic && (hasAuthMiddleware || cronProtected || routePath.startsWith("/api")),
           allowedRoles: isPublic
             ? ["Public"]
+            : cronProtected
+            ? ["CRON_SECRET (system)"]
             : roles.length > 0
             ? roles
             : ["All Authenticated"],
           permissionCheck,
           clinicianScoped,
+          cronProtected,
           middlewares: middlewareNames,
         });
       }
@@ -171,7 +185,8 @@ It maps every route in the CPS CRM & Intranet API to its authorization requireme
     const access = r.isPublic ? "**Public**" : "Protected";
     const roles = r.isPublic ? "None (Public)" : r.allowedRoles.join(", ");
     let scoping = "Standard";
-    if (r.clinicianScoped) scoping = "Clinician Self (IDOR Protected)";
+    if (r.cronProtected) scoping = "CRON_SECRET (system)";
+    else if (r.clinicianScoped) scoping = "Clinician Self (IDOR Protected)";
     else if (r.permissionCheck) scoping = `CASL: \`${r.permissionCheck}\``;
     else if (r.allowedRoles.includes("super_admin") && r.allowedRoles.length === 1) scoping = "Super Admin Exclusive";
 
