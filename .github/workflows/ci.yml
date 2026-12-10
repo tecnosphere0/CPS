@@ -1,0 +1,90 @@
+name: CI
+
+# Minimal PR gate (review #19): backend tsc + Jest (against a Postgres service),
+# and frontend build + vitest. Kept intentionally small.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (tsc + tests)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cps
+          POSTGRES_PASSWORD: cps
+          POSTGRES_DB: cps_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://cps:cps@localhost:5432/cps_test?schema=public
+      TEST_DATABASE_URL: postgresql://cps:cps@localhost:5432/cps_test?schema=public
+      PGSSLMODE: disable
+      # Test-only secrets (NOT real credentials) — satisfy boot validation.
+      JWT_SECRET: ci_jwt_secret_value_minimum_thirty_two_chars
+      CSRF_SECRET: ci_csrf_secret_value_minimum_thirty_two_chars
+      CRON_SECRET: ci_cron_secret_value_minimum_thirty_two_chars
+      SEED_PASSWORD: CiSeedPassword123!
+      TEST_PASSWORD: CiTestPassword123!
+      EMAIL_HASH_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      EMAIL_ENC_KEY: fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check backend
+        run: npx tsc --noEmit
+        working-directory: backend
+
+      - name: Prepare test database schema
+        run: npm run test:prepare-db --workspace=backend
+
+      - name: Run backend test suite
+        run: npm test --workspace=backend
+
+  frontend:
+    name: Frontend (build + vitest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build --workspace=frontend
+
+      - name: Run frontend unit tests
+        run: npx vitest run
+        working-directory: frontend

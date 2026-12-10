@@ -460,7 +460,11 @@ export async function resetAllFailedLogins(): Promise<void> {
 // Background timer to clean expired attempts every 5 minutes.
 // No-op on Vercel (serverless has no always-on process); the DB-backed auth_rate_limits
 // table and its blocked_until timestamps keep correctness without this sweep.
-if (!process.env.VERCEL) {
+// Also no-op under Jest (JEST_WORKER_ID): the per-file setupTestDb truncates
+// auth_rate_limits, so the sweep is redundant there — and if it fires mid-suite it can
+// race a pooled connection during teardown ("log after tests done"). Request-path
+// limiter behaviour is unchanged; only this housekeeping sweep is skipped in tests.
+if (!process.env.VERCEL && !process.env.JEST_WORKER_ID) {
   const cleanupTimer = setInterval(() => {
     cleanExpiredAttempts().catch(() => {});
   }, 5 * 60 * 1000);
