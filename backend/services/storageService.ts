@@ -7,13 +7,13 @@ import { detectFileSignature, FileValidationError } from "../middleware/upload.j
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Base directory for local disk storage (backend/uploads)
+// Base directory for local disk storage (backend/uploads).
+// NOTE: do NOT create the directory at module load — that is a filesystem write at import
+// time, which throws on a read-only serverless filesystem (Vercel) and crashes the function
+// with an opaque FUNCTION_INVOCATION_FAILED. The LocalDiskStorageService creates the target
+// directory lazily on the first write (see uploadBuffer), so no eager mkdir is needed. On
+// Vercel the object-store driver is used and this path is never taken.
 const UPLOADS_DIR = path.resolve(__dirname, "../uploads");
-
-// Ensure directory exists
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
 
 export interface StorageUploadResult {
   fileUrl: string;
