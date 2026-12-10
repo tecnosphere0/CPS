@@ -24,7 +24,29 @@ dotenv.config();
  * pool AND its in-memory mirror. It is dynamically imported here (after the env and the
  * app's modules are initialised) so this setup never forces an early/mis-ordered module
  * or DB-pool load. The original short-lived-client truncate is kept intact as a fallback.
+ *
+ * ACTIVE-USER PRECONDITION (added): several suites forge/obtain a token for "a"
+ * super_admin via `findFirst({ role: "super_admin" })`, or log in as a shared seed
+ * account (…@coreprescribing.co.uk). verifyToken returns 403 (AUTH_ACCOUNT_DEACTIVATED)
+ * whenever the chosen user is isActive=false, and login fails similarly. A prior file
+ * that deactivates a super_admin (or a test-created super_admin it leaves behind) then
+ * makes `findFirst` non-deterministically return a DEACTIVATED super_admin in a later
+ * file, cascading 403s in an order-dependent way. So, once per file (between files —
+ * never between tests within a file), re-activate EVERY super_admin and every seed-domain
+ * account. The seed creates all of these active, so this only ever restores the seeded
+ * precondition for rows left behind by an earlier file; a suite's own within-file
+ * deactivation happens later (after this hook) and is unaffected. cps_test-guarded.
+ *
+ * CREDENTIAL PRECONDITION (added): the same `findFirst({ role: "super_admin" })` can also
+ * return a super_admin whose password is NOT the test password (a test-created one left
+ * behind, or a seed account whose password a prior suite changed), and a login with
+ * TEST_PASSWORD then fails with 401. So also restore the password of every super_admin and
+ * seed account to TEST_PASSWORD (hashed with the app's bcryptjs). Done by direct SQL so it
+ * never bumps tokenVersion; a suite's own within-file password change happens later and is
+ * unaffected.
  */
+const SEED_EMAIL_DOMAIN = "@coreprescribing.co.uk";
+
 beforeAll(async () => {
   const url = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || "";
   if (!/\/cps_test(\?|$)/.test(url)) return; // safety: only ever act on cps_test
@@ -43,6 +65,24 @@ beforeAll(async () => {
     const db = (await client.query("SELECT current_database() AS db")).rows[0]?.db;
     if (db === "cps_test") {
       await client.query("TRUNCATE TABLE auth_rate_limits");
+      // Re-assert the active-user precondition: every super_admin (so findFirst always
+      // returns an active one) and every shared seed account.
+      await client.query(
+        "UPDATE users SET is_active = true WHERE (role = 'super_admin' OR email LIKE $1) AND is_active = false",
+        [`%${SEED_EMAIL_DOMAIN}`]
+      );
+      // Re-assert the credential precondition: restore the test password for every
+      // super_admin and seed account (so a findFirst-super_admin or seed login always
+      // authenticates with TEST_PASSWORD). Direct SQL → no tokenVersion bump.
+      const testPassword = process.env.TEST_PASSWORD;
+      if (testPassword) {
+        const bcrypt = (await import("bcryptjs")).default;
+        const hash = await bcrypt.hash(testPassword, 12);
+        await client.query(
+          "UPDATE users SET password_hash = $2 WHERE role = 'super_admin' OR email LIKE $1",
+          [`%${SEED_EMAIL_DOMAIN}`, hash]
+        );
+      }
     }
   } catch {
     // Best-effort: never fail a suite because this cleanup could not run.

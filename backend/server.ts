@@ -399,7 +399,10 @@ async function startServer() {
 
 const isMain = fileURLToPath(import.meta.url) === process.argv[1];
 
-if (isMain && process.env.NODE_ENV !== "test") {
+// On Vercel (serverless) the app is imported by api/index.ts and must NOT call app.listen,
+// run the boot-time schema ensure, or start the interval schedulers — the function handler
+// serves requests and Vercel Cron drives the scheduled jobs. Locally/other envs: unchanged.
+if (isMain && process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
   startServer();
 }
 

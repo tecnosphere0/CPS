@@ -14,6 +14,8 @@ import ClinicianComplianceDoc  from "../models/ClinicianComplianceDoc.js";
 import DocumentGroup           from "../models/DocumentGroup.js";
 import User                    from "../models/User.js";
 import { logAudit }            from "../middleware/auditLogger.js";
+import RestrictedClinician     from "../models/RestrictedClinician.js";
+import { getRestrictedEntities } from "../lib/clinicianRestriction.js";
 import { normalizeId }         from "../lib/ids.js";
 import { calcAllBalances }     from "../lib/leaveCalc.js";
 import { linkUserToClinician, unlinkUserFromClinician } from "../lib/clinicianLink.js";
@@ -68,17 +70,34 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
     const {
       search = "",
       type,
+      status,
       contract,
       restricted,
       active,
       opsLead,
       supervisor,
+      minCompliance,
     } = req.query;
 
     let docs = await Clinician.find({}).lean();
 
+    // CLN 12 — derived restriction badge from Module 02 RestrictedClinician (display/filter only).
+    const activeRestrictions = await RestrictedClinician.find({ isActive: true }).lean();
+    const restrictedMap = new Map<string, Array<{ entityType: string; entityId: string }>>();
+    for (const r of activeRestrictions as any[]) {
+      const cid = String(r.clinician || "");
+      if (!cid) continue;
+      if (!restrictedMap.has(cid)) restrictedMap.set(cid, []);
+      restrictedMap.get(cid)!.push({ entityType: String(r.entityType || "").toLowerCase(), entityId: String(r.entityId || "") });
+    }
+    const derivedRestricted = (d: any) => (restrictedMap.get(String(d._id)) || []).length > 0;
+
     // @ts-ignore
     if (type)       docs = docs.filter((d) => d.clinicianType === type);
+    // @ts-ignore
+    if (status)     docs = docs.filter((d) => d.status === status);               // CLN 04 status filter
+    // @ts-ignore
+    if (minCompliance) docs = docs.filter((d) => Number(d.compliancePercentage || 0) >= Number(minCompliance));
     // @ts-ignore
     if (contract)   docs = docs.filter((d) => d.contractType === contract);
     // @ts-ignore
@@ -88,7 +107,7 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
 
     if (typeof restricted !== "undefined" && restricted !== "")
       // @ts-ignore
-      docs = docs.filter((d) => Boolean(d.isRestricted) === (restricted === "true"));
+      docs = docs.filter((d) => derivedRestricted(d) === (restricted === "true"));
 
     if (typeof active !== "undefined" && active !== "")
       // @ts-ignore
@@ -202,6 +221,8 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
 
       return {
         ...d,
+        isRestricted:      derivedRestricted(d),                       // CLN 12 derived badge
+        restrictedClients: restrictedMap.get(String(d._id)) || [],     // which clients flagged
         // @ts-ignore
         opsLeadName:       userMap.get(String(d.opsLead))?.fullName || userMap.get(String(d.opsLead))?.name || "",
         // @ts-ignore
@@ -335,16 +356,21 @@ export const getClinicianById = async (req: Request, res: Response, next: NextFu
     if (!clinician)
       return res.status(404).json({ message: "Clinician not found" });
 
+    // CLN 12: is_restricted is DERIVED (display/filter only) from Module 02 restricted
+    // data — which clients the clinician is flagged at. No booking block here (Module 05).
+    const restrictedClients   = await getRestrictedEntities(id);
+    const isRestrictedDerived = restrictedClients.length > 0;
+
     // CPS Module 01 Requirement: Clinicians must NEVER see leave balances
     if ((req as any).user?.role === "clinician") {
       const { leave_balances, leaveBalances, alBalance, ...safeClinician } = clinician as any;
-      return res.json({ clinician: safeClinician });
+      return res.json({ clinician: { ...safeClinician, isRestricted: isRestrictedDerived, restrictedClients } });
     }
 
     const leaveEntries  = await ClinicianLeaveEntry.find({ clinician: id }).lean();
     const leaveBalances = calcAllBalances(leaveEntries);
 
-    res.json({ clinician: { ...clinician, leaveBalances } });
+    res.json({ clinician: { ...clinician, isRestricted: isRestrictedDerived, restrictedClients, leaveBalances } });
   } catch (err) {
     next(err);
   }

@@ -1,9 +1,51 @@
 import apiClient from "./client";
 import { AxiosResponse } from "axios";
+import { upload as vercelBlobUpload } from "@vercel/blob/client";
 
 const base = "/clinicians";
 
+/**
+ * Direct-to-Blob uploader injection point.
+ *
+ * The large-file (serverless > ~4.5MB) path uploads straight to Vercel Blob. The browser
+ * SDK (`@vercel/blob/client` `upload`) is only wired once the frontend bundles `@vercel/blob`
+ * on Vercel — until then this stays null and every upload uses the multipart path, so local/dev
+ * is completely unchanged. See backend/DEPLOYMENT.md ("Frontend remainder").
+ */
+type BlobUploadFn = (pathname: string, file: File, opts: Record<string, unknown>) => Promise<{ url: string }>;
+let _blobUpload: BlobUploadFn | null = null;
+export const setBlobUploader = (fn: BlobUploadFn | null): void => { _blobUpload = fn; };
+
+/**
+ * Bind the real Vercel Blob browser client-upload as the default uploader.
+ * `upload()` runs the client→Blob handshake against the backend token endpoint
+ * (handleUploadUrl) and returns the public blob URL. Bound at module load; unit tests
+ * override it via setBlobUploader().
+ *
+ * DATA-PROTECTION: Vercel Blob client-upload issues PUBLIC (unguessable) URLs. Compliance
+ * docs hold sensitive PII (passport, DBS) — public-blob access needs CPS confirmation
+ * (§10 pt15 / AUTH 13). If signed/private access is required, use the S3 driver instead.
+ * See backend/DEPLOYMENT.md.
+ */
+export const bindDefaultBlobUploader = (): void => {
+  setBlobUploader(async (pathname, file, opts) => {
+    const res = await vercelBlobUpload(pathname, file, { access: "public", ...(opts as any) });
+    return { url: (res as { url: string }).url };
+  });
+};
+bindDefaultBlobUploader();
+
 export const clinicianService = {
+  /* ── Step 5: availability / cover search / access / combined leave ── */
+  setAvailability: (id: string | number, availability: Record<string, unknown>): Promise<AxiosResponse> =>
+    apiClient.put(`${base}/${id}/availability`, { availability }),
+  coverSearch: (params: Record<string, unknown> = {}): Promise<AxiosResponse> =>
+    apiClient.get(`${base}/cover-search`, { params }),
+  getEntityAccess: (entityType: string, entityId: string): Promise<AxiosResponse> =>
+    apiClient.get(`${base}/access/${entityType}/${entityId}`),
+  getCombinedLeaveBalance: (entityType: string, entityId: string): Promise<AxiosResponse> =>
+    apiClient.get(`${base}/leave-balance/combined/${entityType}/${entityId}`),
+
   /* ── Clinicians ─────────────────────────────────────── */
   getAll:    (params: Record<string, unknown> = {}): Promise<AxiosResponse> => apiClient.get(base, { params }),
   getById:   (id: string | number): Promise<AxiosResponse>          => apiClient.get(`${base}/${id}`),
@@ -26,6 +68,51 @@ export const clinicianService = {
       formData,
       isForm ? { headers: { "Content-Type": "multipart/form-data" } } : undefined
     );
+  },
+
+  /* ── Tab 3 — Direct-to-Blob large-file upload (serverless body limit) ──
+     Keeps the multipart path for local/dev + small files; uploads straight to
+     Blob only when the backend reports blob mode AND a blob uploader is wired. */
+  getBlobUploadToken: (id: string | number, payload: Record<string, unknown>): Promise<AxiosResponse> =>
+    apiClient.post(`${base}/${id}/compliance/blob-upload-token`, payload),
+
+  uploadComplianceDocument: async (
+    id: string | number,
+    docId: string | number | null,
+    file: File,
+    meta: Record<string, unknown> = {}
+  ): Promise<AxiosResponse> => {
+    // 1) Ask the backend whether direct-to-blob is enabled (also validates type/size).
+    let blobMode = false;
+    try {
+      const pre = await apiClient.post(`${base}/${id}/compliance/blob-upload-token`, {
+        contentType: file.type, size: file.size, pathname: file.name,
+      });
+      blobMode = (pre as AxiosResponse)?.data?.mode === "blob";
+    } catch {
+      blobMode = false; // 409 (not enabled) or any precheck error → multipart fallback
+    }
+
+    // 2) Blob mode + a wired uploader → upload straight to Blob, then record the URL as metadata.
+    if (blobMode && _blobUpload) {
+      try {
+        const result = await _blobUpload(file.name, file, {
+          access: "public",
+          contentType: file.type,
+          handleUploadUrl: `${apiClient.defaults.baseURL || ""}${base}/${id}/compliance/blob-upload-token`,
+          clientPayload: JSON.stringify({ docId: docId ?? null }),
+        });
+        return clinicianService.upsertComplianceDoc(id, docId, { ...meta, fileUrl: result.url, fileName: file.name });
+      } catch {
+        // fall through to multipart so an upload never silently breaks
+      }
+    }
+
+    // 3) Default path (local/dev, small files, any fallback): existing multipart upload.
+    const fd = new FormData();
+    fd.append("file", file);
+    Object.entries(meta).forEach(([k, v]) => { if (v !== undefined && v !== null) fd.append(k, String(v)); });
+    return clinicianService.upsertComplianceDoc(id, docId, fd);
   },
 
   approveComplianceDoc: (id: string | number, docId: string | number): Promise<AxiosResponse> =>

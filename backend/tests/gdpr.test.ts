@@ -552,11 +552,21 @@ describe("AUTH 12: GDPR Anonymisation & DSAR Export", () => {
       await prisma.user.delete({ where: { id: cronLeaver.id } });
     });
 
-    it("should refuse GET requests on /api/auth/cron/anonymise-leavers (POST-only route)", async () => {
+    it("supports GET on /api/auth/cron/anonymise-leavers for Vercel Cron (same CRON_SECRET bearer)", async () => {
+      // Vercel Cron issues GET requests — the alias must run the same logic, guarded identically.
+      const resNoHeader = await request(app).get("/api/auth/cron/anonymise-leavers");
+      expect(resNoHeader.status).toBe(401);
+
+      const resWrong = await request(app)
+        .get("/api/auth/cron/anonymise-leavers")
+        .set("Authorization", "Bearer invalid_cron_secret_wrong");
+      expect(resWrong.status).toBe(401);
+
       const res = await request(app)
         .get("/api/auth/cron/anonymise-leavers")
         .set("Authorization", `Bearer ${testCronSecret}`);
-      expect([404, 405]).toContain(res.status);
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
     });
   });
 });

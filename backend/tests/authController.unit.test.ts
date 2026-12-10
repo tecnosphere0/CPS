@@ -44,9 +44,13 @@ describe("authController Defense-in-Depth Unit Tests", () => {
     return res;
   };
 
-  afterEach(() => {
-    resetAllFailedLogins();
+  afterEach(async () => {
+    await resetAllFailedLogins(); // async (TRUNCATEs auth_rate_limits) — must be awaited or the query fires post-teardown and crashes pg
     jest.restoreAllMocks();
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
   });
 
   it("loginLimiter: blocks after 10 failed attempts", async () => {

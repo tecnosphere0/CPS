@@ -19,7 +19,9 @@ import { useAppSelector } from "../../../hooks/redux";
 
 import BasicInfoPanel     from "./panels/BasicInfoPanel";
 import CompliancePanel    from "./panels/CompliancePanel";
-// import ClientHistoryPanel from "./panels/ClientHistoryPanel"; // temporarily hidden
+import ClientHistoryPanel from "./panels/ClientHistoryPanel";
+import { visibleTabsForRole, isLaterModuleTab, LATER_MODULE_OWNER } from "../../../config/clinicianRoleVisibility";
+import AvailabilityControl from "../../../components/clinician/AvailabilityControl";
 import CalendarPanel      from "./panels/Timeline";
 import SupervisionPanel   from "./panels/SupervisionPanel";
 import CPPEPanel          from "./panels/CPPEPanel";
@@ -41,7 +43,7 @@ interface Tab {
 const TABS: Tab[] = [
   { id: "basic",       label: "Basic Info",     icon: User          },
   { id: "compliance",  label: "Compliance",     icon: ShieldIcon    },
-  // { id: "history",  label: "Client History", icon: Building2     }, // temporarily hidden
+  { id: "history",     label: "Client History", icon: Building2     },
   { id: "projects",    label: "Project Mapping", icon: Briefcase    },
   { id: "calendar",    label: "Timeline",      icon: CalendarDays  },
   { id: "supervision", label: "Supervision",    icon: UsersIcon     },
@@ -135,6 +137,9 @@ export default function CliniciansDetailPage() {
   const practices     = practicesQ.data?.practices || practicesQ.data   || [];
   const activeTabMeta = TABS.find((t) => t.id === activeTab) || TABS[0];
 
+  // §10 pt5/pt6 role-based tab visibility (flagged defaults; the Step 2 API also refuses).
+  const visibleTabs = TABS.filter((t) => visibleTabsForRole(role, TAB_IDS).includes(t.id));
+
   const handlePatch = async (patch: any) => {
     if (id) {
       try {
@@ -174,8 +179,8 @@ export default function CliniciansDetailPage() {
         );
       case "compliance":
         return <CompliancePanel clinicianId={id} canManage={canManage} />;
-      // case "history": // temporarily hidden
-      //   return <ClientHistoryPanel clinicianId={id} canManage={canManage} pcns={pcns} practices={practices} />;
+      case "history":
+        return <ClientHistoryPanel clinicianId={id} canManage={canManage} pcns={pcns} practices={practices} />;
       case "projects":
         return (
           <ProjectMappingPanel clinicianId={id} canManage={canManage} />
@@ -195,7 +200,12 @@ export default function CliniciansDetailPage() {
       case "onboarding":
         return <OnboardingPanel clinicianId={id} clinician={clinician} canManage={canManage} />;
       case "scope":
-        return <ScopePanel clinician={clinician} canRestrict={canRestrict} canManage={canManage} />;
+        return (
+          <div className="space-y-4">
+            <ScopePanel clinician={clinician} canRestrict={canRestrict} canManage={canManage} />
+            <AvailabilityControl clinicianId={id} role={role} availability={(clinician as any)?.availability} />
+          </div>
+        );
       default:
         return null;
     }
@@ -358,7 +368,7 @@ export default function CliniciansDetailPage() {
 
         {mobileTabOpen && (
           <div className="absolute top-full left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 overflow-hidden">
-            {TABS.map((t, i) => {
+            {visibleTabs.map((t, i) => {
               const Icon   = t.icon;
               const active = activeTab === t.id;
               return (
@@ -386,7 +396,7 @@ export default function CliniciansDetailPage() {
       <div className="hidden sm:block">
         <div className="bg-white rounded-2xl border border-slate-200 px-3 py-2.5 lg:px-4 shadow-sm">
           <div className="flex flex-wrap gap-1 lg:gap-1.5">
-            {TABS.map((t) => {
+            {visibleTabs.map((t) => {
               const Icon   = t.icon;
               const active = activeTab === t.id;
               return (
@@ -410,6 +420,11 @@ export default function CliniciansDetailPage() {
 
       {/* ── Active Panel ── */}
       <div className="pb-8">
+        {isLaterModuleTab(activeTab) && (
+          <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-700">
+            Full view owned by {LATER_MODULE_OWNER[activeTab]} — completes when that module ships. Live data shown where available.
+          </div>
+        )}
         {renderActive()}
       </div>
 

@@ -453,6 +453,26 @@ export const sendRotaSchema = z.object({
   year: z.union([z.number(), z.string()]).optional(),
 });
 
+export const setAvailabilitySchema = z.object({
+  availability: z.object({
+    days:  z.array(z.string().trim().max(10)).optional(),
+    hours: z.union([z.number(), z.string()]).optional(),
+    notes: z.string().trim().max(1000).optional(),
+  }).passthrough().optional(),
+}).passthrough();
+
+export const bulkComplianceSchema = z.object({
+  documents: z.array(z.object({
+    clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
+    docName:     z.string().trim().min(1, "docName is required").max(255),
+    docKey:      z.string().trim().max(100).optional(),
+    fileUrl:     z.string().trim().max(1000).optional(),
+    fileName:    z.string().trim().max(255).optional(),
+    expiryDate:  z.string().trim().max(50).nullable().optional(),
+    mandatory:   z.boolean().optional(),
+  })).min(1, "documents[] must not be empty"),
+});
+
 export const createClinicianSchema = z.object({
   fullName: z.string().trim().min(1).max(255).optional(),
   name: z.string().trim().min(1).max(255).optional(),
@@ -467,6 +487,10 @@ export const createClinicianSchema = z.object({
   gphcNumber: z.string().trim().max(100).optional(),
   dbsNumber: z.string().trim().max(100).optional(),
   indemnityNumber: z.string().trim().max(100).optional(),
+  // CLN 01 — optionally provision a linked login account (role clinician) on create.
+  // Previously these were stripped by validateBody, silently disabling the create-login flow.
+  createLogin: z.union([z.boolean(), z.string()]).optional(),
+  loginPassword: passwordPolicySchema.optional(),
 }).refine(d => d.fullName || d.name, {
   message: "Full name is required",
   path: ["fullName"],
@@ -777,8 +801,29 @@ export const meetingTrackerQuerySchema = z.object({
   status: z.enum(["booked", "not-booked"]).optional(),
 });
 
+/**
+ * CLI 05 / D5 — contact-history entry types. The signed spec lists six communication
+ * types: emails, calls, meetings, contracts, complaints, system access requests →
+ * canonical tokens email, call, meeting, contract, complaint, system_access. The system
+ * additionally ships note/document/report/other (documented in models/ContactHistory and
+ * used by the frontend picker + the internal monthly-report hook). The enum below is the
+ * existing documented vocabulary — no invented types — so the six are accepted and a
+ * genuinely unknown value is rejected, without regressing the shipped types.
+ */
+export const CONTACT_HISTORY_TYPES = [
+  "email", "call", "meeting", "contract", "complaint", "system_access",
+  "note", "document", "report", "other",
+] as const;
+
+const contactHistoryType = z
+  .preprocess(
+    (v) => (typeof v === "string" ? v.trim().toLowerCase() : v),
+    z.enum(CONTACT_HISTORY_TYPES, { message: "Invalid contact-history type" })
+  )
+  .optional();
+
 export const addContactHistorySchema = z.object({
-  type: z.string().trim().max(100).optional(),
+  type: contactHistoryType,
   subject: z.string().trim().min(1, "Subject is required").max(255),
   body: z.string().trim().max(4000).optional(),
   notes: z.string().trim().max(4000).optional(),
@@ -786,7 +831,7 @@ export const addContactHistorySchema = z.object({
 });
 
 export const updateContactHistorySchema = z.object({
-  type: z.string().trim().max(100).optional(),
+  type: contactHistoryType,
   subject: z.string().trim().max(255).optional(),
   body: z.string().trim().max(4000).optional(),
   notes: z.string().trim().max(4000).optional(),

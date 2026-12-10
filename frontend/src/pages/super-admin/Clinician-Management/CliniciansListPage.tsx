@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useClinicians, useCreateClinician, useDeleteClinician } from "../../../hooks/useClinicians";
+import { buildClinicianListParams } from "../../../lib/clinicianListParams";
 import { useUpdateClinician } from "../../../hooks/useClinician";
 import { useAllUsers, useCreateUser } from "../../../hooks/useAuth";
 import DataTable from "../../../components/ui/DataTable";
@@ -365,7 +366,7 @@ export default function CliniciansListPage() {
   const filters  = useAppSelector((s: any) => s.clinician?.listFilters || {});
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  const { data, isLoading, refetch, isFetching } = useClinicians(filters);
+  const { data, isLoading, refetch, isFetching } = useClinicians(buildClinicianListParams(filters));
   const usersQ      = useAllUsers();
   const createM     = useCreateClinician();
   const createUserM = useCreateUser();
@@ -432,7 +433,7 @@ export default function CliniciansListPage() {
     }
   };
 
-  const hasActiveFilters = filters.search || filters.type || filters.contract || filters.restricted;
+  const hasActiveFilters = filters.search || filters.type || filters.contract || filters.restricted || filters.status || filters.minCompliance;
 
   const columns = useMemo(() => ([
     {
@@ -705,9 +706,22 @@ export default function CliniciansListPage() {
               {CONTRACT_OPTS.map((t) => <option key={t} value={t}>{t}</option>)}
             </Select>
             <Select value={filters.restricted || ""} onChange={(e) => setFilter({ restricted: e.target.value })}>
-              <option value="">Any status</option>
-              <option value="false">Active only</option>
+              <option value="">Any restriction</option>
+              <option value="false">Not restricted</option>
               <option value="true">Restricted only</option>
+            </Select>
+            <Select value={filters.status || ""} onChange={(e) => setFilter({ status: e.target.value })}>
+              <option value="">All statuses</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+              <option value="onboarding">Onboarding</option>
+            </Select>
+            <Select value={filters.minCompliance || ""} onChange={(e) => setFilter({ minCompliance: e.target.value })}>
+              <option value="">Any compliance %</option>
+              <option value="50">&ge; 50%</option>
+              <option value="75">&ge; 75%</option>
+              <option value="90">&ge; 90%</option>
+              <option value="100">100%</option>
             </Select>
           </div>
           {hasActiveFilters && (

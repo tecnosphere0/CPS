@@ -287,6 +287,7 @@ router.post  ("/users",               verifyToken, allowRoles("super_admin"), va
 router.post  ("/users/:id/gdpr",      verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
 router.post  ("/users/:id/anonymise", verifyToken, allowRoles("super_admin"), validateParams(idParamSchema), anonymiseUser);
 router.post  ("/cron/anonymise-leavers", cronAnonymiseLeavers);
+router.get   ("/cron/anonymise-leavers", cronAnonymiseLeavers); // Vercel Cron issues GET; same CRON_SECRET bearer guard
 router.post  ("/roles",               verifyToken, allowRoles("super_admin"), validateBody(createRoleSchema), postRole);
 router.post  ("/permissions/seed",    verifyToken, allowRoles("super_admin"), seedPermissions);
 

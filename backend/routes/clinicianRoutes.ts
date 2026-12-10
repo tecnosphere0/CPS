@@ -18,6 +18,10 @@ import { z } from "zod";
 import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
+import { requireClinicianSelf } from "../middleware/clinicianSelfAccess.js";
+import { bulkUploadCompliance, getPreStartChecklist, complianceExpiryCron, basicInfoReminderCron } from "../controllers/clinicianComplianceExtra.js";
+import { bulkComplianceSchema, setAvailabilitySchema } from "../lib/validation.js";
+import { setAvailability, coverSearchHandler, getEntityAccess, getCombinedLeaveBalance } from "../controllers/clinicianCoverController.js";
 import { upload, handleMulterError } from "../middleware/upload.js";
 import { leaveBalanceRedactionMiddleware } from "../lib/leaveSerializer.js";
 
@@ -45,6 +49,7 @@ import {
   rejectDoc,
   getClinicianComplianceGroups,
   assignComplianceGroups,
+  blobUploadToken,
 } from "../controllers/clinicianComplianceController.js";
 
 import {
@@ -107,6 +112,8 @@ const clinicianLeaveWriter = [
   verifyToken,
   allowRoles("clinician", "super_admin", "director", "ops_manager"),
 ];
+
+const complianceBulk = [verifyToken, allowRoles("super_admin", "compliance_training", "training")];
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN CRUD                                       */
@@ -190,7 +197,26 @@ router.get("/", ...reader, validateQuery(genericListQuerySchema), getClinicians)
  *       401:
  *         description: Unauthorized
  */
-router.get("/:id", ...reader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
+// CLN 04 — bulk compliance upload (compliance_training) + scheduled expiry (CRON_SECRET).
+router.post("/compliance/bulk", ...complianceBulk, validateBody(bulkComplianceSchema), bulkUploadCompliance);
+router.get("/cron/compliance-expiry", complianceExpiryCron);
+router.post("/cron/compliance-expiry", complianceExpiryCron);
+// CLN 02 — daily missing Basic-Info reminder (CRON_SECRET).
+router.get("/cron/basic-info-reminders", basicInfoReminderCron);
+router.post("/cron/basic-info-reminders", basicInfoReminderCron);
+
+// CLN 04 — direct-to-Blob client-upload token (large files > serverless body limit).
+// Only active when STORAGE_DRIVER=blob; otherwise 409 → client uses the multipart path below.
+router.post("/:id/compliance/blob-upload-token", ...complianceUploadAuth, requireClinicianSelf("id"), validateParams(idParamSchema), blobUploadToken);
+
+// CLN 11/05/06 — cover search, entity access + take-off, combined leave (management only).
+// Registered before "/:id" so these literal paths are not captured by the id param.
+router.get("/cover-search", ...writer, coverSearchHandler);
+router.get("/access/:entityType/:entityId", ...reader, getEntityAccess);
+router.get("/leave-balance/combined/:entityType/:entityId", ...reader, getCombinedLeaveBalance);
+
+router.get("/:id", ...leaveReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
+router.get("/:id/compliance/pre-start", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getPreStartChecklist);
 
 /**
  * @swagger
@@ -250,7 +276,7 @@ router.get("/me/leave", ...clinicianSelf, leaveBalanceRedactionMiddleware, getMy
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/compliance", ...leaveReader, validateParams(idParamSchema), getCompliance);
+router.get("/:id/compliance", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getCompliance);
 
 /**
  * @swagger
@@ -281,7 +307,7 @@ router.get("/:id/compliance", ...leaveReader, validateParams(idParamSchema), get
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/compliance-groups", ...leaveReader, validateParams(idParamSchema), getClinicianComplianceGroups);
+router.get("/:id/compliance-groups", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getClinicianComplianceGroups);
 
 /**
  * @swagger
@@ -353,7 +379,7 @@ router.get("/:id/client-history", ...reader, validateParams(idParamSchema), getC
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/leave", ...leaveReader, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getLeave);
+router.get("/:id/leave", ...leaveReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getLeave);
 
 /**
  * @swagger
@@ -425,7 +451,7 @@ router.get("/:id/project-mappings", ...reader, validateParams(idParamSchema), ge
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/supervision", ...leaveReader, validateParams(idParamSchema), getSupervisionLogs);
+router.get("/:id/supervision", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getSupervisionLogs);
 
 /**
  * @swagger
@@ -454,7 +480,7 @@ router.get("/:id/supervision", ...leaveReader, validateParams(idParamSchema), ge
  *       404:
  *         description: Clinician not found
  */
-router.get("/:id/cppe", ...leaveReader, validateParams(idParamSchema), getCPPE);
+router.get("/:id/cppe", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getCPPE);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN CREATE                                     */
@@ -619,7 +645,7 @@ router.post("/:id/client-history", ...writer, validateParams(idParamSchema), val
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/leave", ...clinicianLeaveWriter, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
+router.post("/:id/leave", ...clinicianLeaveWriter, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
 
 /**
  * @swagger
@@ -921,6 +947,8 @@ router.post("/:id/onboarding/welcome", ...admin, validateParams(idParamSchema), 
  *         description: Insufficient permissions
  */
 router.put("/:id", ...writer, validateParams(idParamSchema), validateBody(updateClinicianSchema), updateClinician);
+// CLN 11 — a clinician sets their OWN availability (self only); management may also set it.
+router.put("/:id/availability", ...clinicianLeaveWriter, requireClinicianSelf("id"), validateParams(idParamSchema), validateBody(setAvailabilitySchema), setAvailability);
 
 /**
  * @swagger
@@ -1141,7 +1169,7 @@ router.put("/:id/project-mappings/:mappingId", ...writer, validateParams(z.objec
  *       404:
  *         description: Log or clinician not found
  */
-router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), validateBody(addSupervisionLogSchema), updateSupervisionLog);
+router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, requireClinicianSelf("id"), validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), validateBody(addSupervisionLogSchema), updateSupervisionLog);
 
 /**
  * @swagger
@@ -1190,7 +1218,7 @@ router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, validateParams(z.
  *       404:
  *         description: Document or clinician not found
  */
-router.patch("/:id/compliance/:docId", ...complianceUploadAuth, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), handleMulterError, upsertDoc);
+router.patch("/:id/compliance/:docId", ...complianceUploadAuth, requireClinicianSelf("id"), validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), handleMulterError, upsertDoc);
 
 /**
  * @swagger

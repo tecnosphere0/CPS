@@ -21,6 +21,7 @@ import ClinicianComplianceDoc    from "../models/ClinicianComplianceDoc.js";
 import Clinician                 from "../models/Clinician.js";
 import DocumentGroup             from "../models/DocumentGroup.js";
 import { logAudit }              from "../middleware/auditLogger.js";
+import { recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
 import { normalizeId }           from "../lib/ids.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
 import { uploadBufferToStorage } from "../services/storageService.js";
@@ -122,6 +123,15 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
 
     const body = { ...req.body };
 
+    // Direct-to-Blob metadata-record path (CLN 04 large-file flow): the client uploaded the file
+    // straight to object storage (above the ~4.5MB serverless body limit) and now records the
+    // returned URL here. Only accept an absolute http(s) URL and only when there is no multipart
+    // file — so the local/dev multipart path is completely unchanged (body.fileUrl is never sent there).
+    let blobMeta: { fileUrl: string; fileName: string } | null = null;
+    if (!fileMeta && typeof body.fileUrl === "string" && /^https?:\/\//i.test(body.fileUrl.trim())) {
+      blobMeta = { fileUrl: body.fileUrl.trim(), fileName: String(body.fileName || "").trim() || "document" };
+    }
+
     const docData: any = {
       clinician:  id,
       docName:    body.docName    ?? existing?.docName    ?? "",
@@ -139,6 +149,14 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       docData.fileName    = reqWithFile.file.originalname;
       docData.storagePath = fileMeta.path;
       docData.bucket      = fileMeta.bucket;
+      docData.uploadedAt  = new Date().toISOString();
+      docData.status      = "uploaded";
+    } else if (blobMeta) {
+      // File already stored directly in object storage (direct-to-blob client upload)
+      docData.fileUrl     = blobMeta.fileUrl;
+      docData.fileName    = blobMeta.fileName;
+      docData.storagePath = blobMeta.fileUrl; // for blob, the public URL is the key
+      docData.bucket      = "blob";
       docData.uploadedAt  = new Date().toISOString();
       docData.status      = "uploaded";
     } else if (existing) {
@@ -166,6 +184,7 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       after:  safeJson(saved),
     });
 
+    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on every upload
     res.json({ doc: saved });
   } catch (err) {
     next(err);
@@ -205,6 +224,7 @@ export const approveDoc = async (req: Request, res: Response, next: NextFunction
       after:  { status: "approved" },
     });
 
+    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on approve
     res.json({ doc: updated });
   } catch (err) {
     next(err);
@@ -246,7 +266,80 @@ export const rejectDoc = async (req: Request, res: Response, next: NextFunction)
       after:  { status: "rejected", rejectReason: reason },
     });
 
+    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on reject
     res.json({ doc: updated });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/* ─── DIRECT-TO-BLOB CLIENT UPLOAD TOKEN ──────────────────────────────────
+   POST /api/clinicians/:id/compliance/blob-upload-token
+
+   Supports the large-file path (files above the ~4.5MB serverless body limit):
+   the browser uploads straight to Vercel Blob, then records the returned URL
+   via PATCH /:id/compliance/:docId (metadata-record path in upsertDoc).
+
+   Only active when STORAGE_DRIVER=blob; otherwise returns 409 so the client
+   falls back to the existing multipart (Multer) upload — local/dev unchanged.
+   RBAC + own-record are enforced by the route middleware (verifyToken +
+   allowRoles + requireClinicianSelf).
+─────────────────────────────────────────────────────────────────────────── */
+// Allowed content types for compliance uploads (aligned with detectFileSignature)
+const BLOB_ALLOWED_CONTENT_TYPES = [
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", // docx
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",       // xlsx
+  "text/csv",
+  "text/plain",
+];
+
+export const blobUploadToken = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
+    const blobMode = driver === "blob" || driver === "vercel-blob";
+    // Object storage not enabled → tell the client to use the multipart path.
+    if (!blobMode) {
+      return res.status(409).json({ success: false, mode: "multipart", message: "Direct-to-blob upload is not enabled; use multipart upload." });
+    }
+
+    const id = toId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid clinician id" });
+
+    const maxMb = Number(process.env.COMPLIANCE_MAX_FILE_MB || 25);
+    const maxBytes = maxMb * 1024 * 1024;
+    const body = req.body || {};
+
+    // Real Vercel client-upload handshake → delegate to the SDK's handleUpload.
+    if (typeof body.type === "string") {
+      // @ts-ignore — optional dependency, present only when the blob driver is deployed
+      const { handleUpload } = await import("@vercel/blob/client");
+      const jsonResponse = await handleUpload({
+        body,
+        request: req as any,
+        onBeforeGenerateToken: async () => ({
+          allowedContentTypes: BLOB_ALLOWED_CONTENT_TYPES,
+          maximumSizeInBytes: maxBytes,
+          tokenPayload: JSON.stringify({ clinicianId: id, docId: req.params.docId || null }),
+        }),
+        onUploadCompleted: async () => { /* client records metadata via PATCH afterwards */ },
+      });
+      return res.json(jsonResponse);
+    }
+
+    // Lightweight precheck (client calls this before starting an upload): validate the
+    // intended content type + size against the allowlist so bad uploads fail fast.
+    const contentType = String(body.contentType || "").toLowerCase();
+    if (contentType && !BLOB_ALLOWED_CONTENT_TYPES.includes(contentType)) {
+      return res.status(400).json({ success: false, message: `Content type not allowed: ${contentType}` });
+    }
+    const size = Number(body.size || 0);
+    if (size && size > maxBytes) {
+      return res.status(400).json({ success: false, message: `File exceeds ${maxMb}MB limit` });
+    }
+    return res.json({ success: true, mode: "blob", allowedContentTypes: BLOB_ALLOWED_CONTENT_TYPES, maxBytes });
   } catch (err) {
     next(err);
   }
