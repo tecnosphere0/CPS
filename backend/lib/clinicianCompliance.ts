@@ -11,6 +11,7 @@ import {
   COMPLIANCE_EXPIRED_COUNTS_AS_MISSING,
   COMPLIANCE_EMPTY_IS_FULL,
   COMPLIANCE_REMINDER_DAYS,
+  COMPLIANCE_DOC_TYPES,
 } from "../config/clinicianConfig.js";
 
 const DAY_MS = 86_400_000;
@@ -28,14 +29,45 @@ function isEffectivelyApproved(doc: any, now: number): boolean {
   return true;
 }
 
-/** §10 pt4 — % = approved mandatory / total mandatory (expired = missing; empty = full). */
+/** Normalize a doc type / name / key for matching against the required set. */
+function normType(s: any): string {
+  return String(s ?? "").trim().toLowerCase();
+}
+
+/**
+ * §10 pt4 (review #2/#3) — % is computed against the REQUIRED doc-type set
+ * (COMPLIANCE_DOC_TYPES, a provisional required set pending CPS confirmation of the
+ * per-type requirements), NOT merely the rows that happen to exist. Each required type
+ * is compliant ONLY if a matching doc is present AND approved AND not expired. A required
+ * type that is missing, rejected, or expired is NON-compliant and stays in the denominator,
+ * so a single approved doc can never read as 100%. (The old "status !== 'rejected'" exclusion
+ * and the "existing rows = denominator" behaviour are removed.)
+ */
 export async function computeCompliancePercentage(clinicianId: string, now = Date.now()): Promise<number> {
   const docs: any[] = await (ClinicianComplianceDoc as any).find({ clinician: clinicianId }).lean();
-  const mandatory = (docs || []).filter((d) => d.mandatory !== false && d.status !== "rejected");
-  const total = mandatory.length;
+
+  const required = COMPLIANCE_DOC_TYPES as readonly string[];
+  const total = required.length;
   if (total === 0) return COMPLIANCE_EMPTY_IS_FULL ? 100 : 0;
-  const approved = mandatory.filter((d) => isEffectivelyApproved(d, now)).length;
-  return Math.round((approved / total) * 100);
+
+  // Index existing docs by normalized type, preferring an approved+valid match per type.
+  const byType = new Map<string, any[]>();
+  for (const d of docs || []) {
+    for (const key of [normType(d.docName), normType(d.docKey)]) {
+      if (!key) continue;
+      const arr = byType.get(key) || [];
+      arr.push(d);
+      byType.set(key, arr);
+    }
+  }
+
+  let satisfied = 0;
+  for (const type of required) {
+    const matches = byType.get(normType(type)) || [];
+    // A required type is satisfied iff ANY matching doc is effectively approved (approved + not expired).
+    if (matches.some((d) => isEffectivelyApproved(d, now))) satisfied++;
+  }
+  return Math.round((satisfied / total) * 100);
 }
 
 /** Recompute and persist the clinician's compliancePercentage. Returns the new value. */

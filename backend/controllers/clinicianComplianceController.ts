@@ -17,6 +17,7 @@
  */
 
 import { Request, Response, NextFunction } from "express";
+import { z } from "zod";
 import ClinicianComplianceDoc    from "../models/ClinicianComplianceDoc.js";
 import Clinician                 from "../models/Clinician.js";
 import DocumentGroup             from "../models/DocumentGroup.js";
@@ -82,7 +83,26 @@ export const getCompliance = async (req: Request, res: Response, next: NextFunct
   }
 };
 
-/* ─── UPSERT (with optional file upload) */
+/* ─── UPSERT (with optional file upload)
+   Review #1 (AUTH 14) — a clinician may upload ONLY their own file + docName/docKey.
+   Client-supplied status / mandatory / expiryDate / uploadedBy are IGNORED for the
+   (non-authorizing) clinician role; the status is forced to "uploaded" and uploadedBy
+   to self. No caller (any role) may set "approved"/"rejected" here — approval/rejection
+   is ONLY via the approve/reject endpoints (management). Body is Zod-validated. */
+const upsertBodySchema = z
+  .object({
+    docName:    z.string().trim().max(200).optional(),
+    docKey:     z.string().trim().max(200).optional(),
+    notes:      z.string().max(2000).optional(),
+    mandatory:  z.union([z.boolean(), z.enum(["true", "false"])]).optional(),
+    expiryDate: z.union([z.string(), z.null()]).optional(),
+    uploadedBy: z.string().max(200).optional(),
+    status:     z.string().max(40).optional(),
+    fileUrl:    z.string().max(2048).optional(),
+    fileName:   z.string().max(400).optional(),
+  })
+  .passthrough();
+
 export const upsertDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id    = toId(req.params.id);
@@ -91,6 +111,15 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
 
     // Strict ownership check for clinician role (AUTH 14)
     await assertClinicianAccess(req as any, id);
+
+    const parsed = upsertBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(400).json({ message: "Invalid compliance document payload", errors: parsed.error.flatten() });
+    }
+
+    const role = String((req as any).user?.role || "");
+    const isClinician = role === "clinician";          // the only non-authorizing role on this route
+    const selfUploader = String((req as any).user?._id || (req as any).user?.id || "clinician");
 
     const clinician = await Clinician.findById(id).lean();
     if (!clinician) return res.status(404).json({ message: "Clinician not found" });
@@ -132,16 +161,26 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       blobMeta = { fileUrl: body.fileUrl.trim(), fileName: String(body.fileName || "").trim() || "document" };
     }
 
+    // Review #1: a clinician may set only docName/docKey/notes on their own doc; the
+    // management-only attributes (mandatory, expiryDate, uploadedBy) are IGNORED from a
+    // clinician and taken from the existing record instead. body.status is NEVER honoured
+    // for ANY role (status is derived below), so a clinician cannot self-approve.
     const docData: any = {
       clinician:  id,
-      docName:    body.docName    ?? existing?.docName    ?? "",
-      docKey:     body.docKey     ?? existing?.docKey     ?? "",
-      mandatory:  typeof body.mandatory !== "undefined"
-        ? (body.mandatory === true || body.mandatory === "true")
-        : (existing?.mandatory ?? true),
-      expiryDate: body.expiryDate ?? existing?.expiryDate ?? null,
-      notes:      body.notes      ?? existing?.notes      ?? "",
-      uploadedBy: body.uploadedBy ?? existing?.uploadedBy ?? "clinician",
+      docName:    body.docName ?? existing?.docName ?? "",
+      docKey:     body.docKey  ?? existing?.docKey  ?? "",
+      notes:      body.notes   ?? existing?.notes   ?? "",
+      mandatory:  isClinician
+        ? (existing?.mandatory ?? true)
+        : (typeof body.mandatory !== "undefined"
+            ? (body.mandatory === true || body.mandatory === "true")
+            : (existing?.mandatory ?? true)),
+      expiryDate: isClinician
+        ? (existing?.expiryDate ?? null)
+        : (body.expiryDate ?? existing?.expiryDate ?? null),
+      uploadedBy: isClinician
+        ? selfUploader
+        : (body.uploadedBy ?? existing?.uploadedBy ?? selfUploader),
     };
 
     if (fileMeta) {
@@ -164,10 +203,11 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       docData.fileName    = existing.fileName;
       docData.storagePath = existing.storagePath;
       docData.bucket      = existing.bucket;
-      docData.uploadedAt  = existing.uploadedAt;
-      docData.status      = body.status || existing.status || "missing";
+      // Preserve the existing status (which may be "approved" via the approve endpoint);
+      // never accept an approval/rejection from the upsert body.
+      docData.status      = existing.status || "missing";
     } else {
-      docData.status = body.status || "missing";
+      docData.status = "missing";
     }
 
     let saved;
