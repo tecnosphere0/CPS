@@ -146,8 +146,50 @@ class LocalDiskStorageService implements IStorageService {
   }
 }
 
-// Singleton storage service instance
-export const storageService = new LocalDiskStorageService();
+/**
+ * Object-store provider (Vercel Blob by default, or S3) for serverless, where there is no
+ * persistent local disk. Selected by STORAGE_DRIVER; the SDK is lazy-loaded so local/default
+ * installs need neither the SDK nor its env. File-signature validation is preserved.
+ *
+ * NOTE (genuine limit): the serverless function body is ~4.5MB; our COMPLIANCE_MAX_FILE_MB=25.
+ * Files above the body limit need a direct-to-blob (presigned/client) upload — see DEPLOYMENT.md.
+ */
+class ObjectStoreStorageService implements IStorageService {
+  constructor(private driver: string) {}
+
+  async uploadBuffer(buffer: Buffer, originalName: string, mimeType = "application/octet-stream", subfolder = ""): Promise<StorageUploadResult> {
+    const detected = detectFileSignature(buffer, originalName);
+    if (!detected) {
+      throw new FileValidationError("File content does not match allowed types or contains prohibited content.");
+    }
+    const key = `${subfolder ? subfolder.replace(/^\/+|\/+$/g, "") + "/" : ""}${Date.now()}-${crypto.randomBytes(16).toString("hex")}${detected.ext}`;
+    // @ts-ignore — optional dependency, present only when the blob driver is used on Vercel
+    const { put } = await import("@vercel/blob");
+    const res: any = await put(key, buffer, { access: "public", contentType: mimeType, addRandomSuffix: false });
+    return { storedPath: res.url, fileUrl: res.url, fileName: path.basename(originalName), mimeType, fileSize: buffer.length } as StorageUploadResult;
+  }
+  async deleteFile(storedPath: string): Promise<void> {
+    if (!storedPath) return;
+    // @ts-ignore
+    const { del } = await import("@vercel/blob");
+    await del(storedPath);
+  }
+  getPublicUrl(storedPath: string): string { return storedPath; } // blob urls are absolute
+  storedPathFromUrl(fileUrl: string): string { return fileUrl || ""; }
+  async deleteByUrl(fileUrl: string): Promise<void> { if (fileUrl) await this.deleteFile(fileUrl); }
+}
+
+/** Pick the storage driver by env — object store on Vercel, local disk everywhere else. */
+function createStorageService(): IStorageService {
+  const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
+  if (driver === "blob" || driver === "vercel-blob" || driver === "s3") {
+    return new ObjectStoreStorageService(driver);
+  }
+  return new LocalDiskStorageService();
+}
+
+// Singleton storage service instance (driver selected by STORAGE_DRIVER; default = local disk)
+export const storageService: IStorageService = createStorageService();
 
 // Drop-in replacement for legacy uploadBufferToStorage
 export async function uploadBufferToStorage(

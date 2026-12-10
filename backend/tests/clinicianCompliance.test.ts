@@ -110,4 +110,56 @@ describe("Module 03 / Step 4 — compliance", () => {
       .send({ documents: [{ clinicianId: clinOtherId, docName: "DBS" }] });
     expect(bulk.status).toBe(403);
   });
+
+  /* ── Large-file direct-to-Blob client-upload (serverless > ~4.5MB body limit) ── */
+  describe("CLN 04 — direct-to-Blob upload token + metadata-record path", () => {
+    const origDriver = process.env.STORAGE_DRIVER;
+    let c = "";
+    beforeAll(async () => { c = idOf(await (Clinician as any).create({ fullName: "Blob Clin", clinicianType: "ip" })); });
+    afterAll(() => { if (origDriver === undefined) delete process.env.STORAGE_DRIVER; else process.env.STORAGE_DRIVER = origDriver; });
+
+    it("blob-upload-token requires authentication (401 without a token)", async () => {
+      const res = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).send({ contentType: "application/pdf" });
+      expect(res.status).toBe(401);
+    });
+
+    it("blob-upload-token returns 409 (use multipart) when STORAGE_DRIVER is not blob", async () => {
+      delete process.env.STORAGE_DRIVER; // default = local disk
+      const res = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf" });
+      expect(res.status).toBe(409);
+      expect(res.body.mode).toBe("multipart");
+    });
+
+    it("blob-upload-token (STORAGE_DRIVER=blob) rejects a disallowed type (400) and accepts an allowed one (200)", async () => {
+      process.env.STORAGE_DRIVER = "blob";
+      const bad = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/x-msdownload", size: 1024 });
+      expect(bad.status).toBe(400);
+
+      const ok = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf", size: 1024 });
+      expect(ok.status).toBe(200);
+      expect(ok.body.mode).toBe("blob");
+      expect(ok.body.allowedContentTypes).toContain("application/pdf");
+
+      delete process.env.STORAGE_DRIVER;
+    });
+
+    it("records a direct-to-blob URL via the metadata-record path (upsertDoc) + recalcs %", async () => {
+      const blobUrl = "https://acme.public.blob.vercel-storage.com/dbs-2b7f.pdf";
+      const res = await request(app)
+        .patch(`/api/clinicians/${c}/compliance/new`)
+        .set("Authorization", bearer(sa))
+        .send({ docName: "DBS", docKey: "dbs", mandatory: true, fileUrl: blobUrl, fileName: "dbs.pdf", expiryDate: daysFromNow(365) });
+      expect(res.status).toBe(200);
+      expect(res.body.doc.fileUrl).toBe(blobUrl);
+      expect(res.body.doc.status).toBe("uploaded");
+      expect(res.body.doc.bucket).toBe("blob");
+
+      const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
+      const saved = docs.find((d: any) => d.docName === "DBS");
+      expect(saved.fileUrl).toBe(blobUrl);
+      // the record went through upsertDoc, which recalcs the live % on the clinician
+      const clinRec: any = await (Clinician as any).findById(c).lean();
+      expect(typeof clinRec.compliancePercentage).toBe("number");
+    });
+  });
 });

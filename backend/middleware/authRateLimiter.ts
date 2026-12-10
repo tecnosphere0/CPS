@@ -457,13 +457,16 @@ export async function resetAllFailedLogins(): Promise<void> {
   } catch (_) {}
 }
 
-// Background timer to clean expired attempts every 5 minutes
-const cleanupTimer = setInterval(() => {
-  cleanExpiredAttempts().catch(() => {});
-}, 5 * 60 * 1000);
-
-if (cleanupTimer.unref) {
-  cleanupTimer.unref();
+// Background timer to clean expired attempts every 5 minutes.
+// No-op on Vercel (serverless has no always-on process); the DB-backed auth_rate_limits
+// table and its blocked_until timestamps keep correctness without this sweep.
+if (!process.env.VERCEL) {
+  const cleanupTimer = setInterval(() => {
+    cleanExpiredAttempts().catch(() => {});
+  }, 5 * 60 * 1000);
+  if (cleanupTimer.unref) {
+    cleanupTimer.unref();
+  }
 }
 
 /**

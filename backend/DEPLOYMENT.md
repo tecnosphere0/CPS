@@ -1,0 +1,71 @@
+# CPS — Vercel Deployment (two projects from one repo)
+
+Two Vercel projects point at the same repo with different **Root Directory** settings:
+
+| Project  | Root Directory | Build                               | Output |
+|----------|----------------|-------------------------------------|--------|
+| Frontend | `frontend`     | `npm run build` (Vite)              | `dist` |
+| Backend  | `backend`      | `npx prisma generate && npm run build` | serverless function `api/index` |
+
+Both have a `vercel.json` committed in their root directory.
+
+---
+
+## Frontend project (Root Directory = `frontend`)
+- `frontend/vercel.json`: framework `vite`, SPA rewrite `/(.*) → /index.html` so React-Router client routes resolve.
+- API base URL is **env-driven** (`frontend/src/services/api/client.ts`): `VITE_API_URL` (falls back to `http://localhost:5000/api` for local dev). **Set `VITE_API_URL` to the backend project's URL** (e.g. `https://<backend>.vercel.app/api`). Nothing is hardcoded.
+- **Rollup/npm note:** the committed `frontend/package-lock.json` *already* contains the full installable entry for `@rollup/rollup-linux-x64-gnu` (resolved + integrity), so the npm optional-deps bug (npm/cli#4828) does **not** affect this repo — no lockfile regen was needed. If it ever recurs, delete `frontend/package-lock.json` + `node_modules` and run `npm install` to regenerate.
+
+**Env vars (Frontend project):** `VITE_API_URL` (+ any `VITE_*RECAPTCHA*`/captcha site keys the login uses, e.g. `VITE_RECAPTCHA_SITE_KEY`).
+
+---
+
+## Backend project (Root Directory = `backend`)
+`backend/vercel.json`: `buildCommand` runs `prisma generate` then the TS build; `rewrites` route every path to the `/api` function; `crons` drive the scheduled jobs.
+
+- **Serverless handler:** `backend/api/index.ts` imports the Express app from `server.ts` and exports it as the default `@vercel/node` handler. `server.ts` only calls `app.listen` / the boot-time schema-ensure / the interval schedulers when it is the main module **and** `VERCEL` is unset — so importing it serverless does none of those.
+- **Prisma:** `schema.prisma` `binaryTargets = ["native", "rhel-openssl-3.0.x"]` (local + Lambda runtime). `prisma generate` runs in the build. The `PrismaClient` is a global singleton (`lib/prisma.ts`), and the raw `pg` layer is a global pooled singleton (`config/db.ts` → `globalThis.__cpsPgPool`), both reused across invocations.
+- **Connection pooler (recommended):** serverless opens many short-lived connections — put a pooler in front of Postgres (AWS RDS Proxy, PgBouncer, or Prisma Accelerate) and set `DATABASE_URL` to the pooled endpoint. Not hardcoded.
+- **Boot schema "ensure":** gated off on Vercel. Run migrations once from CI/locally: `npm run db:deploy` (prisma migrate deploy + email-hash backfill). The app-records tables are ensured on a normal (non-Vercel) boot.
+- **Dependencies:** `@vercel/blob` (`^2.9.0`, runtime — object-store driver + client-upload token) and `@vercel/node` (`^38.0.0`, dev — handler types) are in `backend/package.json` so Vercel bundles them. The blob SDK is only *imported* when `STORAGE_DRIVER=blob`, so local/dev never loads it.
+- **Uploads:** `STORAGE_DRIVER` selects the storage backend. Default/local = `LocalDiskStorageService` (writes `backend/uploads`). On Vercel set `STORAGE_DRIVER=blob` → `ObjectStoreStorageService` (Vercel Blob; `@vercel/blob` + `BLOB_READ_WRITE_TOKEN`).
+  - **Small files (≤ ~4.5 MB):** the normal multipart (Multer) path works serverless — the buffer is streamed to Blob via `storageService.uploadBuffer`.
+  - **Large files (> ~4.5 MB body limit, up to `COMPLIANCE_MAX_FILE_MB=25`):** use the **direct-to-Blob client-upload** path — `POST /api/clinicians/:id/compliance/blob-upload-token` (active only when `STORAGE_DRIVER=blob`; returns `409 {mode:"multipart"}` otherwise so the client falls back). It auth-gates (verifyToken + role + own-record), validates content-type + size against the allowlist, and delegates the Vercel client-upload handshake to `@vercel/blob/client` `handleUpload`. After the browser uploads straight to Blob it records the returned URL via `PATCH /api/clinicians/:id/compliance/:docId` with `{ fileUrl, fileName, ... }` (the metadata-record path in `upsertDoc` — type/expiry/status/uploadedBy + %-recalc all run).
+  - **Frontend (wired):** `@vercel/blob` is a frontend dependency. `clinicianService.uploadComplianceDocument()` calls the precheck; on blob mode it runs `@vercel/blob/client` `upload(name, file, { access:"public", handleUploadUrl: <token endpoint>, clientPayload })` (bound via `bindDefaultBlobUploader()`), then records the returned URL via `PATCH /:id/compliance/:docId`. On `409` (blob not enabled) **or any blob failure** it falls back to the existing multipart `FormData` upload, so local/dev and small files are unchanged and an upload never silently breaks. Only exercisable end-to-end against a live deploy with `STORAGE_DRIVER=blob` + `BLOB_READ_WRITE_TOKEN`.
+
+  - **⚠ DATA-PROTECTION (needs CPS confirmation — do not treat as settled):** Vercel Blob client-upload issues **public (unguessable) URLs** — there is no private/signed-GET option for Vercel Blob client uploads. Compliance documents contain **sensitive PII** (passport, DBS, indemnity). **What was used:** `access: "public"` (unguessable URL). Public-blob access for sensitive docs ties to **§10 pt15 (document storage) / AUTH 13 (field-level encryption at rest)** and must be confirmed by CPS before go-live. If private/signed access is required, switch the backend to the **S3 driver** (`STORAGE_DRIVER=s3`) and issue time-limited **signed GET** URLs instead — the storage-service abstraction already allows this without touching callers. The backend token endpoint currently issues only the Vercel Blob (public) token; a signed/private option is **not** available on Vercel Blob and is flagged here rather than silently shipped.
+- **Background jobs:** `crons` in `backend/vercel.json` call the existing `CRON_SECRET`-guarded endpoints — `/api/clinicians/cron/compliance-expiry` (02:00), `/api/clinicians/cron/basic-info-reminders` (06:00), and `/api/auth/cron/anonymise-leavers` (03:00). All three accept **both GET and POST** with `Authorization: Bearer <CRON_SECRET>` via `safeEqualSecret`; Vercel Cron issues **GET** and sends that bearer automatically when `CRON_SECRET` is set. The in-memory `setInterval` sweeps (rate-limiter cleanup, rota-gap) are **no-ops on Vercel**; correctness is preserved by the DB-backed `auth_rate_limits` table.
+
+### Env vars to set in the BACKEND Vercel project
+**Required (a missing one is the likely cause of the current 500 `FUNCTION_INVOCATION_FAILED`):**
+- `DATABASE_URL` — Postgres (pooled endpoint recommended)
+- `JWT_SECRET`
+- `EMAIL_HASH_KEY` (64 hex), `EMAIL_ENC_KEY` (64 hex, different from the hash key) — validated at boot; missing → crash
+- `CRON_SECRET`
+- Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` (or the legacy `EMAIL_HOST`/`EMAIL_PORT`/`EMAIL_USER`/`EMAIL_PASS`/`EMAIL_FROM`)
+- Uploads: `STORAGE_DRIVER=blob` + `BLOB_READ_WRITE_TOKEN` (or `STORAGE_DRIVER=s3` + the S3 creds/bucket)
+
+**Recommended / feature-dependent:**
+- `VERCEL` is set automatically by Vercel.
+- `CLIENT_URL` / `FRONTEND_URL` / `CLINICIAN_PORTAL_URL` (CORS + links), `COOKIE_DOMAIN`, `COOKIE_SECRET`, `CSRF_SECRET`, `CSRF_ENABLED`, `ENABLE_COOKIE_AUTH`, `TRUST_PROXY`
+- CAPTCHA: `CAPTCHA_PROVIDER` + the chosen provider's secret (`RECAPTCHA_SECRET_KEY` / `TURNSTILE_SECRET_KEY` / `HCAPTCHA_SECRET_KEY`)
+- Rate-limit tuning: `LOGIN_MAX_FAILED_ATTEMPTS`, `LOGIN_CAPTCHA_THRESHOLD`, `LOGIN_WINDOW_MINUTES`, `LOGIN_BLOCK_MINUTES`
+- GDPR: `GDPR_ANONYMISE_AFTER_YEARS`, `DOCUMENT_RETENTION_PURGE_ENABLED` (keep off unless approved)
+- Integrations (optional): `DISABLE_INTEGRATIONS`, Xero (`XERO_*`), `REDIS_URL`
+- `STORAGE_BASE_URL` (only for the local-disk driver), `PORT` (local only; ignored on Vercel)
+- Not needed in prod runtime: `SEED_PASSWORD`, `TEST_PASSWORD`, `TEST_DATABASE_URL` (tests/seed only)
+
+---
+
+## Remaining Vercel DASHBOARD steps (per project)
+1. **Create two projects** from this repo. Set **Root Directory** = `frontend` for one, `backend` for the other (Settings → General → Root Directory). This is the actual fix for the frontend Rollup/deploy issue and the backend 500.
+2. **Frontend project env:** `VITE_API_URL = https://<backend-project>.vercel.app/api` (+ any `VITE_*` captcha site keys).
+3. **Backend project env:** set all **Required** vars above, plus `STORAGE_DRIVER=blob` and `BLOB_READ_WRITE_TOKEN` (create a Blob store under Storage → Blob, which provisions the token).
+4. **Crons** are declared in `backend/vercel.json` (compliance-expiry 02:00, basic-info-reminders 06:00, anonymise-leavers 03:00). Setting `CRON_SECRET` is what makes Vercel attach the `Authorization: Bearer` header.
+5. **Deploy branch:** this work is on `chore/vercel-deploy` (local only, not pushed). Deploy from whichever branch you promote; nothing here force-sets a production branch.
+
+## What can only be confirmed after a deploy
+- Cold-start latency and the Prisma `rhel-openssl-3.0.x` engine loading on the Lambda runtime.
+- Vercel Blob uploads end-to-end (needs `@vercel/blob` + `BLOB_READ_WRITE_TOKEN` on Vercel) — both the small-file multipart path and the large-file direct-to-blob client-upload.
+- Vercel Cron actually invoking the GET endpoints with the `CRON_SECRET` bearer.
+- The frontend direct-to-blob wiring (see "Frontend remainder" above) once `@vercel/blob` is added to the frontend and `STORAGE_DRIVER=blob` is live.

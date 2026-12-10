@@ -49,6 +49,7 @@ import {
   rejectDoc,
   getClinicianComplianceGroups,
   assignComplianceGroups,
+  blobUploadToken,
 } from "../controllers/clinicianComplianceController.js";
 
 import {
@@ -203,6 +204,10 @@ router.post("/cron/compliance-expiry", complianceExpiryCron);
 // CLN 02 — daily missing Basic-Info reminder (CRON_SECRET).
 router.get("/cron/basic-info-reminders", basicInfoReminderCron);
 router.post("/cron/basic-info-reminders", basicInfoReminderCron);
+
+// CLN 04 — direct-to-Blob client-upload token (large files > serverless body limit).
+// Only active when STORAGE_DRIVER=blob; otherwise 409 → client uses the multipart path below.
+router.post("/:id/compliance/blob-upload-token", ...complianceUploadAuth, requireClinicianSelf("id"), validateParams(idParamSchema), blobUploadToken);
 
 // CLN 11/05/06 — cover search, entity access + take-off, combined leave (management only).
 // Registered before "/:id" so these literal paths are not captured by the id param.
