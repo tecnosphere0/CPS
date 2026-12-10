@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { clinicianService } from "../../../services/api/clinicianService";
 import { canSeeCoverSearch, canSeeCombinedLeaveBalance } from "../../../config/clinicianRoleVisibility";
+import { buildCoverSearchParams } from "../../../lib/availability";
 import { useAppSelector } from "../../../hooks/redux";
 
 /**
@@ -10,10 +11,10 @@ import { useAppSelector } from "../../../hooks/redux";
  */
 export default function CoverSearchPage() {
   const role = useAppSelector((s: any) => s.auth?.user?.role) || "";
-  const [filters, setFilters] = useState<any>({ system: "", day: "", type: "", cppe: "", workstream: "" });
+  const [filters, setFilters] = useState<any>({ system: "", day: "", from: "", to: "", type: "", cppe: "", workstream: "" });
   const [entity, setEntity] = useState<any>({ entityType: "practice", entityId: "" });
 
-  const params = Object.fromEntries(Object.entries(filters).filter(([, v]) => v));
+  const params = buildCoverSearchParams(filters);
   const cover = useQuery({
     queryKey: ["cover-search", params],
     queryFn: () => clinicianService.coverSearch(params).then((r) => r.data),
@@ -44,9 +45,11 @@ export default function CoverSearchPage() {
 
       {/* Cover search */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <input aria-label="Filter by clinical system" placeholder="System (EMIS…)" value={filters.system} onChange={set("system")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
           <input aria-label="Filter by day" placeholder="Day (Tue)" value={filters.day} onChange={set("day")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+          <input type="time" aria-label="Available from (time)" title="Available from" value={filters.from} onChange={set("from")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
+          <input type="time" aria-label="Available to (time)" title="Available to" value={filters.to} onChange={set("to")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm" />
           <select aria-label="Filter by clinician type" value={filters.type} onChange={set("type")} className="px-3 py-2 rounded-xl border border-slate-200 text-sm">
             <option value="">Any type</option><option value="pharmacist">Pharmacist</option><option value="technician">Technician</option><option value="ip">IP</option>
           </select>
@@ -64,7 +67,11 @@ export default function CoverSearchPage() {
           ) : results.map((c: any) => (
             <div key={c.id} className="p-3 flex items-center justify-between text-sm">
               <span className="font-semibold text-slate-800">{c.fullName}</span>
-              <span className="text-slate-500">{c.clinicianType} · {(c.availability?.days || []).join(", ") || "—"}</span>
+              <span className="text-slate-500">{c.clinicianType} · {
+                (c.availability?.ranges || []).length
+                  ? c.availability.ranges.map((r: any) => `${r.day} ${r.from || ""}${r.to ? "–" + r.to : ""}`.trim()).join(", ")
+                  : ((c.availability?.days || []).join(", ") || "—")
+              }</span>
             </div>
           ))}
         </div>

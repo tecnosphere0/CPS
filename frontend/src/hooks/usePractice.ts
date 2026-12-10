@@ -12,11 +12,14 @@ export interface PracticeParams {
 }
 
 // ── GET: all practices (with optional filters e.g. { pcn: id })
-export const usePractices = (params: PracticeParams = {}): UseQueryResult<any, Error> =>
+// `enabled` lets callers skip the management-only list endpoint (e.g. the
+// clinician portal, whose role is 403'd on GET /api/clients/practice).
+export const usePractices = (params: PracticeParams = {}, enabled = true): UseQueryResult<any, Error> =>
   useQuery({
     placeholderData: keepPreviousData,
     queryKey: [...QK.PRACTICES, params],
     queryFn: () => practiceAPI.getAll(params).then((r: { data: any }) => r.data),
+    enabled,
   });
 
 // ── GET: single practice

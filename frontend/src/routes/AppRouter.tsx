@@ -58,6 +58,7 @@ const ClinicianDashboard = lazy(() => import("../pages/clinician/ClinicianDashbo
 const MyTimesheetPage = lazy(() => import("../pages/clinician/MyTimesheetPage"));
 const EnterMyHoursPage = lazy(() => import("../pages/clinician/EnterMyHoursPage"));
 const ApplyForLeavePage = lazy(() => import("../pages/clinician/ApplyForLeavePage"));
+const ClinicianAvailabilityPage = lazy(() => import("../pages/clinician/ClinicianAvailabilityPage"));
 const LeaveManagementPage = lazy(() => import("../pages/super-admin/LeaveManagement/LeaveManagementPage"));
 const ClinicianSupervisionPage = lazy(() => import("../pages/clinician/ClinicianSupervisionPage"));
 const RemoteSupervisionPage = lazy(() => import("../pages/clinician/RemoteSupervisionPage"));
@@ -226,6 +227,7 @@ const AppRouter = () => (
     <Route path="/portal/clinician" element={<P roles={CLINICIAN_ROLES}><ClinicianDashboard /></P>} />
     <Route path="/portal/clinician/my-timesheet" element={<P roles={CLINICIAN_ROLES}><MyTimesheetPage /></P>} />
     <Route path="/portal/clinician/enter-hours" element={<P roles={CLINICIAN_ROLES}><EnterMyHoursPage /></P>} />
+    <Route path="/portal/clinician/availability" element={<P roles={CLINICIAN_ROLES}><ClinicianAvailabilityPage /></P>} />
     <Route path="/portal/clinician/timesheet" element={<Navigate to="/portal/clinician/my-timesheet" replace />} />
     <Route path="/portal/clinician/apply-leave" element={<P roles={CLINICIAN_ROLES}><ApplyForLeavePage /></P>} />
     <Route path="/portal/clinician/leave-balance" element={<Navigate to="/portal/clinician" replace />} />

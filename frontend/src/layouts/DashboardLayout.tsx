@@ -62,8 +62,8 @@ const DashboardLayout = ({ children }: DashboardLayoutProps) => {
       />
 
       {/* Main content — transitions with sidebar width */}
-      <div 
-        className="flex-1 flex flex-col transition-all duration-[280ms] ease-[cubic-bezier(.4,0,.2,1)]"
+      <div
+        className="flex-1 flex flex-col min-w-0 transition-all duration-[280ms] ease-[cubic-bezier(.4,0,.2,1)]"
         style={{ marginLeft: `${ml}px` }}
       >
         <Header
