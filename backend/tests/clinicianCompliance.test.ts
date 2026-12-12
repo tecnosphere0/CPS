@@ -27,7 +27,7 @@ const daysFromNow = (n: number) => new Date(Date.now() + n * 86_400_000).toISOSt
 describe("Module 03 / Step 4 — compliance", () => {
   const origCron = process.env.CRON_SECRET;
   const CRON = "cps_test_cron_secret_32_characters_ok_123";
-  let sa = "", comp = "", clin = "", clinOtherId = "";
+  let sa = "", comp = "", clin = "", clinOtherId = "", clinOwnId = "";
 
   beforeAll(async () => {
     process.env.NODE_ENV = "test";
@@ -40,22 +40,39 @@ describe("Module 03 / Step 4 — compliance", () => {
     comp = (await login("training@coreprescribing.co.uk")).body.token;      // compliance_training
     clin = (await login("clinician@coreprescribing.co.uk")).body.token;
     clinOtherId = idOf(await (Clinician as any).create({ fullName: "Other Clin", clinicianType: "ip" }));
+    // A clinician record linked to the clinician login (for the self-upload RBAC tests).
+    const clinUser = await prisma.user.findFirst({ where: { email: "clinician@coreprescribing.co.uk" } });
+    clinOwnId = idOf(await (Clinician as any).create({ fullName: "Self Clin", clinicianType: "ip", user: clinUser!.id }));
   });
 
   afterAll(async () => { process.env.CRON_SECRET = origCron; await prisma.$disconnect(); });
 
-  it("CLN 04: % = approved/total mandatory; an EXPIRED approved doc counts as missing", async () => {
+  // §10 pt4 (review #2/#3): % is computed against the REQUIRED doc-type set (10 types),
+  // NOT merely the rows that exist. A single approved doc can never read as 100%.
+  it("CLN 04 (review #2): % is against the required set — one approved required doc is NOT 100%", async () => {
     const c = idOf(await (Clinician as any).create({ fullName: "Pct Clin", clinicianType: "pharmacist" }));
     await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "DBS", mandatory: true, status: "approved", expiryDate: daysFromNow(90) });
-    await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "Indemnity", mandatory: true, status: "missing" });
-    expect(await computeCompliancePercentage(c)).toBe(50);
-
-    // an approved-but-expired doc is NOT counted
-    await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "GPhC", mandatory: true, status: "approved", expiryDate: daysFromNow(-1) });
-    expect(await computeCompliancePercentage(c)).toBe(33); // 1 approved of 3 mandatory
+    expect(await computeCompliancePercentage(c)).toBe(10);   // 1 of 10 required types
+    await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "Indemnity", mandatory: true, status: "approved", expiryDate: daysFromNow(90) });
+    expect(await computeCompliancePercentage(c)).toBe(20);   // 2 of 10
+    expect(await computeCompliancePercentage(c)).toBeLessThan(100); // missing required → < 100%
   });
 
-  it("empty/new clinician (no mandatory docs) reads as 0% (pending), not 100% — flagged default", async () => {
+  it("CLN 04: an approved-but-EXPIRED required doc counts as MISSING (stays in denominator) → 0%", async () => {
+    const c = idOf(await (Clinician as any).create({ fullName: "Exp Pct", clinicianType: "ip" }));
+    await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "DBS", mandatory: true, status: "approved", expiryDate: daysFromNow(-1) });
+    expect(await computeCompliancePercentage(c)).toBe(0);
+  });
+
+  it("CLN 04 (review #3): a REJECTED required doc counts against the % (no longer excluded)", async () => {
+    const c = idOf(await (Clinician as any).create({ fullName: "Rej Pct", clinicianType: "ip" }));
+    await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "DBS", mandatory: true, status: "approved", expiryDate: daysFromNow(90) });
+    await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "GPhC", mandatory: true, status: "rejected" });
+    // DBS satisfied (1 of 10); the rejected GPhC is not satisfied and stays in the denominator.
+    expect(await computeCompliancePercentage(c)).toBe(10);
+  });
+
+  it("empty/new clinician (no docs) reads as 0% (pending), not 100% — flagged default", async () => {
     const c = idOf(await (Clinician as any).create({ fullName: "Empty Clin", clinicianType: "ip" }));
     expect(await computeCompliancePercentage(c)).toBe(0);
   });
@@ -64,9 +81,22 @@ describe("Module 03 / Step 4 — compliance", () => {
     const c = idOf(await (Clinician as any).create({ fullName: "Recalc Clin", clinicianType: "technician" }));
     await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "DBS", mandatory: true, status: "approved", expiryDate: daysFromNow(30) });
     const pct = await recalcCompliancePercentage(c);
-    expect(pct).toBe(100);
+    expect(pct).toBe(10);   // 1 of 10 required types
     const saved: any = await (Clinician as any).findById(c).lean();
-    expect(saved.compliancePercentage).toBe(100);
+    expect(saved.compliancePercentage).toBe(10);
+  });
+
+  it("review #1: a clinician cannot self-approve, flip mandatory, or set uploadedBy via upsert", async () => {
+    const res = await request(app)
+      .patch(`/api/clinicians/${clinOwnId}/compliance/new`)
+      .set("Authorization", bearer(clin))
+      .send({ docName: "DBS", docKey: "dbs", status: "approved", mandatory: false, uploadedBy: "attacker", expiryDate: daysFromNow(365) });
+    expect(res.status).toBe(200);
+    expect(res.body.doc.status).not.toBe("approved");          // never approved via upsert
+    expect(res.body.doc.mandatory).toBe(true);                 // clinician cannot flip mandatory
+    expect(String(res.body.doc.uploadedBy)).not.toBe("attacker"); // uploadedBy forced to self
+    const clinRec: any = await (Clinician as any).findById(clinOwnId).lean();
+    expect(Number(clinRec.compliancePercentage)).toBeLessThan(100); // self-upload can't reach 100%
   });
 
   it("CLN 04: compliance_training bulk upload links each doc to the correct clinician", async () => {
@@ -98,6 +128,21 @@ describe("Module 03 / Step 4 — compliance", () => {
     const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
     const dbs = docs.find((d: any) => d.docName === "DBS");
     expect(dbs.status).toBe("expired");
+
+    // Review #6 (AUTH 09): the system expiry run writes before/after audit entries.
+    const expireAudit = await prisma.auditLog.findFirst({
+      where: { action: "EXPIRE_CLINICIAN_COMPLIANCE_DOC" },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(expireAudit).toBeTruthy();
+    expect(expireAudit?.before).toBeTruthy();
+    expect(expireAudit?.after).toBeTruthy();
+    const recalcAudit = await prisma.auditLog.findFirst({
+      where: { action: "RECALC_COMPLIANCE_PERCENTAGE" },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(recalcAudit).toBeTruthy();
+    expect(recalcAudit?.after).toBeTruthy();
   });
 
   it("cron without the secret is rejected (401)", async () => {

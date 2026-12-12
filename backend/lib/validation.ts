@@ -457,6 +457,12 @@ export const setAvailabilitySchema = z.object({
   availability: z.object({
     days:  z.array(z.string().trim().max(10)).optional(),
     hours: z.union([z.number(), z.string()]).optional(),
+    // §10 pt9 (review #8) — per-day time ranges, provisional shape.
+    ranges: z.array(z.object({
+      day:  z.string().trim().max(10),
+      from: z.string().trim().max(5).optional(),
+      to:   z.string().trim().max(5).optional(),
+    })).optional(),
     notes: z.string().trim().max(1000).optional(),
   }).passthrough().optional(),
 }).passthrough();

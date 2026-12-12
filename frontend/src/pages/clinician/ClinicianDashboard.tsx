@@ -375,7 +375,10 @@ export default function ClinicianDashboard() {
 
   const { data: complianceData } = useClinicianCompliance(clinicianId);
 
-  const { data: practicesData } = usePractices();
+  // Clinicians are 403'd on the management practice-list endpoint; skip the
+  // fetch for them. Shift rows already carry practice_name, so names still resolve.
+  const isClinician = String(user?.role || "") === "clinician";
+  const { data: practicesData } = usePractices({}, !isClinician);
   const practiceMap = useMemo(() => buildPracticeNameMap(practicesData), [practicesData]);
 
   const allShifts: Shift[] = useMemo(() => {
@@ -502,7 +505,7 @@ export default function ClinicianDashboard() {
     <div className="space-y-6 pb-16 bg-slate-50 min-h-screen">
 
       {/* ── Hero Header ───────────────────────────────────── */}
-      <div className="bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-700 rounded-3xl px-8 py-10 text-white shadow-xl">
+      <div className="bg-gradient-to-r from-blue-600 via-blue-700 to-indigo-700 rounded-3xl px-5 py-8 sm:px-8 sm:py-10 text-white shadow-xl">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
           <div className="flex items-center gap-4">
             <div className="p-3 bg-white/20 backdrop-blur-sm rounded-2xl">

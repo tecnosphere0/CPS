@@ -124,7 +124,10 @@ describe("Module 02 — §10.7 document purge gate (OFF by default, inside GDPR 
 
   beforeAll(() => { process.env.CRON_SECRET = testCronSecret; });
   afterAll(() => {
-    process.env.CRON_SECRET = originalCronSecret;
+    // #12: if CRON_SECRET was unset originally, DELETE it (assigning `undefined` would store
+    // the literal string "undefined"); otherwise restore the original value.
+    if (originalCronSecret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = originalCronSecret;
     if (originalFlag === undefined) delete process.env.DOCUMENT_RETENTION_PURGE_ENABLED;
     else process.env.DOCUMENT_RETENTION_PURGE_ENABLED = originalFlag;
   });

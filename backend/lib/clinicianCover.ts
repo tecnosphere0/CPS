@@ -17,6 +17,9 @@ export interface CoverFilters {
   type?: string;        // technician | ip | pharmacist
   cppe?: string;        // enrolled | completed | exempt
   workstream?: string;  // SMR | EHCH | ...
+  from?: string;        // "HH:MM" — window start (CLN 11 time-range, §10 pt9)
+  to?: string;          // "HH:MM" — window end
+  ownerId?: string;     // Review #10 — scope to one ops_manager's own staff (createdBy)
 }
 
 function matchesCppe(c: any, want: string): boolean {
@@ -28,16 +31,62 @@ function matchesCppe(c: any, want: string): boolean {
   return true;
 }
 
+/** Parse "HH:MM" to minutes-since-midnight, or null if not a valid time. */
+function toMinutes(t?: string): number | null {
+  if (!t) return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(t).trim());
+  if (!m) return null;
+  const h = Number(m[1]), min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+
+/** Per-day availability ranges (§10 pt9 provisional shape): availability.ranges = [{day,from,to}]. */
+function availabilityRanges(c: any): Array<{ day: string; from: number; to: number }> {
+  const a = c?.availability || {};
+  const out: Array<{ day: string; from: number; to: number }> = [];
+  if (Array.isArray(a.ranges)) {
+    for (const r of a.ranges) {
+      const f = toMinutes(r?.from), t = toMinutes(r?.to);
+      if (r?.day && f != null && t != null) out.push({ day: lc(r.day), from: f, to: t });
+    }
+  }
+  return out;
+}
+
 /**
  * CLN 11 — available clinicians matching ALL supplied filters (AND). A clinician appears
- * only if every provided filter matches.
+ * only if every provided filter matches. Only ACTIVE clinicians are coverable (review #5:
+ * inactive + onboarding are excluded). When a day + time window (from/to) is supplied, a
+ * clinician matches only if one of their availability ranges for that day COVERS the window
+ * (review #8 / §10 pt9).
  */
 export async function coverSearch(f: CoverFilters): Promise<any[]> {
   let clinicians: any[] = await (Clinician as any).find({}).lean();
 
+  // Review #5 (CLN 11) — only active clinicians can provide cover.
+  clinicians = clinicians.filter((c) => lc(c.status) === "active");
+
+  // Review #10 — ops_manager own-staff scoping (createdBy) when an owner is supplied.
+  if (f.ownerId) clinicians = clinicians.filter((c) => String(c.createdBy || "") === String(f.ownerId));
+
   if (f.type) clinicians = clinicians.filter((c) => lc(c.clinicianType) === lc(f.type));
   if (f.cppe) clinicians = clinicians.filter((c) => matchesCppe(c, f.cppe!));
-  if (f.day)  clinicians = clinicians.filter((c) => (c.availability?.days || []).map(lc).includes(lc(f.day)));
+  if (f.day) {
+    const wantDay = lc(f.day);
+    const winFrom = toMinutes(f.from);
+    const winTo   = toMinutes(f.to);
+    const haveWindow = winFrom != null && winTo != null;
+    clinicians = clinicians.filter((c) => {
+      const legacyDays = (c.availability?.days || []).map(lc);
+      const ranges = availabilityRanges(c).filter((r) => r.day === wantDay);
+      const dayMatch = legacyDays.includes(wantDay) || ranges.length > 0;
+      if (!dayMatch) return false;
+      // §10 pt9 (review #8): a supplied time window requires a covering range on that day.
+      if (haveWindow) return ranges.some((r) => r.from <= (winFrom as number) && r.to >= (winTo as number));
+      return true;
+    });
+  }
 
   if (f.system || f.workstream) {
     const scopes: any[] = await (ClinicianScopeOfPractice as any).find({}).lean();

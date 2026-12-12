@@ -445,6 +445,7 @@ export const sidebarConfig: SidebarConfigType = {
       items: [
         { icon: "Clock",         label: "My Timesheet",     path: "/portal/clinician/my-timesheet" },
         { icon: "Timer",         label: "Log My Hours",    path: "/portal/clinician/enter-hours" },
+        { icon: "CalendarClock", label: "My Availability",  path: "/portal/clinician/availability" },
         { icon: "CalendarOff",   label: "Apply for Leave",  path: "/portal/clinician/apply-leave"  },
       ],
     },

@@ -12,7 +12,8 @@
     "db:deploy": "prisma migrate deploy && npm run backfill:email-hashes",
     "backfill:email-hashes": "tsx scripts/backfill-email-hashes.ts",
     "routes:matrix": "tsx scripts/route-matrix.ts",
-    "gdpr:anonymise": "tsx scripts/gdpr-anonymise.ts"
+    "gdpr:anonymise": "tsx scripts/gdpr-anonymise.ts",
+    "test:prepare-db": "tsx scripts/ci-prepare-test-db.ts"
   },
   "dependencies": {
     "@casl/ability": "^7.1.1",

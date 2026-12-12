@@ -79,9 +79,33 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
   try {
     const now = Date.now();
     const expired = await markExpiredComplianceDocs(now);
+
+    // Review #6 (AUTH 09): the scheduled job acts as a SYSTEM actor (no req.user), so each
+    // document it transitions to "expired" is recorded with a before/after audit entry.
+    for (const d of expired) {
+      await logAudit(req, "EXPIRE_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
+        resourceId: String(d._id ?? d.id),
+        clinician_id: String(d.clinician),
+        detail: `System expiry: "${d.docName || d.docKey || "document"}" marked expired for clinician ${d.clinician}`,
+        before: { status: "approved" },
+        after:  { status: "expired" },
+      });
+    }
+
     const reminders = await complianceReminders(now);
     const touched = new Set<string>(expired.map((d: any) => String(d.clinician)));
-    for (const cid of touched) await recalcCompliancePercentage(cid);
+    for (const cid of touched) {
+      const before: any = await (Clinician as any).findById(cid).lean();
+      const pct = await recalcCompliancePercentage(cid);
+      // Review #6 (AUTH 09): audit the system-driven %-recalc with before/after.
+      await logAudit(req, "RECALC_COMPLIANCE_PERCENTAGE", "Clinician", {
+        resourceId: String(cid),
+        clinician_id: String(cid),
+        detail: `System recalculated compliance % for clinician ${cid} after expiry sweep`,
+        before: { compliancePercentage: before?.compliancePercentage ?? null },
+        after:  { compliancePercentage: pct },
+      });
+    }
 
     // Reminder delivery (email) is Module 06/12's channel — here we only trigger/collect.
     return res.json({

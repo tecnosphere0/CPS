@@ -88,11 +88,38 @@ describe("Module 03 / Step 2 — clinician API", () => {
     expect(audit?.after).toBeTruthy();
   });
 
-  it("management can read a clinician profile (ops_manager + finance — §10 pt5/pt6 flagged default)", async () => {
+  it("review #10 / §10 pt6: ops_manager reads a clinician profile (200); finance is now excluded (403)", async () => {
     expect((await request(app).get(`/api/clinicians/${otherId}`).set("Authorization", bearer(ops))).status).toBe(200);
-    // §10 pt6 ASSUMPTION: config default says finance excluded, but the live reader still
-    // includes finance (enforcement deferred until pt6 is confirmed) — asserts current behaviour.
-    expect((await request(app).get(`/api/clinicians/${otherId}`).set("Authorization", bearer(fin))).status).toBe(200);
+    // §10 pt6 (provisional, now enforced): finance is NOT a clinician-profile reader → 403.
+    expect((await request(app).get(`/api/clinicians/${otherId}`).set("Authorization", bearer(fin))).status).toBe(403);
+    // finance is also excluded from the clinician LIST.
+    expect((await request(app).get(`/api/clinicians`).set("Authorization", bearer(fin))).status).toBe(403);
+  });
+
+  it("review #11 / §10 pt7: a clinician's OWN record omits isRestricted + restrictedClients", async () => {
+    const res = await request(app).get(`/api/clinicians/${ownId}`).set("Authorization", bearer(clin));
+    expect(res.status).toBe(200);
+    expect(res.body.clinician.isRestricted).toBeUndefined();
+    expect(res.body.clinician.restrictedClients).toBeUndefined();
+  });
+
+  it("review #10 / §10 pt5: the ops_manager clinician LIST is scoped to their own staff (createdBy)", async () => {
+    const ts = Date.now();
+    const opsMade = await request(app).post("/api/clinicians").set("Authorization", bearer(ops))
+      .send({ fullName: "Ops Made", email: `ops.made.${ts}@coreprescribing.co.uk`, clinicianType: "ip" });
+    expect(opsMade.status).toBe(201);
+    const opsMadeId = idOf(opsMade.body.clinician);
+
+    const saMade = await request(app).post("/api/clinicians").set("Authorization", bearer(sa))
+      .send({ fullName: "SA Made", email: `sa.made.${ts}@coreprescribing.co.uk`, clinicianType: "ip" });
+    expect(saMade.status).toBe(201);
+    const saMadeId = idOf(saMade.body.clinician);
+
+    const list = await request(app).get("/api/clinicians").set("Authorization", bearer(ops));
+    expect(list.status).toBe(200);
+    const ids = (list.body.clinicians || list.body.data || []).map((c: any) => idOf(c));
+    expect(ids).toContain(opsMadeId);        // ops sees the clinician it created
+    expect(ids).not.toContain(saMadeId);     // ops does NOT see another owner's clinician
   });
 
   it("CLN 12: is_restricted derived — flagged client shown; other client not listed (no block)", async () => {
