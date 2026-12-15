@@ -286,7 +286,8 @@ function ProfessionalListView({ shifts, canManage, isLoading, monthLabel, stats,
 
             {/* Shift rows */}
             {!isCol && (
-              <div className="border-t border-slate-100">
+              <div className="border-t border-slate-100 overflow-x-auto">
+                <div className="min-w-[540px]">
                 {/* Table header */}
                 <div className="grid grid-cols-[1fr_auto_auto_auto_auto] gap-4 px-5 py-2 bg-slate-50/60 border-b border-slate-100">
                   <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Date / Period</p>
@@ -370,6 +371,7 @@ function ProfessionalListView({ shifts, canManage, isLoading, monthLabel, stats,
                     </div>
                   );
                 })}
+                </div>
               </div>
             )}
           </div>
