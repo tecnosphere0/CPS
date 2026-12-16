@@ -122,13 +122,13 @@ export const authConfig = {
   returnTokenInBody: process.env.AUTH_RETURN_TOKEN_IN_BODY === "true",
 
   // ─── 3. RATE LIMITING & LOCKOUT (AUTH 05 / R7) ──────────────────────────
-  // Specification: Fewer than 5 failures in 15m = normal.
-  // From 5th failure on: captchaRequired=true.
-  // After further threshold (10 failures) or repeated invalid CAPTCHA: temporary 429 block.
+  // Specification (AUTH 05 / spec B1): Fewer than 5 failures in 15m = normal.
+  // From the 5th failure on: captchaRequired=true AND a temporary block is applied.
+  // (CAPTCHA and the temporary block share the same 5-failure threshold per spec.)
   rateLimiting: {
     windowMs: (parseInt(process.env.LOGIN_WINDOW_MINUTES || "15", 10)) * 60 * 1000, // 15 minutes (in spec)
     captchaThreshold: parseInt(process.env.LOGIN_CAPTCHA_THRESHOLD || "5", 10), // from 5th failure, CAPTCHA required
-    maxFailedAttempts: parseInt(process.env.LOGIN_MAX_FAILED_ATTEMPTS || "10", 10), // 10 failed attempts before 429 block
+    maxFailedAttempts: parseInt(process.env.LOGIN_MAX_FAILED_ATTEMPTS || "5", 10), // 5 failed attempts → CAPTCHA + temporary 429 block (spec B1)
     blockDurationMs: (parseInt(process.env.LOGIN_BLOCK_MINUTES || "15", 10)) * 60 * 1000, // provisional, CPS to confirm (Open Point 4)
     standardEndpointLimit: 100, // General requests per minute per IP
   },
