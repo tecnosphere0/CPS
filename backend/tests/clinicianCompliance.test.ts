@@ -114,6 +114,49 @@ describe("Module 03 / Step 4 — compliance", () => {
     expect((await (ClinicianComplianceDoc as any).find({ clinician: b }).lean())[0].docName).toBe("Indemnity");
   });
 
+  it("review (F2): renaming an APPROVED doc resets its approval (re-review required)", async () => {
+    const doc: any = await (ClinicianComplianceDoc as any).create({
+      clinician: clinOwnId, docName: "DBS", docKey: "dbs", status: "approved",
+      approvedBy: "some-admin", approvedAt: new Date().toISOString(),
+      fileUrl: "http://localhost:5000/uploads/own-dbs.pdf", mandatory: true, expiryDate: daysFromNow(365),
+    });
+    const res = await request(app)
+      .patch(`/api/clinicians/${clinOwnId}/compliance/${idOf(doc)}`)
+      .set("Authorization", bearer(clin))
+      .send({ docName: "NDA", docKey: "nda" });   // rename into another required type
+    expect(res.status).toBe(200);
+    expect(res.body.doc.status).toBe("uploaded");            // approval reset, pending re-review
+    expect(res.body.doc.approvedBy ?? null).toBeNull();      // approver cleared
+  });
+
+  it("review (F2 dedup): one physical doc cannot satisfy two required types", async () => {
+    const c = idOf(await (Clinician as any).create({ fullName: "Dedup Clin", clinicianType: "ip" }));
+    // A single document whose name matches one required type (DBS) and whose key matches
+    // another (NDA). It must count ONCE, not twice.
+    await (ClinicianComplianceDoc as any).create({
+      clinician: c, docName: "DBS", docKey: "NDA", status: "approved", expiryDate: daysFromNow(90), mandatory: true,
+    });
+    expect(await computeCompliancePercentage(c)).toBe(10);   // 1 of 10, not 20
+  });
+
+  it("review (F3): an arbitrary external fileUrl is rejected (400), not recorded as uploaded", async () => {
+    const res = await request(app)
+      .patch(`/api/clinicians/${clinOwnId}/compliance/new`)
+      .set("Authorization", bearer(clin))
+      .send({ docName: "Passport", fileUrl: "https://evil.example.com/steal.pdf" });
+    expect(res.status).toBe(400);
+  });
+
+  it("review (F3): bulk upload skips an item whose fileUrl is external", async () => {
+    const c = idOf(await (Clinician as any).create({ fullName: "Ext Bulk", clinicianType: "ip" }));
+    const res = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(comp)).send({
+      documents: [{ clinicianId: c, docName: "DBS", fileUrl: "https://evil.example.com/x.pdf" }],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.saved).toBe(0);
+    expect(res.body.results[0].ok).toBe(false);
+  });
+
   it("CLN 04: scheduled expiry cron marks expired, recalcs %, and raises reminders at an agreed point", async () => {
     const c = idOf(await (Clinician as any).create({ fullName: "Expiry Clin", clinicianType: "ip" }));
     await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "DBS", mandatory: true, status: "approved", expiryDate: daysFromNow(-1) }); // expired
@@ -189,22 +232,31 @@ describe("Module 03 / Step 4 — compliance", () => {
     });
 
     it("records a direct-to-blob URL via the metadata-record path (upsertDoc) + recalcs %", async () => {
-      const blobUrl = "https://acme.public.blob.vercel-storage.com/dbs-2b7f.pdf";
-      const res = await request(app)
-        .patch(`/api/clinicians/${c}/compliance/new`)
-        .set("Authorization", bearer(sa))
-        .send({ docName: "DBS", docKey: "dbs", mandatory: true, fileUrl: blobUrl, fileName: "dbs.pdf", expiryDate: daysFromNow(365) });
-      expect(res.status).toBe(200);
-      expect(res.body.doc.fileUrl).toBe(blobUrl);
-      expect(res.body.doc.status).toBe("uploaded");
-      expect(res.body.doc.bucket).toBe("blob");
+      // This exercises the blob-upload metadata path, which is only valid under the blob
+      // driver. Review F3 correctly rejects a *.blob.vercel-storage.com URL under the local
+      // driver (there it is an arbitrary external URL), so set the blob driver here to match
+      // the real direct-to-blob scenario this test covers.
+      process.env.STORAGE_DRIVER = "blob";
+      try {
+        const blobUrl = "https://acme.public.blob.vercel-storage.com/dbs-2b7f.pdf";
+        const res = await request(app)
+          .patch(`/api/clinicians/${c}/compliance/new`)
+          .set("Authorization", bearer(sa))
+          .send({ docName: "DBS", docKey: "dbs", mandatory: true, fileUrl: blobUrl, fileName: "dbs.pdf", expiryDate: daysFromNow(365) });
+        expect(res.status).toBe(200);
+        expect(res.body.doc.fileUrl).toBe(blobUrl);
+        expect(res.body.doc.status).toBe("uploaded");
+        expect(res.body.doc.bucket).toBe("blob");
 
-      const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
-      const saved = docs.find((d: any) => d.docName === "DBS");
-      expect(saved.fileUrl).toBe(blobUrl);
-      // the record went through upsertDoc, which recalcs the live % on the clinician
-      const clinRec: any = await (Clinician as any).findById(c).lean();
-      expect(typeof clinRec.compliancePercentage).toBe("number");
+        const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
+        const saved = docs.find((d: any) => d.docName === "DBS");
+        expect(saved.fileUrl).toBe(blobUrl);
+        // the record went through upsertDoc, which recalcs the live % on the clinician
+        const clinRec: any = await (Clinician as any).findById(c).lean();
+        expect(typeof clinRec.compliancePercentage).toBe("number");
+      } finally {
+        delete process.env.STORAGE_DRIVER;
+      }
     });
   });
 });

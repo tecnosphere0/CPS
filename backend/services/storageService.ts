@@ -223,4 +223,33 @@ export async function uploadBufferToStorage(
   };
 }
 
+/**
+ * F3 (review) — guard against an arbitrary external fileUrl being recorded as an
+ * uploaded document. A recorded fileUrl must point at a file WE stored:
+ *  - local disk driver: our own /uploads mount (STORAGE_BASE_URL or http://localhost:PORT/uploads);
+ *  - object-store driver: the configured blob/S3 host (or an explicit STORAGE_BASE_URL/BLOB_PUBLIC_BASE_URL).
+ * Any other (arbitrary/external) URL returns false and must be rejected by callers.
+ */
+export function isInternallyStoredUrl(fileUrl: unknown): boolean {
+  if (typeof fileUrl !== "string" || !fileUrl.trim()) return false;
+  const url = fileUrl.trim();
+  const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
+
+  if (driver === "blob" || driver === "vercel-blob" || driver === "s3") {
+    const base = String(process.env.BLOB_PUBLIC_BASE_URL || process.env.STORAGE_BASE_URL || "").trim();
+    if (base && url.startsWith(base.replace(/\/+$/, "") + "/")) return true;
+    try {
+      const host = new URL(url).host.toLowerCase();
+      return host.endsWith(".blob.vercel-storage.com") || host.endsWith(".amazonaws.com");
+    } catch {
+      return false;
+    }
+  }
+
+  // Local disk driver: accept ONLY our own uploads base (startsWith, not a loose "/uploads/" match).
+  const port = process.env.PORT || 5000;
+  const localBase = String(process.env.STORAGE_BASE_URL || `http://localhost:${port}/uploads`).replace(/\/+$/, "");
+  return url.startsWith(localBase + "/");
+}
+
 export default storageService;
