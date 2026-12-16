@@ -202,9 +202,18 @@ describe("Module 03 / Step 4 — compliance", () => {
   /* ── Large-file direct-to-Blob client-upload (serverless > ~4.5MB body limit) ── */
   describe("CLN 04 — direct-to-Blob upload token + metadata-record path", () => {
     const origDriver = process.env.STORAGE_DRIVER;
+    const origBlobBase = process.env.BLOB_PUBLIC_BASE_URL;
     let c = "";
-    beforeAll(async () => { c = idOf(await (Clinician as any).create({ fullName: "Blob Clin", clinicianType: "ip" })); });
-    afterAll(() => { if (origDriver === undefined) delete process.env.STORAGE_DRIVER; else process.env.STORAGE_DRIVER = origDriver; });
+    beforeAll(async () => {
+      c = idOf(await (Clinician as any).create({ fullName: "Blob Clin", clinicianType: "ip" }));
+      // F4: the object-store driver accepts ONLY the configured store base, so the deployment's
+      // store base must be set for a *.blob.vercel-storage.com URL to count as internal.
+      process.env.BLOB_PUBLIC_BASE_URL = "https://acme.public.blob.vercel-storage.com";
+    });
+    afterAll(() => {
+      if (origDriver === undefined) delete process.env.STORAGE_DRIVER; else process.env.STORAGE_DRIVER = origDriver;
+      if (origBlobBase === undefined) delete process.env.BLOB_PUBLIC_BASE_URL; else process.env.BLOB_PUBLIC_BASE_URL = origBlobBase;
+    });
 
     it("blob-upload-token requires authentication (401 without a token)", async () => {
       const res = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).send({ contentType: "application/pdf" });
