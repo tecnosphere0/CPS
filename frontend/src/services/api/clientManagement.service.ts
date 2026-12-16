@@ -37,7 +37,7 @@ export const pcnService = {
   updateClientFacing: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`/clients/pcn/${id}/client-facing`, data),
 
   updateRestricted: (id: string | number, clinicianIds: string[] | number[]): Promise<AxiosResponse> =>
-    apiClient.put(`/clients/pcn/${id}/restricted`, { clinicianIds }),
+    apiClient.patch(`/clients/pcn/${id}/restricted`, { clinicianIds }),
 };
 
 /* ══════════════════════════════════════════════════════════════════
@@ -51,7 +51,7 @@ export const practiceService = {
   delete:  (id: string | number): Promise<AxiosResponse> => apiClient.delete(`/clients/practice/${id}`),
 
   updateRestricted: (id: string | number, clinicianIds: string[] | number[]): Promise<AxiosResponse> =>
-    apiClient.put(`/clients/practice/${id}/restricted`, { clinicianIds }),
+    apiClient.patch(`/clients/practice/${id}/restricted`, { clinicianIds }),
 };
 
 /* ══════════════════════════════════════════════════════════════════
