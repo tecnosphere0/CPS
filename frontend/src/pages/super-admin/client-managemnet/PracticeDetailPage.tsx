@@ -872,6 +872,9 @@ export default function PracticeDetailPage() {
             >
               <RefreshCw size={15} />
             </button>
+            <Btn variant="ghost" size="sm" onClick={() => navigate(`/dashboard/contracts?client=${id}&clientType=Practice&clientName=${encodeURIComponent(practice.name || "")}`)}>
+              <FileCheck size={13} /> Contracts
+            </Btn>
             <Btn variant="ghost" size="sm" onClick={() => navigate(-1)}>
               <ArrowLeft size={13} /> Back
             </Btn>
