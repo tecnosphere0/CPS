@@ -1,0 +1,537 @@
+/**
+ * controllers/contractController.ts — Module 04 (Contract Management) API (Step 2).
+ *
+ * Builds on the Step 1 data model (models/Contract, models/ContractAdjustment) and the existing
+ * JSON `app_records` runtime layer. Cross-cutting rules applied on every route:
+ *   - RBAC (AUTH 06 / A-pt13): super_admin/director manage all; ops_manager scoped to OWN
+ *     contracts (createdBy); finance has NO contract-record access; clinician blocked. Route-level
+ *     allowRoles + requireContractManage enforce writes; reads are ownership-scoped here for ops.
+ *   - Validation (AUTH 14): Zod-validated upstream; the controller additionally refuses an unknown
+ *     client (client_id must be an existing PCN/Practice) before any write — nothing is saved.
+ *   - Audit (AUTH 09 / CON 11): every create/update/delete writes a before/after audit entry with
+ *     entity_id (logAudit) and appends a `contract`-type entry to the client's contact history.
+ *   - Money (A-money / CON 09): amounts are entered in pounds and stored as integer pence
+ *     (lib/money); reads return a `money` summary (pounds + formatted) alongside the pence fields.
+ *
+ * Every default enum / shape it relies on is a flagged working assumption — see config/contractConfig.ts.
+ */
+
+import { Request, Response } from "express";
+import Contract from "../models/Contract.js";
+import ContractAdjustment from "../models/ContractAdjustment.js";
+import ContactHistory from "../models/ContactHistory.js";
+import PCN from "../models/PCN.js";
+import Practice from "../models/Practice.js";
+import { logAudit } from "../middleware/auditLogger.js";
+import { normalizeId, createId } from "../lib/ids.js";
+import { poundsToPence, penceToPounds, formatPence } from "../lib/money.js";
+
+/* ── helpers ─────────────────────────────────────────────────────── */
+
+const norm = (v?: string): string => String(v || "").toLowerCase().trim();
+const isOps = (req: Request): boolean => norm((req as any).user?.role) === "ops_manager";
+const userId = (req: Request): string => String((req as any).user?._id || (req as any).user?.id || "");
+const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
+
+const resolveClientModel = (clientType: string): any =>
+  String(clientType) === "Practice" ? Practice : PCN;
+
+/** Load a PCN/Practice client by id (null if missing / invalid). */
+const loadClient = async (clientType: string, id: string): Promise<any | null> => {
+  try {
+    return await resolveClientModel(clientType).findById(id).lean();
+  } catch {
+    return null;
+  }
+};
+
+/** Copy any provided pounds money fields onto a target object as integer pence (A-money). */
+const applyMoney = (target: any, body: any): void => {
+  if (body.contractValue !== undefined) target.contractValuePence = poundsToPence(body.contractValue);
+  if (body.annualValue !== undefined) target.annualValuePence = poundsToPence(body.annualValue);
+  if (body.hourlyRate !== undefined) target.hourlyRatePence = poundsToPence(body.hourlyRate);
+  if (body.spendToDate !== undefined) target.spendToDatePence = poundsToPence(body.spendToDate);
+};
+
+/** Attach a pounds + formatted `money` summary to a contract for responses (CON 09). */
+const serializeContract = (c: any): any => {
+  if (!c) return c;
+  const currency = c.currency || "GBP";
+  return {
+    ...c,
+    money: {
+      currency,
+      contractValue: penceToPounds(c.contractValuePence),
+      annualValue: penceToPounds(c.annualValuePence),
+      hourlyRate: penceToPounds(c.hourlyRatePence),
+      spendToDate: penceToPounds(c.spendToDatePence),
+      contractValueFormatted: formatPence(c.contractValuePence, currency),
+      annualValueFormatted: formatPence(c.annualValuePence, currency),
+      hourlyRateFormatted: formatPence(c.hourlyRatePence, currency),
+      spendToDateFormatted: formatPence(c.spendToDatePence, currency),
+    },
+  };
+};
+
+/**
+ * Load a contract for a READ, applying ops_manager ownership scoping. Returns the raw contract,
+ * or null when it does not exist OR the ops_manager does not own it (hidden as 404 by the caller).
+ */
+const loadContractForRead = async (req: Request, id: any): Promise<any | null> => {
+  const normId = normalizeId(id);
+  if (!normId) return null;
+  const c = await Contract.findById(normId).lean();
+  if (!c) return null;
+  if (isOps(req) && String((c as any).createdBy || "") !== userId(req)) return null;
+  return c;
+};
+
+/** CON 11 — append a `contract`-type entry to the linked client's contact history (best-effort). */
+const addContractContactHistory = async (
+  req: Request,
+  contract: any,
+  subject: string,
+  notes = ""
+): Promise<void> => {
+  try {
+    if (!contract?.client || !contract?.clientType) return;
+    const now = new Date();
+    await ContactHistory.create({
+      entityType: contract.clientType, // "PCN" | "Practice"
+      entityId: contract.client,
+      type: "contract",
+      subject,
+      notes,
+      date: now,
+      time: now.toTimeString().slice(0, 5),
+      // @ts-ignore
+      createdBy: (req as any).user?._id,
+    });
+  } catch {
+    /* contact-history is a side-record; never block the contract write */
+  }
+};
+
+/* ── CON 01 / CON 05 / CON 09 — list + search/filter ─────────────── */
+
+export const listContracts = async (req: Request, res: Response) => {
+  try {
+    const q = req.query as any;
+    const filter: any = {};
+    if (String(q.includeInactive) !== "true") filter.isActive = true;
+    if (q.client) filter.client = String(q.client);
+    if (q.clientType) filter.clientType = String(q.clientType);
+    if (q.type) filter.contractType = String(q.type);
+    if (q.status) filter.status = String(q.status);
+    if (q.ownerUserId) filter.ownerUser = String(q.ownerUserId);
+    // ops_manager sees only contracts they own (A-pt13).
+    if (isOps(req)) filter.createdBy = userId(req);
+
+    let contracts = await Contract.find(filter).sort({ createdAt: -1 }).lean();
+
+    // Renewal window (CON 05): contracts whose renewalDate falls on/before now + N days.
+    if (q.renewalWithinDays) {
+      const days = Number(q.renewalWithinDays);
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() + days);
+      contracts = contracts.filter((c: any) => {
+        if (!c.renewalDate) return false;
+        const d = new Date(c.renewalDate);
+        return !isNaN(d.getTime()) && d.getTime() <= cutoff.getTime();
+      });
+    }
+
+    // Free-text search across the obvious identity fields.
+    if (q.search) {
+      const needle = String(q.search).toLowerCase();
+      contracts = contracts.filter((c: any) =>
+        [c.title, c.reference, c.clientName, c.service, c.contractType]
+          .filter(Boolean)
+          .some((v: any) => String(v).toLowerCase().includes(needle))
+      );
+    }
+
+    const total = contracts.length;
+
+    // Simple pagination (page/limit); defaults to the full scoped list.
+    const page = Math.max(1, Number(q.page) || 1);
+    const limit = q.limit ? Math.max(1, Number(q.limit)) : total || 1;
+    const start = (page - 1) * limit;
+    const pageItems = q.limit ? contracts.slice(start, start + limit) : contracts;
+
+    return res.json({ contracts: pageItems.map(serializeContract), total, page, limit });
+  } catch (err: any) {
+    console.error("listContracts ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to fetch contracts" });
+  }
+};
+
+/* ── CON 01 / 02 / 06 / 07 — get one (with children) ─────────────── */
+
+export const getContract = async (req: Request, res: Response) => {
+  try {
+    const contract = await loadContractForRead(req, req.params.id);
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+
+    const adjustments = await ContractAdjustment.find({ contract: contract._id })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    return res.json({
+      contract: serializeContract(contract),
+      adjustments,
+      requiredSkills: contract.requiredSkills || [],
+      documents: contract.contractDocuments || [],
+      // CON 08 — the suitability match (vs M03 clinician skills + restriction hard-block) is Step 6.
+      assignedClinicians: [],
+    });
+  } catch (err: any) {
+    console.error("getContract ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to fetch contract" });
+  }
+};
+
+/* ── CON 01 — create ─────────────────────────────────────────────── */
+
+export const createContract = async (req: Request, res: Response) => {
+  try {
+    const body = req.body as any;
+
+    // client_id must be an existing PCN/Practice — refuse an unknown client, save nothing.
+    const client = await loadClient(body.clientType, body.client);
+    if (!client) {
+      return res.status(400).json({ message: `Referenced ${body.clientType} client does not exist` });
+    }
+
+    const { contractValue, annualValue, hourlyRate, spendToDate, ...rest } = body;
+    const payload: any = {
+      ...rest,
+      clientName: client.name || "",
+      createdBy: (req as any).user._id,
+    };
+    applyMoney(payload, body);
+
+    const created = await Contract.create(payload);
+    const contract = await Contract.findById(created._id).lean();
+
+    await logAudit(req, "CREATE_CONTRACT", "Contract", {
+      resourceId: created._id,
+      detail: `Contract created: ${contract.title} (${contract.contractType} / ${contract.clientType})`,
+      before: null,
+      after: safeJson(contract),
+    });
+    await addContractContactHistory(req, contract, `Contract created: ${contract.title}`, contract.service || "");
+
+    return res.status(201).json({ contract: serializeContract(contract), message: "Contract created" });
+  } catch (err: any) {
+    console.error("createContract ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to create contract" });
+  }
+};
+
+/* ── CON 01 — edit ───────────────────────────────────────────────── */
+
+export const updateContract = async (req: Request, res: Response) => {
+  try {
+    const id = normalizeId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid contract id" });
+    const existing = await Contract.findById(id).lean();
+    if (!existing) return res.status(404).json({ message: "Contract not found" });
+
+    const body = req.body as any;
+    const { contractValue, annualValue, hourlyRate, spendToDate, ...rest } = body;
+    const set: any = { ...rest };
+    applyMoney(set, body);
+
+    // If the client link changes, re-validate existence and refresh the denormalised name.
+    if (body.client !== undefined || body.clientType !== undefined) {
+      const effectiveType = body.clientType || existing.clientType;
+      const effectiveClient = body.client || existing.client;
+      const client = await loadClient(effectiveType, effectiveClient);
+      if (!client) {
+        return res.status(400).json({ message: `Referenced ${effectiveType} client does not exist` });
+      }
+      set.clientName = client.name || "";
+    }
+
+    const updated = await Contract.findByIdAndUpdate(id, { $set: set }, { new: true }).lean();
+
+    await logAudit(req, "UPDATE_CONTRACT", "Contract", {
+      resourceId: id,
+      detail: `Contract updated: ${updated.title}`,
+      before: safeJson(existing),
+      after: safeJson(updated),
+    });
+    await addContractContactHistory(req, updated, `Contract updated: ${updated.title}`);
+
+    return res.json({ contract: serializeContract(updated), message: "Contract updated" });
+  } catch (err: any) {
+    console.error("updateContract ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to update contract" });
+  }
+};
+
+/* ── CON 01 — delete (soft) ──────────────────────────────────────── */
+
+export const deleteContract = async (req: Request, res: Response) => {
+  try {
+    const id = normalizeId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid contract id" });
+    const existing = await Contract.findById(id).lean();
+    if (!existing) return res.status(404).json({ message: "Contract not found" });
+
+    await Contract.findByIdAndUpdate(id, { $set: { isActive: false, status: "terminated" } }, { new: true });
+
+    await logAudit(req, "DELETE_CONTRACT", "Contract", {
+      resourceId: id,
+      detail: `Contract soft-deleted: ${existing.title}`,
+      before: safeJson(existing),
+      after: { isActive: false, status: "terminated" },
+    });
+    await addContractContactHistory(req, existing, `Contract terminated: ${existing.title}`);
+
+    return res.json({ message: "Contract deleted" });
+  } catch (err: any) {
+    console.error("deleteContract ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to delete contract" });
+  }
+};
+
+/* ── CON 02 — document repository ────────────────────────────────── */
+
+export const listContractDocuments = async (req: Request, res: Response) => {
+  try {
+    const contract = await loadContractForRead(req, req.params.id);
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+    return res.json({ documents: contract.contractDocuments || [] });
+  } catch (err: any) {
+    console.error("listContractDocuments ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to fetch contract documents" });
+  }
+};
+
+export const addContractDocument = async (req: Request, res: Response) => {
+  try {
+    const id = normalizeId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid contract id" });
+    const existing = await Contract.findById(id).lean();
+    if (!existing) return res.status(404).json({ message: "Contract not found" });
+
+    const body = req.body as any;
+    const doc = {
+      _id: createId(),
+      docName: body.docName,
+      docType: body.docType || "Other",
+      status: body.status || (body.fileUrl ? "uploaded" : "missing"),
+      fileUrl: body.fileUrl || "",
+      fileName: body.fileName || "",
+      mimeType: body.mimeType || "",
+      fileSize: body.fileSize ?? null,
+      expiryDate: body.expiryDate ?? null,
+      signingStatus: body.signingStatus || "unsent",
+      notes: body.notes || "",
+      // @ts-ignore
+      uploadedBy: (req as any).user._id,
+      uploadedAt: new Date(),
+    };
+
+    await Contract.findByIdAndUpdate(id, { $push: { contractDocuments: doc } }, { new: true });
+
+    await logAudit(req, "CONTRACT_DOCUMENT_ADD", "Contract", {
+      resourceId: id,
+      detail: `Contract document added: ${doc.docName}`,
+      before: null,
+      after: safeJson({ contractId: id, document: doc }),
+    });
+    await addContractContactHistory(req, existing, `Contract document added: ${doc.docName}`);
+
+    return res.status(201).json({ document: doc, message: "Document added" });
+  } catch (err: any) {
+    console.error("addContractDocument ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to add contract document" });
+  }
+};
+
+/**
+ * CON 02 — record that a user opened a contract document (who + when). Reuses the Module 02
+ * document-access-log pattern: appends to documentAccessLog[] and writes a best-effort audit entry.
+ */
+export const logContractDocumentAccess = async (req: Request, res: Response) => {
+  try {
+    const id = normalizeId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid contract id" });
+    const contract = await Contract.findById(id).lean();
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+
+    const documentId = String(req.params.docRef || "").trim();
+    if (!documentId) return res.status(400).json({ message: "documentId is required" });
+    const documentName = ((req.body as any)?.documentName && String((req.body as any).documentName).trim()) || "";
+
+    const entry = {
+      // @ts-ignore
+      user: (req as any).user._id,
+      // @ts-ignore
+      userName: (req as any).user.name || (req as any).user.fullName || "",
+      documentId,
+      documentName,
+      openedAt: new Date(),
+    };
+
+    await Contract.findByIdAndUpdate(id, { $push: { documentAccessLog: entry } }, { new: true });
+
+    // Best-effort audit; never blocks the open.
+    logAudit(req, "DOCUMENT_ACCESS", "Contract", {
+      resourceId: id,
+      detail: `Contract document opened: ${documentName || documentId}`,
+      after: { contractId: id, documentId, documentName },
+    }).catch(() => {});
+
+    return res.status(201).json({ message: "Document access logged", entry });
+  } catch (err: any) {
+    console.error("logContractDocumentAccess ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to log document access" });
+  }
+};
+
+/* ── CON 06 — mid-contract adjustments (base contract unchanged) ──── */
+
+export const listContractAdjustments = async (req: Request, res: Response) => {
+  try {
+    const contract = await loadContractForRead(req, req.params.id);
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+    const adjustments = await ContractAdjustment.find({ contract: contract._id })
+      .sort({ createdAt: -1 })
+      .lean();
+    return res.json({ adjustments });
+  } catch (err: any) {
+    console.error("listContractAdjustments ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to fetch adjustments" });
+  }
+};
+
+export const addContractAdjustment = async (req: Request, res: Response) => {
+  try {
+    const id = normalizeId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid contract id" });
+    const contract = await Contract.findById(id).lean();
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+
+    const body = req.body as any;
+    // amount: pence when basis=value (A-money), raw hours when basis=hours (A-pt7).
+    const amount = body.basis === "value" ? poundsToPence(body.amount) : Number(body.amount);
+    const adjustment = await ContractAdjustment.create({
+      contract: id,
+      type: body.type,
+      basis: body.basis,
+      amount: amount ?? 0,
+      adjustedSpendPence: poundsToPence(body.adjustedSpend) ?? 0,
+      startDate: body.startDate ?? null,
+      endDate: body.endDate ?? null,
+      reason: body.reason || "",
+      approvedBy: body.approvedBy ?? null,
+      createdBy: (req as any).user._id,
+    });
+
+    // NOTE: the base contract is intentionally NOT mutated — an adjustment is a separate,
+    // append-only record (CON 06). Rolling it into the contract's spend is a later step.
+
+    await logAudit(req, "CONTRACT_ADJUSTMENT_ADD", "Contract", {
+      resourceId: id,
+      detail: `Contract adjustment (${body.type}/${body.basis}) recorded`,
+      before: null,
+      after: safeJson({ contractId: id, adjustment }),
+    });
+    await addContractContactHistory(
+      req,
+      contract,
+      `Contract adjustment: ${body.type} (${body.basis})`,
+      body.reason || ""
+    );
+
+    return res.status(201).json({ adjustment, message: "Adjustment recorded" });
+  } catch (err: any) {
+    console.error("addContractAdjustment ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to record adjustment" });
+  }
+};
+
+/* ── CON 07 — required skills & experience ───────────────────────── */
+
+export const getRequiredSkills = async (req: Request, res: Response) => {
+  try {
+    const contract = await loadContractForRead(req, req.params.id);
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+    return res.json({
+      requiredSkills: contract.requiredSkills || [],
+      requiredSystems: contract.requiredSystems || [],
+      requiredExperience: contract.requiredExperience || "",
+      minClinicians: contract.minClinicians || 0,
+    });
+  } catch (err: any) {
+    console.error("getRequiredSkills ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to fetch required skills" });
+  }
+};
+
+export const setRequiredSkills = async (req: Request, res: Response) => {
+  try {
+    const id = normalizeId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid contract id" });
+    const existing = await Contract.findById(id).lean();
+    if (!existing) return res.status(404).json({ message: "Contract not found" });
+
+    const body = req.body as any;
+    const set: any = { requiredSkills: body.requiredSkills };
+    if (body.requiredSystems !== undefined) set.requiredSystems = body.requiredSystems;
+    if (body.requiredExperience !== undefined) set.requiredExperience = body.requiredExperience;
+    if (body.minClinicians !== undefined) set.minClinicians = body.minClinicians;
+
+    const updated = await Contract.findByIdAndUpdate(id, { $set: set }, { new: true }).lean();
+
+    await logAudit(req, "UPDATE_CONTRACT", "Contract", {
+      resourceId: id,
+      detail: `Contract required skills updated: ${updated.title}`,
+      before: safeJson({ requiredSkills: existing.requiredSkills }),
+      after: safeJson({ requiredSkills: updated.requiredSkills }),
+    });
+
+    return res.json({
+      contract: serializeContract(updated),
+      requiredSkills: updated.requiredSkills || [],
+      message: "Required skills updated",
+    });
+  } catch (err: any) {
+    console.error("setRequiredSkills ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to update required skills" });
+  }
+};
+
+/* ── CON 08 — suitable clinicians (ROUTE ONLY; matching is Step 6) ── */
+
+export const getSuitableClinicians = async (req: Request, res: Response) => {
+  try {
+    const contract = await loadContractForRead(req, req.params.id);
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+
+    // TODO (CON 08, Step 6): implement the suitability match — compare the required skills below
+    // against the Module 03 clinician skills/specialisms, score the gaps, and HARD-BLOCK any
+    // clinician restricted from this contract's client (lib/clinicianRestriction). This route is
+    // intentionally data-only for now; the matching algorithm is NOT half-built here.
+    return res.json({
+      contractId: contract._id,
+      requiredSkills: contract.requiredSkills || [],
+      requiredSystems: contract.requiredSystems || [],
+      requiredExperience: contract.requiredExperience || "",
+      minClinicians: contract.minClinicians || 0,
+      assignedClinicians: [],
+      suitable: [],
+      gaps: [],
+      matchingImplemented: false,
+      note:
+        "Suitability matching (vs Module 03 clinician skills + restriction hard-block) is implemented in Step 6. This endpoint currently returns the contract's requirements only.",
+    });
+  } catch (err: any) {
+    console.error("getSuitableClinicians ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to fetch suitable clinicians" });
+  }
+};

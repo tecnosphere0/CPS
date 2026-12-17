@@ -9,6 +9,18 @@ import { z } from "zod";
 import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
 import { validateDocumentFile } from "./documentPolicy.js";
+import {
+  CONTRACT_CLIENT_TYPES,
+  CONTRACT_TYPES,
+  CONTRACT_STATUSES,
+  CONTRACT_DOC_TYPES,
+  CONTRACT_DOC_STATUSES,
+  CONTRACT_DOCUSIGN_STATUSES,
+  CONTRACT_ADJUSTMENT_TYPES,
+  CONTRACT_ADJUSTMENT_BASES,
+  CONTRACT_SKILL_LEVELS,
+  CONTRACT_RENEWAL_PRESENTATION_STATUSES,
+} from "../config/contractConfig.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
 export const loginSchema = z.object({
@@ -1125,3 +1137,144 @@ export const createRoleSchema = z.object({
 export const roleKeyParamSchema = z.object({
   roleKey: z.string().trim().min(2).max(50),
 });
+
+
+/* ── MODULE 04: CONTRACT MANAGEMENT (CON 01–11) ─────────────────────
+ * Zod schemas for the contract API (Step 2). Every input is validated before
+ * any DB call (AUTH 14). Enum values come from config/contractConfig.ts, each a
+ * flagged working default pending Sir/CPS sign-off. Monetary amounts are entered
+ * in POUNDS here and converted to integer pence (lib/money) in the controller
+ * (A-money) — the stored fields carry the explicit `…Pence` suffix.
+ */
+
+/** CON 07 (A-pt8) — one structured required-skill entry { skill, experienceYears, level }. */
+export const contractRequiredSkillSchema = z.object({
+  skill: z.string().trim().min(1, "skill is required").max(150),
+  experienceYears: z.coerce.number().nonnegative("experienceYears must be ≥ 0").max(70).optional().default(0),
+  level: z.enum(CONTRACT_SKILL_LEVELS).optional(),
+});
+
+export const createContractSchema = z.object({
+  title: z.string().trim().min(1, "Contract title is required").max(255),
+  reference: z.string().trim().max(255).optional(),
+  clientType: z.enum(CONTRACT_CLIENT_TYPES, { message: "clientType must be PCN or Practice" }),
+  client: z.string().trim().min(1, "client is required").max(100),
+  contractType: z.enum(CONTRACT_TYPES, { message: "contractType must be ARRS, EA or Direct" }),
+  service: z.string().trim().max(255).optional(),
+  status: z.enum(CONTRACT_STATUSES).optional(),
+  startDate: z.string().trim().max(50).nullable().optional(),
+  endDate: z.string().trim().max(50).nullable().optional(),
+  renewalDate: z.string().trim().max(50).nullable().optional(),
+  renewalDiscussionDate: z.string().trim().max(50).nullable().optional(),
+  renewalTermMonths: z.coerce.number().int().nonnegative().max(600).optional(),
+  autoRenew: z.boolean().optional(),
+  renewalPresentationStatus: z.enum(CONTRACT_RENEWAL_PRESENTATION_STATUSES).optional(),
+  docusignStatus: z.enum(CONTRACT_DOCUSIGN_STATUSES).optional(),
+  currency: z.string().trim().max(10).optional(),
+  // money in POUNDS → converted to integer pence on write (lib/money)
+  contractValue: z.coerce.number().nonnegative().optional(),
+  annualValue: z.coerce.number().nonnegative().optional(),
+  hourlyRate: z.coerce.number().nonnegative().optional(),
+  spendToDate: z.coerce.number().nonnegative().optional(),
+  requiredSkills: z.array(contractRequiredSkillSchema).optional(),
+  requiredSystems: z.array(z.string().trim().max(100)).optional(),
+  requiredExperience: z.string().trim().max(2000).optional(),
+  minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
+  ownerUser: z.string().trim().max(100).nullable().optional(),
+  accountManager: z.string().trim().max(100).nullable().optional(),
+  reasonSecured: z.string().trim().max(2000).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export const updateContractSchema = z.object({
+  title: z.string().trim().min(1).max(255).optional(),
+  reference: z.string().trim().max(255).optional(),
+  clientType: z.enum(CONTRACT_CLIENT_TYPES, { message: "clientType must be PCN or Practice" }).optional(),
+  client: z.string().trim().min(1).max(100).optional(),
+  contractType: z.enum(CONTRACT_TYPES, { message: "contractType must be ARRS, EA or Direct" }).optional(),
+  service: z.string().trim().max(255).optional(),
+  status: z.enum(CONTRACT_STATUSES).optional(),
+  startDate: z.string().trim().max(50).nullable().optional(),
+  endDate: z.string().trim().max(50).nullable().optional(),
+  renewalDate: z.string().trim().max(50).nullable().optional(),
+  renewalDiscussionDate: z.string().trim().max(50).nullable().optional(),
+  renewalTermMonths: z.coerce.number().int().nonnegative().max(600).optional(),
+  autoRenew: z.boolean().optional(),
+  renewalPresentationStatus: z.enum(CONTRACT_RENEWAL_PRESENTATION_STATUSES).optional(),
+  docusignStatus: z.enum(CONTRACT_DOCUSIGN_STATUSES).optional(),
+  signedDate: z.string().trim().max(50).nullable().optional(),
+  currency: z.string().trim().max(10).optional(),
+  contractValue: z.coerce.number().nonnegative().optional(),
+  annualValue: z.coerce.number().nonnegative().optional(),
+  hourlyRate: z.coerce.number().nonnegative().optional(),
+  spendToDate: z.coerce.number().nonnegative().optional(),
+  requiredSkills: z.array(contractRequiredSkillSchema).optional(),
+  requiredSystems: z.array(z.string().trim().max(100)).optional(),
+  requiredExperience: z.string().trim().max(2000).optional(),
+  minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
+  ownerUser: z.string().trim().max(100).nullable().optional(),
+  accountManager: z.string().trim().max(100).nullable().optional(),
+  reasonSecured: z.string().trim().max(2000).optional(),
+  notes: z.string().trim().max(2000).optional(),
+  isActive: z.boolean().optional(),
+});
+
+/** CON 02/03 — a single repository document (inline on the contract). */
+export const contractDocumentSchema = z.object({
+  docName: z.string().trim().min(1, "docName is required").max(255),
+  docType: z.enum(CONTRACT_DOC_TYPES).optional(),
+  status: z.enum(CONTRACT_DOC_STATUSES).optional(),
+  fileUrl: z.string().trim().max(1000).optional(),
+  fileName: z.string().trim().max(255).optional(),
+  mimeType: z.string().trim().max(100).optional(),
+  fileSize: z.union([z.number(), z.string()]).optional(),
+  expiryDate: z.string().trim().max(50).nullable().optional(),
+  signingStatus: z.enum(CONTRACT_DOCUSIGN_STATUSES).optional(),
+  notes: z.string().trim().max(2000).optional(),
+}).superRefine((data, ctx) => {
+  // CON 02 / §10.7 — enforce allowed type + max size only when a file is attached.
+  if (data.fileName) {
+    for (const e of validateDocumentFile(data, { requireFileName: false })) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [e.field], message: e.message });
+    }
+  }
+});
+
+/** CON 02 — record that a user opened a contract document (reuses the M02 access-log shape). */
+export const contractDocumentAccessSchema = z.object({
+  documentName: z.string().trim().max(255).optional(),
+});
+
+/** CON 06 (A-pt7) — mid-contract adjustment. `amount` is POUNDS when basis=value, HOURS when basis=hours. */
+export const addContractAdjustmentSchema = z.object({
+  type: z.enum(CONTRACT_ADJUSTMENT_TYPES, { message: "type must be increase or decrease" }),
+  basis: z.enum(CONTRACT_ADJUSTMENT_BASES, { message: "basis must be hours or value" }),
+  amount: z.coerce.number({ message: "amount is required" }),
+  adjustedSpend: z.coerce.number().optional(), // POUNDS — resulting spend delta
+  startDate: z.string().trim().max(50).nullable().optional(),
+  endDate: z.string().trim().max(50).nullable().optional(),
+  reason: z.string().trim().max(2000).optional(),
+  approvedBy: z.string().trim().max(100).nullable().optional(),
+});
+
+/** CON 07 — set the contract's required skills (and related requirement fields). */
+export const setContractRequiredSkillsSchema = z.object({
+  requiredSkills: z.array(contractRequiredSkillSchema),
+  requiredSystems: z.array(z.string().trim().max(100)).optional(),
+  requiredExperience: z.string().trim().max(2000).optional(),
+  minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
+});
+
+/** CON 01/05/09 — list filters. */
+export const contractListQuerySchema = z.object({
+  client: z.string().trim().max(100).optional(),
+  clientType: z.enum(CONTRACT_CLIENT_TYPES).optional(),
+  type: z.enum(CONTRACT_TYPES).optional(),
+  status: z.enum(CONTRACT_STATUSES).optional(),
+  ownerUserId: z.string().trim().max(100).optional(),
+  renewalWithinDays: z.string().trim().regex(/^\d+$/, "renewalWithinDays must be a number").max(6).optional(),
+  search: z.string().trim().max(200).optional(),
+  includeInactive: z.string().trim().max(10).optional(),
+  page: z.string().trim().max(20).optional(),
+  limit: z.string().trim().max(20).optional(),
+}).passthrough();
