@@ -1,0 +1,97 @@
+/**
+ * config/contractConfig.ts — Module 04 (Contract Management) configuration.
+ *
+ * SINGLE editable source for the unsettled §10 / spec points Module 04 touches. Each value is
+ * a clearly-flagged AUTHORISED WORKING DEFAULT (Ali, option b) — NOT a signed CPS/Sir decision.
+ * Every default is labelled "ASSUMPTION — pending Sir/CPS confirmation" with its spec ref and
+ * is restated in the Step 1 report / PR description. Mirrors config/clinicianConfig.ts.
+ */
+
+/**
+ * A-pt3 [§6.1 / §10 pt3] — a contract belongs to ONE client, and that client is a PCN or a
+ * Practice (one contract → one client_id). ICB/Federation-level contracts are OUT OF SCOPE for
+ * this step. ASSUMPTION — pending Sir/CPS confirmation (A-pt3).
+ */
+export const CONTRACT_CLIENT_TYPES = ["PCN", "Practice"] as const;
+export type ContractClientType = (typeof CONTRACT_CLIENT_TYPES)[number];
+
+/**
+ * CON 01 — contract types. The shipped Module 02 client `contractType` uses ARRS | EA | Direct
+ * (models/PCN.ts, models/Practice.ts); adopted here for consistency.
+ * ASSUMPTION — pending Sir/CPS confirmation (CON 01 type list).
+ */
+export const CONTRACT_TYPES = ["ARRS", "EA", "Direct"] as const;
+export type ContractType = (typeof CONTRACT_TYPES)[number];
+
+/** Contract lifecycle status. `renewal_due` is derived from renewal_date + the alert windows. */
+export const CONTRACT_STATUSES = ["draft", "active", "renewal_due", "expired", "terminated"] as const;
+export type ContractStatus = (typeof CONTRACT_STATUSES)[number];
+
+/**
+ * CON 05 — renewal/alert lead times (days before renewal_date an alert is raised).
+ * ASSUMPTION — pending Sir/CPS confirmation (CON 05 alert timing).
+ */
+export const CONTRACT_RENEWAL_ALERT_DAYS = [90, 60, 30, 7] as const;
+
+/**
+ * CON 04 — renewal management defaults.
+ * ASSUMPTION — pending Sir/CPS confirmation (CON 04 renewal defaults).
+ */
+export const CONTRACT_DEFAULT_RENEWAL_TERM_MONTHS = 12;
+export const CONTRACT_DEFAULT_AUTO_RENEW = false;
+
+/** CON 10 — renewal presentation tracking status set. */
+export const CONTRACT_RENEWAL_PRESENTATION_STATUSES = ["not_started", "in_preparation", "presented", "complete"] as const;
+export type ContractRenewalPresentationStatus = (typeof CONTRACT_RENEWAL_PRESENTATION_STATUSES)[number];
+
+/**
+ * CON 02 — document repository (stored as the inline `contractDocuments[]` field on a contract;
+ * A-pt4: clinician/contract agreements are STORED DOCUMENTS, not signable contract records).
+ * ASSUMPTION — pending Sir/CPS confirmation (CON 02 doc-type list + file rules).
+ */
+export const CONTRACT_DOC_TYPES = [
+  "Signed Contract", "Variation", "Schedule", "Statement of Work", "NDA", "DPA", "Other",
+] as const;
+export type ContractDocType = (typeof CONTRACT_DOC_TYPES)[number];
+export const CONTRACT_DOC_ALLOWED_FILE_TYPES = ["pdf", "jpg", "jpeg", "png", "doc", "docx"] as const;
+export const CONTRACT_DOC_MAX_FILE_MB = 25;
+export const CONTRACT_DOC_STATUSES = ["missing", "uploaded", "sent_for_signing", "signed", "expired"] as const;
+export type ContractDocStatus = (typeof CONTRACT_DOC_STATUSES)[number];
+
+/**
+ * CON 03 — DocuSign signing status set (the envelope lifecycle). The signing INTEGRATION
+ * (envelope creation, status webhooks) is a LATER step; Step 1 only reserves the shape.
+ * ASSUMPTION — pending Sir/CPS confirmation (CON 03 provider/account) — integration deferred.
+ */
+export const CONTRACT_DOCUSIGN_STATUSES = ["unsent", "sent", "completed", "declined", "voided"] as const;
+export type ContractDocusignStatus = (typeof CONTRACT_DOCUSIGN_STATUSES)[number];
+export const CONTRACT_SIGNING_PROVIDER = (process.env.CONTRACT_SIGNING_PROVIDER || "docusign") as string;
+
+/**
+ * CON 06 [A-pt7 / §10 pt7] — mid-contract adjustment shape, held on the ContractAdjustment
+ * child: { type, basis, amount, startDate, endDate, reason, approvedBy, adjustedSpend }.
+ * ASSUMPTION — pending Sir/CPS confirmation (A-pt7).
+ */
+export const CONTRACT_ADJUSTMENT_TYPES = ["increase", "decrease"] as const;
+export type ContractAdjustmentType = (typeof CONTRACT_ADJUSTMENT_TYPES)[number];
+export const CONTRACT_ADJUSTMENT_BASES = ["hours", "value"] as const;
+export type ContractAdjustmentBasis = (typeof CONTRACT_ADJUSTMENT_BASES)[number];
+
+/**
+ * CON 07 [A-pt8 / §10 pt8] — required skills = structured list { skill, experienceYears, level }
+ * on the contract; skill NAMES reuse the Module 03 specialisms vocabulary (currently free-text).
+ * `level` competency band below is a flagged default.
+ * ASSUMPTION — pending Sir/CPS confirmation (A-pt8 skill shape + level band + taxonomy source).
+ */
+export const CONTRACT_SKILL_LEVELS = ["junior", "experienced", "expert"] as const;
+export type ContractSkillLevel = (typeof CONTRACT_SKILL_LEVELS)[number];
+export const CONTRACT_SKILLS_SOURCE: "contract_record" | "clinician_taxonomy" = "contract_record";
+
+/**
+ * CON 09 [A-pt2 / §6.2 build note] — the CONTRACT record is the SOURCE OF TRUTH for value/spend;
+ * the M02 PCN/Practice inline contract fields are referenced/derived, NOT duplicated or migrated
+ * (M02 writers are not modified in this step). Monetary values are integer pence (see lib/money).
+ * ASSUMPTION — pending Sir/CPS confirmation (A-pt2 source of truth; A-money units).
+ */
+export const CONTRACT_VALUE_SOURCE: "contract_record" | "client_record" = "contract_record";
+export const CONTRACT_CURRENCY = "GBP";
