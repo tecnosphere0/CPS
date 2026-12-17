@@ -450,6 +450,7 @@ export default function ICBDetailPage() {
         onEditContact={(c: any) => setContactModal(c)}
         onDeleteContact={(cid?: string) => { if (cid) deleteContact(cid); }}
         onMassEmail={() => setMassEmail(true)}
+        Btn={Btn}
       />
     ),
     federations: <FederationsPanel />,

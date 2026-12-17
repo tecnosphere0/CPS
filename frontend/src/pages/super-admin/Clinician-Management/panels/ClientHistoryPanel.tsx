@@ -164,7 +164,7 @@ export default function ClientHistoryPanel({ clinicianId, canManage, pcns = [], 
             </>
           }
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <FormField label="PCN"      value={form.pcnId || ""}      onChange={(v: string) => setForm((f) => ({ ...f, pcnId: v, practiceId: v ? "" : f.practiceId }))} options={pcnOpts} />
             <FormField label="Practice" value={form.practiceId || ""} onChange={(v: string) => setForm((f) => ({ ...f, practiceId: v, pcnId: v ? "" : f.pcnId }))} options={practiceOpts} />
             <FormField label="Role"          value={form.role || ""}         onChange={(v: string) => setForm((f) => ({ ...f, role: v }))} />

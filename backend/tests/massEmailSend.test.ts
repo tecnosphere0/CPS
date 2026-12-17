@@ -145,4 +145,59 @@ describe("Module 02 / CLI 06: mass-email real send (object recipients + mocked t
       .send({ subject: "x", body: "y", recipients: [{ name: "No Email" }] });
     expect(res.status).toBe(400);
   });
+
+  // ── Review F8: true send status + per-recipient history granularity ───────────
+  it("F8: a recipient whose send FAILS is recorded as failed, not sent (partial batch)", async () => {
+    // First recipient's send throws; second succeeds.
+    sendMail.mockImplementationOnce(async () => { throw new Error("smtp down"); });
+
+    const res = await request(app).post(`/api/clients/icb/${icbId}/mass-email`)
+      .set("Authorization", bearer(adminToken))
+      .send({
+        subject: "F8 partial batch",
+        body: "<p>hello</p>",
+        recipients: [
+          { name: "Fail One", email: "fail@example.com" },
+          { name: "Ok Two", email: "ok@example.com" },
+        ],
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.sentCount).toBe(1);
+    expect(res.body.failedCount).toBe(1);
+    expect(res.body.message).toMatch(/1 failed/i);
+
+    const hist = await request(app).get(`/api/clients/icb/${icbId}/history`).set("Authorization", bearer(adminToken));
+    const entry = (hist.body.logs || []).find((l: any) => l.isMassEmail && /F8 partial batch/.test(l.subject));
+    expect(entry).toBeDefined();
+    const failed = entry.recipients.find((r: any) => r.email === "fail@example.com");
+    const ok = entry.recipients.find((r: any) => r.email === "ok@example.com");
+    expect(failed.status).toBe("failed");   // previously would have been recorded as sent
+    expect(ok.status).toBe("sent");
+    expect(entry.emailTracking.sent).toBe(true);      // at least one succeeded
+    expect(entry.emailTracking.sentCount).toBe(1);
+    expect(entry.emailTracking.failedCount).toBe(1);
+  });
+
+  it("F8: when ALL recipients fail, the entry is NOT marked sent", async () => {
+    sendMail.mockImplementationOnce(async () => { throw new Error("smtp down"); });
+
+    const res = await request(app).post(`/api/clients/icb/${icbId}/mass-email`)
+      .set("Authorization", bearer(adminToken))
+      .send({
+        subject: "F8 all failed",
+        body: "<p>hello</p>",
+        recipients: [{ name: "Only One", email: "only@example.com" }],
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.sentCount).toBe(0);
+    expect(res.body.failedCount).toBe(1);
+
+    const hist = await request(app).get(`/api/clients/icb/${icbId}/history`).set("Authorization", bearer(adminToken));
+    const entry = (hist.body.logs || []).find((l: any) => l.isMassEmail && /F8 all failed/.test(l.subject));
+    expect(entry).toBeDefined();
+    expect(entry.emailTracking.sent).toBe(false);     // nothing delivered → not "sent"
+    expect(entry.recipients[0].status).toBe("failed");
+  });
 });
