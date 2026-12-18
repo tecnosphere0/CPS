@@ -172,6 +172,7 @@ describe("Module 04 / Step 6 — CON 08 suitable clinicians", () => {
   it("CON 09: finance summary exposes the annual value + spend data (A-pt11 both figures)", async () => {
     const res = await request(app).get(`/api/contracts/${contractId}/finance-summary`).set("Authorization", bearer(sa));
     expect(res.status).toBe(200);
+    expect(res.body.moneyUnit).toBe("pence"); // §10 Q2 — unit stated on the money response
     expect(res.body.annualValuePence).toBe(12_000_000); // £120,000 → pence
     expect(res.body.annualValue).toBe(120000);
     expect(res.body).toHaveProperty("adjustedSpendTotalPence");

@@ -30,6 +30,7 @@ import { logAudit } from "../middleware/auditLogger.js";
 import { normalizeId, createId } from "../lib/ids.js";
 import { poundsToPence, penceToPounds, formatPence } from "../lib/money.js";
 import { isRestrictedAtEntity } from "../lib/clinicianRestriction.js";
+import { CONTRACT_MONEY_UNIT } from "../config/contractConfig.js";
 
 /* ── helpers ─────────────────────────────────────────────────────── */
 
@@ -86,6 +87,11 @@ const serializeContract = (c: any): any => {
     ...c,
     money: {
       currency,
+      // §10 Q2 — money is stored as INTEGER PENCE internally; the unit is stated on every money
+      // response. The `*Pence` fields are integer pence; the plain fields are the pounds equivalent
+      // (converted at this API boundary for comparison with M02/M09 plain-number money).
+      unit: CONTRACT_MONEY_UNIT,
+      storedAs: "integer_pence",
       contractValue: penceToPounds(c.contractValuePence),
       annualValue: penceToPounds(c.annualValuePence),
       hourlyRate: penceToPounds(c.hourlyRatePence),
@@ -694,6 +700,9 @@ export const getContractFinanceSummary = async (req: Request, res: Response) => 
     return res.json({
       contractId: contract._id,
       currency,
+      // §10 Q2 — every money figure here is INTEGER PENCE (the `*Pence` fields); the plain fields are
+      // the pounds equivalent, converted at this boundary for M09/M13 which use plain-number money.
+      moneyUnit: CONTRACT_MONEY_UNIT,
       annualValuePence: contract.annualValuePence ?? null,
       annualValue: penceToPounds(contract.annualValuePence),
       annualValueFormatted: formatPence(contract.annualValuePence, currency),

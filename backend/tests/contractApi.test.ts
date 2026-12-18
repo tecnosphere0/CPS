@@ -114,6 +114,8 @@ describe("Module 04 / Step 2 — contract API", () => {
     expect(res.body.contract.contractValuePence).toBe(100050); // £1000.50 → 100050p
     expect(res.body.contract.hourlyRatePence).toBe(5500);
     expect(res.body.contract.money.contractValue).toBe(1000.5);
+    expect(res.body.contract.money.unit).toBe("pence"); // §10 Q2 — unit stated on every money response
+    expect(res.body.contract.money.storedAs).toBe("integer_pence");
     expect(res.body.contract.clientName).toBe("Contract Test PCN");
   });
 
