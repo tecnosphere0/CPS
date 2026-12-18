@@ -77,4 +77,25 @@ describe("Module 04 / §10 pt2 — contract is the single source of truth", () =
     // the client record itself is still NOT a source of truth for the type
     expect(after.body.pcn.contractType || "").toBe("");
   });
+
+  it("the PCN LIST view shows contract type/dates repointed from the contracts store", async () => {
+    const list = await request(app).get("/api/clients/pcn").set("Authorization", bearer(sa));
+    expect(list.status).toBe(200);
+    const mine = (list.body.pcns || []).find((p: any) => idOf(p) === pcnId);
+    expect(mine).toBeTruthy();
+    // original column still present (prior behaviour preserved) + now filled from the contract
+    expect(mine.contractType).toBe("ARRS");
+    expect(mine.contractRenewalDate).toBeTruthy();
+    expect(mine.activeContract?.source).toBe("contracts");
+  });
+
+  it("the rate-summary view shows contract type/dates from contracts, hourly rate from the client", async () => {
+    const res = await request(app).get("/api/clients/pcn/rate-history/summary").set("Authorization", bearer(sa));
+    expect(res.status).toBe(200);
+    const row = (res.body.clients || []).find((c: any) => idOf(c) === pcnId);
+    expect(row).toBeTruthy();
+    expect(row.contractType).toBe("ARRS"); // from the contracts store
+    expect(row.contractRenewalDate).toBeTruthy();
+    expect(row).toHaveProperty("hourlyRate"); // still sourced from the client record
+  });
 });

@@ -59,17 +59,21 @@ const loadClient = async (clientType: string, id: string): Promise<any | null> =
  * the newest non-deleted contract is returned so a draft/renewal is still surfaced. Returns null
  * when the client has no contract yet.
  */
-export const getActiveContractForClient = async (
-  clientType: string,
-  clientId: string
-): Promise<any | null> => {
-  if (!clientType || !clientId) return null;
-  const all = await Contract.find({ client: String(clientId), clientType: String(clientType) }).lean();
-  const live = (all || []).filter((c: any) => c.isActive !== false);
+const byStartDesc = (a: any, b: any): number => {
+  const t = (c: any) => (c.startDate ? new Date(c.startDate).getTime() : 0);
+  return t(b) - t(a);
+};
+
+/** Pick the active contract from a set for ONE client (documented rule), or null. */
+const pickActiveContract = (contracts: any[]): any | null => {
+  const live = (contracts || []).filter((c: any) => c.isActive !== false);
   if (live.length === 0) return null;
-  const byStart = (c: any) => (c.startDate ? new Date(c.startDate).getTime() : 0);
-  const active = live.filter((c: any) => String(c.status) === "active").sort((a: any, b: any) => byStart(b) - byStart(a));
-  const chosen = active[0] || live.sort((a: any, b: any) => byStart(b) - byStart(a))[0];
+  const active = live.filter((c: any) => String(c.status) === "active").sort(byStartDesc);
+  return active[0] || [...live].sort(byStartDesc)[0] || null;
+};
+
+/** Compact "active contract" view for Module 02 to display. */
+const toActiveContractView = (chosen: any): any | null => {
   if (!chosen) return null;
   return {
     id: chosen._id,
@@ -83,6 +87,41 @@ export const getActiveContractForClient = async (
     documents: chosen.contractDocuments || [],
     source: "contracts", // §10 pt2 — read from the Module 04 contracts store, not the client record
   };
+};
+
+export const getActiveContractForClient = async (
+  clientType: string,
+  clientId: string
+): Promise<any | null> => {
+  if (!clientType || !clientId) return null;
+  const all = await Contract.find({ client: String(clientId), clientType: String(clientType) }).lean();
+  return toActiveContractView(pickActiveContract(all || []));
+};
+
+/**
+ * §10 pt2 — batch variant for LIST / hierarchy / rate-summary views: ONE scan, then the active
+ * contract per client. Returns a Map keyed by client id → active-contract view (absent when a
+ * client has no contract). Avoids an N+1 of getActiveContractForClient across a list.
+ */
+export const getActiveContractsForClients = async (
+  clientType: string,
+  clientIds: string[]
+): Promise<Map<string, any>> => {
+  const out = new Map<string, any>();
+  const ids = Array.from(new Set((clientIds || []).map((x) => String(x)).filter(Boolean)));
+  if (ids.length === 0) return out;
+  const all = await Contract.find({ clientType: String(clientType), client: { $in: ids } as any }).lean();
+  const byClient = new Map<string, any[]>();
+  for (const c of (all || []) as any[]) {
+    const k = String(c.client);
+    if (!byClient.has(k)) byClient.set(k, []);
+    byClient.get(k)!.push(c);
+  }
+  for (const id of ids) {
+    const view = toActiveContractView(pickActiveContract(byClient.get(id) || []));
+    if (view) out.set(id, view);
+  }
+  return out;
 };
 
 /**

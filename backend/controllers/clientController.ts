@@ -22,7 +22,7 @@ import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
 import { generatePayloadHash } from '../integrations/hubspot/hubspot.mapping.js';
 import { syncClientToXero } from '../lib/xeroSync.js';
-import { getActiveContractForClient } from './contractController.js';
+import { getActiveContractForClient, getActiveContractsForClients } from './contractController.js';
 
 // §10 pt2 ONE-SOURCE-OF-TRUTH (confirmed 16 Dec): the Module 04 `contracts` store is the ONLY place
 // for contract TYPE, DATES and DOCUMENTS. Module 02 (PCN/Practice) no longer persists these — the
@@ -37,6 +37,25 @@ const MIGRATED_PCN_CONTRACT_FIELDS = [
 ];
 const MIGRATED_PRACTICE_CONTRACT_FIELDS = ["contractType", "contractSignedDate", "contractDocuments"];
 const stripKeys = (obj: any, keys: string[]) => { for (const k of keys) if (obj) delete obj[k]; return obj; };
+
+/**
+ * §10 pt2 — overlay the ACTIVE contract (from the contracts store) back onto a client record using
+ * the ORIGINAL client field names, so list / hierarchy / rate-summary views show the SAME contract
+ * info they showed before the fields moved out of Module 02. No columns dropped, no new UI; hourly
+ * rate + rate history are untouched (they stay on the client until M09). `view` may be undefined
+ * (client has no contract) — then the fields stay as they are (empty).
+ */
+const overlayClientContractFields = (record: any, view: any): any => {
+  if (!record || !view) return record;
+  record.contractType        = view.contractType ?? record.contractType ?? "";
+  record.contractStartDate   = view.startDate    ?? null;
+  record.contractRenewalDate = view.renewalDate  ?? null;
+  record.contractExpiryDate  = view.endDate      ?? null;
+  record.contractSignedDate  = view.signedDate   ?? null;
+  if (Array.isArray(view.documents)) record.contractDocuments = view.documents;
+  record.activeContract      = view; // also expose the structured view for newer consumers
+  return record;
+};
 
 export async function ensureContactIds(entityId: any, entity: any, Model: any, entityType: string) {
   const buckets = ['contacts', 'decisionMakers', 'financeContacts', 'localDecisionMakers'];
@@ -784,6 +803,11 @@ export const getHierarchy = async (req: Request, res: Response) => {
         .sort({ name: 1 }).lean(),
     ]);
 
+    // §10 pt2 — practice contractType now lives in the contracts store; overlay each practice's
+    // active contract so the hierarchy shows the same contract type as before.
+    const hierPracticeContracts = await getActiveContractsForClients("Practice", practices.map((p: any) => String(p._id)));
+    for (const p of practices) overlayClientContractFields(p, hierPracticeContracts.get(String(p._id)));
+
     const fedMapById   = {};
     const fedMapByName = {};
     for (const f of federationsRaw) {
@@ -894,6 +918,11 @@ export const getPCNs = async (req: Request, res: Response) => {
       return { ...pcn, federation };
     });
 
+    // §10 pt2 — contract type/dates now live in the contracts store; overlay each PCN's active
+    // contract so the list shows the same contract info as before.
+    const pcnContracts = await getActiveContractsForClients("PCN", pcns.map((p: any) => String(p._id)));
+    for (const p of pcns) overlayClientContractFields(p, pcnContracts.get(String(p._id)));
+
     res.json({ pcns: sortOwnFirst(pcns, req) });
   } catch (err) {
     // @ts-ignore
@@ -928,11 +957,20 @@ export const getICBById = async (req: Request, res: Response) => {
         .select("name odsCode fte contractType annualSpend pcn icb").lean(),
     ]);
 
+    // §10 pt2 — contract type/dates live in the contracts store; overlay the active contract onto
+    // the PCNs and direct practices so the ICB view shows the same contract info as before.
+    const icbPcnContracts = await getActiveContractsForClients("PCN", pcnsRaw.map((p: any) => String(p._id)));
+    for (const p of pcnsRaw) overlayClientContractFields(p, icbPcnContracts.get(String(p._id)));
+    const icbDirectContracts = await getActiveContractsForClients("Practice", directPractices.map((p: any) => String(p._id)));
+    for (const p of directPractices) overlayClientContractFields(p, icbDirectContracts.get(String(p._id)));
+
     const practicesByPCN: Record<string, any[]> = {};
     if (pcnsRaw.length > 0) {
       // @ts-ignore
       const allPractices = await Practice.find({ pcn: { $in: pcnsRaw.map(p => p._id) }, isActive: true })
         .select("name odsCode fte contractType annualSpend pcn").lean();
+      const nestedContracts = await getActiveContractsForClients("Practice", allPractices.map((p: any) => String(p._id)));
+      for (const p of allPractices) overlayClientContractFields(p, nestedContracts.get(String(p._id)));
       for (const pr of allPractices) {
         const key = String(pr.pcn);
         if (!practicesByPCN[key]) practicesByPCN[key] = [];
@@ -1551,7 +1589,9 @@ export const getPCNRollup = async (req: Request, res: Response) => {
     const avgCompliance = complianceByPractice.length
       // @ts-ignore
       ? Math.round(complianceByPractice.reduce((s, p) => s + p.score, 0) / complianceByPractice.length) : 0;
-    res.json({ pcn, practices, rollup: { practiceCount: practices.length, avgCompliance, complianceByPractice, hourlyRate: pcn.hourlyRate, contractStartDate: pcn.contractStartDate } });
+    // §10 pt2 — contract start date now lives in the contracts store; hourly rate stays on the PCN.
+    const rollupContract = await getActiveContractForClient("PCN", String(pcn._id));
+    res.json({ pcn, practices, rollup: { practiceCount: practices.length, avgCompliance, complianceByPractice, hourlyRate: pcn.hourlyRate, contractStartDate: rollupContract?.startDate ?? null } });
   } catch (err) {
     res.status(500).json({ message: "Failed to generate rollup report" });
   }
@@ -1577,14 +1617,17 @@ export const getPCNRateHistory = async (req: Request, res: Response) => {
       (a, b) => new Date(b.changedAt) - new Date(a.changedAt)
     );
 
+    // §10 pt2 — contract type/dates come from the contracts store; hourly rate + history stay here.
+    const rateContract = await getActiveContractForClient("PCN", String(pcn._id));
+
     res.json({
       entityName: pcn.name,
       current: {
         hourlyRate:          pcn.hourlyRate,
-        contractType:        pcn.contractType,
-        contractStartDate:   pcn.contractStartDate,
-        contractRenewalDate: pcn.contractRenewalDate,
-        contractExpiryDate:  pcn.contractExpiryDate,
+        contractType:        rateContract?.contractType ?? "",
+        contractStartDate:   rateContract?.startDate ?? null,
+        contractRenewalDate: rateContract?.renewalDate ?? null,
+        contractExpiryDate:  rateContract?.endDate ?? null,
       },
       history,
     });
@@ -1611,6 +1654,10 @@ export const getAllPCNRateSummary = async (req: Request, res: Response) => {
       .sort({ name: 1 })
       .lean();
 
+    // §10 pt2 — contract type/dates come from the contracts store (one scan); hourly rate + history
+    // stay on the PCN. Batch-resolve each PCN's active contract.
+    const rateContracts = await getActiveContractsForClients("PCN", pcns.map((p: any) => String(p._id)));
+
     // @ts-ignore
     const summary = pcns.map((pcn) => {
       const history = [...(pcn.hourlyRateHistory || [])].sort(
@@ -1618,16 +1665,17 @@ export const getAllPCNRateSummary = async (req: Request, res: Response) => {
         (a, b) => new Date(b.changedAt) - new Date(a.changedAt)
       );
       const lastChange = history[0] || null;
+      const ctr = rateContracts.get(String(pcn._id));
 
       return {
         _id:                 pcn._id,
         name:                pcn.name,
         icbName:             pcn.icb?.name || null,
-        contractType:        pcn.contractType,
+        contractType:        ctr?.contractType ?? "",
         hourlyRate:          pcn.hourlyRate,
-        contractStartDate:   pcn.contractStartDate,
-        contractRenewalDate: pcn.contractRenewalDate,
-        contractExpiryDate:  pcn.contractExpiryDate,
+        contractStartDate:   ctr?.startDate ?? null,
+        contractRenewalDate: ctr?.renewalDate ?? null,
+        contractExpiryDate:  ctr?.endDate ?? null,
         historyCount:        history.length,
         lastChange,
       };
@@ -1669,6 +1717,10 @@ export const getPractices = async (req: Request, res: Response) => {
       ...p,
       client: p.pcn ?? null,
     }));
+
+    // §10 pt2 — overlay each practice's active contract from the contracts store.
+    const practiceContracts = await getActiveContractsForClients("Practice", normalized.map((p: any) => String(p._id)));
+    for (const p of normalized) overlayClientContractFields(p, practiceContracts.get(String(p._id)));
 
     res.json({ practices: sortOwnFirst(normalized, req) });
   } catch (err) {
