@@ -1177,7 +1177,8 @@ export const createContractSchema = z.object({
   annualValue: z.coerce.number().nonnegative().optional(),
   hourlyRate: z.coerce.number().nonnegative().optional(),
   spendToDate: z.coerce.number().nonnegative().optional(),
-  requiredSkills: z.array(contractRequiredSkillSchema).optional(),
+  // requiredSkills / assignedClinicians are NOT contract-JSON fields (§10 Q1) — they live in the
+  // real link tables and are set via /required-skills and /assigned-clinicians.
   minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
   // §10 pt14 ownership / new-business
   responsibleOpsManager: z.string().trim().max(100).nullable().optional(),
@@ -1208,7 +1209,7 @@ export const updateContractSchema = z.object({
   annualValue: z.coerce.number().nonnegative().optional(),
   hourlyRate: z.coerce.number().nonnegative().optional(),
   spendToDate: z.coerce.number().nonnegative().optional(),
-  requiredSkills: z.array(contractRequiredSkillSchema).optional(),
+  // requiredSkills / assignedClinicians are NOT contract-JSON fields (§10 Q1) — see createContractSchema.
   minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
   // §10 pt14 ownership / new-business
   responsibleOpsManager: z.string().trim().max(100).nullable().optional(),

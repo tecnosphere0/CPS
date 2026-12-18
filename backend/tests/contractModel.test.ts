@@ -4,6 +4,8 @@ import { prisma } from "../lib/prisma.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 import Contract from "../models/Contract.js";
 import ContractAdjustment from "../models/ContractAdjustment.js";
+import ContractRequiredSkill from "../models/ContractRequiredSkill.js";
+import ContractClinician from "../models/ContractClinician.js";
 import { poundsToPence, penceToPounds, formatPence, isValidPence } from "../lib/money.js";
 import {
   CONTRACT_TYPES,
@@ -202,5 +204,57 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
     expect(saved.renewalPresentationStatus).toBe("presented");
     expect(saved.renewalPresentation.outcome).toBe("pending");
     expect(saved.status).toBe("renewal_due");
+  });
+
+  /* ── §10 Q1 — CON 07 / CON 08 link tables are REAL and queryable BOTH ways ── */
+
+  it("CON 07 — contract_required_skills is a real table, queryable by contract AND by skill", async () => {
+    const c: any = await (Contract as any).create({
+      title: "Link-table skills contract", clientType: "PCN", client: "pcn-lt-1", contractType: "ARRS",
+    });
+    const cid = idOf(c);
+    const saved = await (ContractRequiredSkill as any).replaceForContract(cid, [
+      { skill: "COPD/Asthma", minExperienceYears: 2, clinicianType: "pharmacist" },
+      { skill: "Diabetes", minExperienceYears: 1 },
+    ]);
+    expect(saved).toHaveLength(2);
+
+    // by contract
+    const byContract = await (ContractRequiredSkill as any).findByContract(cid);
+    expect(byContract.map((s: any) => s.skill).sort()).toEqual(["COPD/Asthma", "Diabetes"]);
+    expect(byContract.find((s: any) => s.skill === "COPD/Asthma").minExperienceYears).toBe(2);
+    expect(byContract.find((s: any) => s.skill === "COPD/Asthma").clinicianType).toBe("pharmacist");
+
+    // reverse — by skill (both-way queryability)
+    const bySkill = await (ContractRequiredSkill as any).findBySkill("COPD/Asthma");
+    expect(bySkill.map((s: any) => s.contractId)).toContain(cid);
+
+    // replace is wholesale (mirrors the request exactly)
+    await (ContractRequiredSkill as any).replaceForContract(cid, [{ skill: "Frailty", minExperienceYears: 0 }]);
+    const after = await (ContractRequiredSkill as any).findByContract(cid);
+    expect(after.map((s: any) => s.skill)).toEqual(["Frailty"]);
+  });
+
+  it("CON 08 — contract_clinicians is a real table, queryable by contract AND by clinician", async () => {
+    const c: any = await (Contract as any).create({
+      title: "Link-table clinicians contract", clientType: "PCN", client: "pcn-lt-2", contractType: "ARRS",
+    });
+    const cid = idOf(c);
+    const clinId = "11111111-1111-1111-1111-111111111111";
+    const opsId = "22222222-2222-2222-2222-222222222222";
+    const saved = await (ContractClinician as any).replaceForContract(
+      cid, [{ clinicianId: clinId, name: "Lead Pharmacist", note: "primary" }], opsId
+    );
+    expect(saved).toHaveLength(1);
+    expect(saved[0].assignedBy).toBe(opsId);
+
+    // by contract
+    const byContract = await (ContractClinician as any).findByContract(cid);
+    expect(byContract.map((x: any) => x.clinicianId)).toContain(clinId);
+    expect(byContract[0].name).toBe("Lead Pharmacist");
+
+    // reverse — by clinician (both-way queryability)
+    const byClinician = await (ContractClinician as any).findByClinician(clinId);
+    expect(byClinician.map((x: any) => x.contractId)).toContain(cid);
   });
 });

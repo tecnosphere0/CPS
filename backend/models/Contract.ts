@@ -4,12 +4,13 @@ import { createModel } from "../lib/model.js";
  * Contract model — Module 04 (Contract Management).
  *
  * Runtime store: the project's JSONB record layer (lib/model createModel → `app_records`),
- * matching Module 03. A Prisma model + migration define the real `contracts` table for parity
- * (as the init migration does for M02/M03). The relational child tables
- * (contract_required_skills, contract_clinicians) are defined in Prisma for parity but are NOT
- * written at runtime — required skills live inline here, and clinician suitability (CON 08) is
- * DERIVED in Step 2. Refs are kept normalised so a later promotion to real child tables is
- * low-cost (OPEN ITEM for Sir — see contractConfig / PR description).
+ * matching Module 03. The contract record itself + its adjustments stay JSON (ContractAdjustment).
+ * §10 Q1 (confirmed 16 Dec): the two link tables ARE relational and written at runtime —
+ * contract_required_skills (CON 07) and contract_clinicians (CON 08) are REAL Postgres tables
+ * accessed via raw SQL (models/ContractRequiredSkill, models/ContractClinician), queryable BOTH
+ * ways (by contract and by skill / clinician). They are standalone (contract_id is a plain UUID,
+ * no FK — the contract lives in app_records). CON 08 suitability is DERIVED from the real
+ * contract_required_skills rows + the Module 03 restriction check.
  *
  * A contract is the SOURCE OF TRUTH for contract lifecycle + value/spend (A-pt2). It belongs to
  * ONE client — a PCN or a Practice (A-pt3). It references the Module 02 client but does NOT
@@ -19,7 +20,7 @@ import { createModel } from "../lib/model.js";
  * CON 09 (value & spend — integer pence), CON 10 (renewal-presentation tracking), CON 11
  * (history & audit via AuditLog + the ContractAdjustment child). CON 02 = inline
  * `contractDocuments[]`; CON 03 = docusign fields; CON 06 = ContractAdjustment child;
- * CON 07 = structured `requiredSkills[]`; CON 08 = derived in Step 2.
+ * CON 07 = contract_required_skills table; CON 08 = contract_clinicians table + derived suitability.
  *
  * Monetary fields use the `…Pence` suffix = INTEGER pence (lib/money). This diverges from M02's
  * plain numbers — FLAGGED for Sir (A-money).
@@ -96,18 +97,14 @@ const Contract = createModel({
     hourlyRatePence:     null,        // agreed clinician hourly rate in pence
     spendToDatePence:    null,        // recorded spend against the contract in pence
 
-    // ── CON 07 — required skills & experience (§10 pt8) ──────
-    // [{ skill, minExperienceYears, clinicianType? }] — `skill` is from the controlled
-    // Module 03 skills list (CONTRACT_REQUIRED_SKILLS). `level` bands are removed (pt8);
-    // experience is a MINIMUM number of years, optionally scoped to a clinicianType.
-    // Required clinical SYSTEMS are NOT stored here — they come from the PCN record's
-    // `requiredSystems` (§10 pt8); CON 08 reads them from the client.
-    requiredSkills:     [],
-    minClinicians:      0,            // headcount the contract needs (CON 08 gap analysis)
-
-    // ── CON 08 — manually assigned clinicians (A-pt10; M05 bookings later) ──
-    // [{ clinicianId, name, note, assignedAt, assignedBy }]
-    assignedClinicians: [],
+    // ── CON 07 / CON 08 — required skills & assigned clinicians ──────
+    // These are NOT stored on the contract JSON. §10 Q1 (confirmed 16 Dec): they are REAL relational
+    // link tables — contract_required_skills { skill, minExperienceYears, clinicianType? } and
+    // contract_clinicians { clinicianId, name, note, assignedBy, assignedAt } — written at runtime via
+    // raw SQL (models/ContractRequiredSkill, models/ContractClinician) and queryable BOTH ways. `level`
+    // skill bands are removed (§10 pt8). Required clinical SYSTEMS come from the PCN record's
+    // `requiredSystems`, read from the client (not stored here).
+    minClinicians:      0,            // headcount the contract needs (CON 08 gap analysis) — a scalar, stays here
 
     // ── §10 pt14 — ownership / new-business fields ───────────
     responsibleOpsManager: null,      // the owning ops manager (a User) — ownership, independent of createdBy

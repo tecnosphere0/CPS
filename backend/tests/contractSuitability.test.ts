@@ -152,8 +152,10 @@ describe("Module 04 / Step 6 — CON 08 suitable clinicians", () => {
     expect(put.body.assignedClinicians).toHaveLength(1);
     expect(put.body.assignedClinicians[0].clinicianId).toBe(clinA);
 
+    // §10 Q1 — assigned clinicians are a REAL link table, returned at the top level of the detail
+    // response (not embedded on the contract JSON record).
     const get = await request(app).get(`/api/contracts/${contractId}`).set("Authorization", bearer(sa));
-    expect((get.body.contract.assignedClinicians || []).map((x: any) => x.clinicianId)).toContain(clinA);
+    expect((get.body.assignedClinicians || []).map((x: any) => x.clinicianId)).toContain(clinA);
 
     const suit = await request(app).get(`/api/contracts/${contractId}/suitable-clinicians`).set("Authorization", bearer(sa));
     expect((suit.body.assignedClinicians || []).map((x: any) => x.clinicianId)).toContain(clinA);

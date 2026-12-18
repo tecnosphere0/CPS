@@ -20,6 +20,8 @@
 import { Request, Response } from "express";
 import Contract from "../models/Contract.js";
 import ContractAdjustment from "../models/ContractAdjustment.js";
+import ContractRequiredSkill from "../models/ContractRequiredSkill.js";
+import ContractClinician from "../models/ContractClinician.js";
 import ContactHistory from "../models/ContactHistory.js";
 import PCN from "../models/PCN.js";
 import Practice from "../models/Practice.js";
@@ -200,13 +202,20 @@ export const getContract = async (req: Request, res: Response) => {
       .sort({ createdAt: -1 })
       .lean();
 
+    // CON 07 / CON 08 — required skills + assigned clinicians live in REAL relational link tables
+    // (§10 Q1), not inline JSON on the contract.
+    const [requiredSkills, assignedClinicians] = await Promise.all([
+      ContractRequiredSkill.findByContract(String(contract._id)),
+      ContractClinician.findByContract(String(contract._id)),
+    ]);
+
     return res.json({
       contract: serializeContract(contract),
       adjustments,
-      requiredSkills: contract.requiredSkills || [],
+      requiredSkills,
       documents: contract.contractDocuments || [],
       // CON 08 — manually assigned clinicians (A-pt10); suitability match is at /suitable-clinicians.
-      assignedClinicians: contract.assignedClinicians || [],
+      assignedClinicians,
     });
   } catch (err: any) {
     console.error("getContract ERROR:", err?.message);
@@ -226,7 +235,9 @@ export const createContract = async (req: Request, res: Response) => {
       return res.status(400).json({ message: `Referenced ${body.clientType} client does not exist` });
     }
 
-    const { contractValue, annualValue, hourlyRate, spendToDate, ...rest } = body;
+    // requiredSkills / assignedClinicians live in REAL link tables (§10 Q1) — strip them so they are
+    // never written onto the contract JSON record (set via /required-skills and /assigned-clinicians).
+    const { contractValue, annualValue, hourlyRate, spendToDate, requiredSkills: _rs, assignedClinicians: _ac, ...rest } = body;
     const payload: any = {
       ...rest,
       clientName: client.name || "",
@@ -265,7 +276,9 @@ export const updateContract = async (req: Request, res: Response) => {
     if (!existing) return res.status(404).json({ message: "Contract not found" });
 
     const body = req.body as any;
-    const { contractValue, annualValue, hourlyRate, spendToDate, ...rest } = body;
+    // requiredSkills / assignedClinicians are owned by the REAL link tables (§10 Q1) — strip them
+    // from a general update so they can't re-appear on the contract JSON.
+    const { contractValue, annualValue, hourlyRate, spendToDate, requiredSkills: _rs, assignedClinicians: _ac, ...rest } = body;
     const set: any = { ...rest };
     applyMoney(set, body);
 
@@ -488,7 +501,8 @@ export const getRequiredSkills = async (req: Request, res: Response) => {
     const contract = await loadContractForRead(req, req.params.id);
     if (!contract) return res.status(404).json({ message: "Contract not found" });
     return res.json({
-      requiredSkills: contract.requiredSkills || [],
+      // CON 07 — required skills live in the REAL contract_required_skills table (§10 Q1).
+      requiredSkills: await ContractRequiredSkill.findByContract(String(contract._id)),
       // §10 pt8 — clinical systems come from the PCN record, not the contract.
       requiredSystems: await clientRequiredSystems(contract),
       requiredSystemsSource: "pcn_record",
@@ -508,21 +522,26 @@ export const setRequiredSkills = async (req: Request, res: Response) => {
     if (!existing) return res.status(404).json({ message: "Contract not found" });
 
     const body = req.body as any;
-    const set: any = { requiredSkills: body.requiredSkills };
-    if (body.minClinicians !== undefined) set.minClinicians = body.minClinicians;
+    // CON 07 — replace the required-skills set in the REAL contract_required_skills table (§10 Q1).
+    const before = await ContractRequiredSkill.findByContract(id);
+    const requiredSkills = await ContractRequiredSkill.replaceForContract(id, body.requiredSkills || []);
 
-    const updated = await Contract.findByIdAndUpdate(id, { $set: set }, { new: true }).lean();
+    // minClinicians is a contract-level scalar → stays on the contract record.
+    let updated = existing;
+    if (body.minClinicians !== undefined) {
+      updated = await Contract.findByIdAndUpdate(id, { $set: { minClinicians: body.minClinicians } }, { new: true }).lean();
+    }
 
     await logAudit(req, "UPDATE_CONTRACT", "Contract", {
       resourceId: id,
       detail: `Contract required skills updated: ${updated.title}`,
-      before: safeJson({ requiredSkills: existing.requiredSkills }),
-      after: safeJson({ requiredSkills: updated.requiredSkills }),
+      before: safeJson({ requiredSkills: before }),
+      after: safeJson({ requiredSkills }),
     });
 
     return res.json({
       contract: serializeContract(updated),
-      requiredSkills: updated.requiredSkills || [],
+      requiredSkills,
       message: "Required skills updated",
     });
   } catch (err: any) {
@@ -538,8 +557,10 @@ export const getSuitableClinicians = async (req: Request, res: Response) => {
     const contract = await loadContractForRead(req, req.params.id);
     if (!contract) return res.status(404).json({ message: "Contract not found" });
 
-    // Required skills, normalised to case-insensitive name keys (§10 pt8 shape: {skill, minExperienceYears, clinicianType?}).
-    const required = (contract.requiredSkills || [])
+    // CON 07 — required skills from the REAL contract_required_skills table (§10 Q1), normalised to
+    // case-insensitive name keys (§10 pt8 shape: {skill, minExperienceYears, clinicianType?}).
+    const requiredSkillRows = await ContractRequiredSkill.findByContract(String(contract._id));
+    const required = requiredSkillRows
       .map((s: any) => ({
         skill: String(s?.skill || "").trim(),
         key: String(s?.skill || "").trim().toLowerCase(),
@@ -592,12 +613,13 @@ export const getSuitableClinicians = async (req: Request, res: Response) => {
 
     return res.json({
       contractId: contract._id,
-      requiredSkills: contract.requiredSkills || [],
+      requiredSkills: requiredSkillRows,
       // §10 pt8 — clinical systems come from the PCN record, not the contract.
       requiredSystems: await clientRequiredSystems(contract),
       requiredSystemsSource: "pcn_record",
       minClinicians: contract.minClinicians || 0,
-      assignedClinicians: contract.assignedClinicians || [], // A-pt10 (manual; M05 bookings later)
+      // A-pt10 (manual; M05 bookings later) — from the REAL contract_clinicians table (§10 Q1).
+      assignedClinicians: await ContractClinician.findByContract(String(contract._id)),
       suitable,
       gaps,
       matchingImplemented: true,
@@ -630,25 +652,24 @@ export const setAssignedClinicians = async (req: Request, res: Response) => {
     const existing = await Contract.findById(id).lean();
     if (!existing) return res.status(404).json({ message: "Contract not found" });
 
-    const list = ((req.body as any).assignedClinicians || []).map((a: any) => ({
+    const input = ((req.body as any).assignedClinicians || []).map((a: any) => ({
       clinicianId: String(a.clinicianId),
       name: a.name ? String(a.name) : "",
       note: a.note ? String(a.note) : "",
-      assignedAt: new Date(),
-      // @ts-ignore
-      assignedBy: (req as any).user?._id ?? null,
     }));
 
-    const updated = await Contract.findByIdAndUpdate(id, { $set: { assignedClinicians: list } }, { new: true }).lean();
+    // CON 08 — replace the assigned-clinician set in the REAL contract_clinicians table (§10 Q1).
+    const before = await ContractClinician.findByContract(id);
+    const assignedClinicians = await ContractClinician.replaceForContract(id, input, userId(req) || null);
 
     await logAudit(req, "CONTRACT_ASSIGNED_CLINICIANS", "Contract", {
       resourceId: id,
-      detail: `Contract assigned clinicians updated (${list.length})`,
-      before: safeJson({ assignedClinicians: existing.assignedClinicians || [] }),
-      after: safeJson({ assignedClinicians: updated.assignedClinicians || [] }),
+      detail: `Contract assigned clinicians updated (${assignedClinicians.length})`,
+      before: safeJson({ assignedClinicians: before }),
+      after: safeJson({ assignedClinicians }),
     });
 
-    return res.json({ assignedClinicians: updated.assignedClinicians || [], message: "Assigned clinicians updated" });
+    return res.json({ assignedClinicians, message: "Assigned clinicians updated" });
   } catch (err: any) {
     console.error("setAssignedClinicians ERROR:", err?.message);
     return res.status(500).json({ message: "Failed to update assigned clinicians" });
