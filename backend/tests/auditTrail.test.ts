@@ -536,9 +536,13 @@ describe("AUTH 09: Full Audit Trail and Context Propagation", () => {
     });
 
     it("should enforce ON DELETE RESTRICT on audit_logs.user_id foreign key", async () => {
+      // The FK blocks the delete; the surfaced text differs by driver/version
+      // (raw Postgres "violates RESTRICT setting ..." vs Prisma's P2003
+      // "Foreign key constraint ..."). Accept either — the point is that the
+      // delete is rejected, never that it silently succeeds.
       await expect(
         prisma.user.delete({ where: { id: testUserId } })
-      ).rejects.toThrow(/violates RESTRICT setting of foreign key constraint/);
+      ).rejects.toThrow(/violates (RESTRICT setting of )?foreign key constraint|Foreign key constraint (failed|violated)/);
     });
 
     it("should write audit transactionally via logAuditTx and roll back change if audit fails", async () => {

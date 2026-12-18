@@ -13,10 +13,15 @@ import {
 
 describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shared Store", () => {
   let origMaxAttempts: number;
+  let origIpMaxAttempts: number;
 
   beforeAll(async () => {
     origMaxAttempts = authConfig.rateLimiting.maxFailedAttempts;
     authConfig.rateLimiting.maxFailedAttempts = 5;
+    // Per-IP threshold is decoupled from (and higher than) the per-account one (Review follow-up Fix 3).
+    // Pin a small, deterministic IP threshold for fast, order-independent tests.
+    origIpMaxAttempts = authConfig.rateLimiting.ipMaxFailedAttempts;
+    authConfig.rateLimiting.ipMaxFailedAttempts = 8;
     app.set("trust proxy", 1);
     await query(`
       CREATE TABLE IF NOT EXISTS auth_rate_limits (
@@ -35,6 +40,7 @@ describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shar
 
   afterAll(async () => {
     authConfig.rateLimiting.maxFailedAttempts = origMaxAttempts;
+    authConfig.rateLimiting.ipMaxFailedAttempts = origIpMaxAttempts;
     app.set("trust proxy", authConfig.trustProxy);
     await resetAllFailedLogins();
   });
@@ -73,11 +79,12 @@ describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shar
   describe("2. Shared PostgreSQL Storage & Atomic Block Window (No Extension)", () => {
     it("should record failed attempts into auth_rate_limits table atomically", async () => {
       const testKey = `ip:test-atomicity-${Date.now()}`;
+      const ipMax = authConfig.rateLimiting.ipMaxFailedAttempts;
 
       // First attempt
       const res1 = await recordFailedAttempt(testKey, "ip");
       expect(res1.blocked).toBe(false);
-      expect(res1.attemptsLeft).toBe(4);
+      expect(res1.attemptsLeft).toBe(ipMax - 1);
 
       // Verify row in database
       const dbRow = await query(`SELECT count, blocked_until FROM auth_rate_limits WHERE key = $1`, [testKey]);
@@ -85,48 +92,51 @@ describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shar
       expect(dbRow.rows[0].count).toBe(1);
       expect(dbRow.rows[0].blocked_until).toBeNull();
 
-      // Attempts 2 to 5
-      await recordFailedAttempt(testKey, "ip");
-      await recordFailedAttempt(testKey, "ip");
-      await recordFailedAttempt(testKey, "ip");
-      const res5 = await recordFailedAttempt(testKey, "ip");
+      // Attempts 2..ipMax reach the per-IP block
+      let resBlocked = await recordFailedAttempt(testKey, "ip");
+      for (let i = 3; i <= ipMax; i++) {
+        resBlocked = await recordFailedAttempt(testKey, "ip");
+      }
 
-      expect(res5.blocked).toBe(true);
-      expect(res5.attemptsLeft).toBe(0);
-      expect(res5.blockedUntil).toBeDefined();
-      const initialBlockedUntil = new Date(res5.blockedUntil!).getTime();
+      expect(resBlocked.blocked).toBe(true);
+      expect(resBlocked.attemptsLeft).toBe(0);
+      expect(resBlocked.blockedUntil).toBeDefined();
+      const initialBlockedUntil = new Date(resBlocked.blockedUntil!).getTime();
 
       // Repeat attempt while blocked: must NOT extend blockedUntil
-      const res6 = await recordFailedAttempt(testKey, "ip");
-      expect(res6.blocked).toBe(true);
-      expect(res6.attemptsLeft).toBe(0);
-      const secondBlockedUntil = new Date(res6.blockedUntil!).getTime();
+      const resAfter = await recordFailedAttempt(testKey, "ip");
+      expect(resAfter.blocked).toBe(true);
+      expect(resAfter.attemptsLeft).toBe(0);
+      const secondBlockedUntil = new Date(resAfter.blockedUntil!).getTime();
       expect(secondBlockedUntil).toBe(initialBlockedUntil);
     });
   });
 
   describe("3. Per-IP Rate Limiting (Spraying passwords across multiple accounts from 1 IP)", () => {
-    it("should block the IP after 5 failed attempts across different accounts", async () => {
+    it("should block the IP after reaching the per-IP threshold across different accounts", async () => {
       const attackerIp = "198.51.100.99";
+      const ipMax = authConfig.rateLimiting.ipMaxFailedAttempts;
 
-      // 5 attempts targeting 5 different accounts
-      for (let i = 1; i <= 5; i++) {
+      // ipMax attempts targeting ipMax different accounts — the per-IP counter accrues
+      // while no single account reaches its (lower) per-account lock.
+      for (let i = 1; i <= ipMax; i++) {
         const res = await request(app)
           .post("/api/auth/login")
           .set("x-forwarded-for", attackerIp)
           .send({
             email: `target-user-${i}@example.com`,
             password: "WrongPassword123!",
+            recaptchaToken: "valid-mock-token", // required from the 5th failure on; mock accepts it
           });
         expect(res.status).toBe(401);
       }
 
-      // 6th attempt from the same IP (even targeting a 6th account) must return 429
+      // The next attempt from the same IP (even targeting a fresh account) must return 429
       const blockedRes = await request(app)
         .post("/api/auth/login")
         .set("x-forwarded-for", attackerIp)
         .send({
-          email: "target-user-6@example.com",
+          email: `target-user-${ipMax + 1}@example.com`,
           password: "WrongPassword123!",
         });
 
@@ -174,9 +184,10 @@ describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shar
   describe("5. IPv6 /64 Rotation Bypass Prevention", () => {
     it("should block attempts from rotating IPs within the same /64 subnet prefix", async () => {
       const subnetBase = "2001:db8:beef:cafe";
+      const ipMax = authConfig.rateLimiting.ipMaxFailedAttempts;
 
-      // 5 failed attempts from 5 different IPs within the same /64 subnet
-      for (let i = 1; i <= 5; i++) {
+      // ipMax failed attempts from ipMax different IPs within the same /64 subnet
+      for (let i = 1; i <= ipMax; i++) {
         const ipv6 = `${subnetBase}:${i}:0:0:${i}`;
         const res = await request(app)
           .post("/api/auth/login")
@@ -184,11 +195,12 @@ describe("AUTH 05 / Review #8: Advanced Rate Limiting, IPv6 Normalization & Shar
           .send({
             email: `ipv6-user-${i}@example.com`,
             password: "WrongPassword123!",
+            recaptchaToken: "valid-mock-token", // required from the 5th failure on; mock accepts it
           });
         expect(res.status).toBe(401);
       }
 
-      // 6th attempt from a new IPv6 address in the same /64 subnet must return 429
+      // A further attempt from a new IPv6 address in the same /64 subnet must return 429
       const rotatingIpv6 = `${subnetBase}:9999:aaaa:bbbb:cccc`;
       const blockedRes = await request(app)
         .post("/api/auth/login")

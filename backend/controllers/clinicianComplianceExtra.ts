@@ -16,6 +16,7 @@ import {
 } from "../lib/clinicianCompliance.js";
 import { basicInfoReminders, gphcExpiryAlerts } from "../lib/clinicianBasicInfo.js";
 import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
+import { isInternallyStoredUrl } from "../services/storageService.js";
 
 /** Bulk upload by compliance_training: JSON documents[] each linked to its clinician. */
 export const bulkUploadCompliance = async (req: Request, res: Response) => {
@@ -30,6 +31,13 @@ export const bulkUploadCompliance = async (req: Request, res: Response) => {
       if (!clinicianId || !it.docName) { results.push({ ok: false, reason: "clinicianId and docName required", item: it }); continue; }
       const clinician = await (Clinician as any).findById(clinicianId).lean();
       if (!clinician) { results.push({ ok: false, reason: "clinician not found", clinicianId }); continue; }
+
+      // Review (F3): a supplied fileUrl must reference an internally-stored file; never record
+      // an arbitrary external URL as an uploaded document.
+      if (it.fileUrl && !isInternallyStoredUrl(it.fileUrl)) {
+        results.push({ ok: false, reason: "fileUrl must reference an internally-stored file", clinicianId, docName: it.docName });
+        continue;
+      }
 
       const doc = await (ClinicianComplianceDoc as any).create({
         clinician:  clinicianId,

@@ -44,6 +44,10 @@ const CliniciansDetailPage = lazy(() => import("../pages/super-admin/Clinician-M
 const RestrictedCliniciansPage = lazy(() => import("../pages/super-admin/Clinician-Management/RestrictedCliniciansPage"));
 const CoverSearchPage = lazy(() => import("../pages/super-admin/Clinician-Management/CoverSearchPage"));
 
+// ── Module 4 — Contract Management
+const ContractsListPage = lazy(() => import("../pages/super-admin/Contract-Management/ContractsListPage"));
+const ContractDetailPage = lazy(() => import("../pages/super-admin/Contract-Management/ContractDetailPage"));
+
 // ── Role Dashboards
 const DirectorDashboard = lazy(() => import("../pages/director/DirectorDashboard"));
 const OpsDashboard = lazy(() => import("../pages/ops/OpsDashboard"));
@@ -100,6 +104,8 @@ const P = ({ roles, children }: PProps) => (
 );
 
 const CM_ROLES = ["super_admin", "director", "ops_manager", "training_manager", "workforce_manager", "training", "compliance_training", "workforce"];
+// Module 4 — Contract Management (A-pt13 FLAGGED DEFAULT): management only; finance excluded (figures live in M09/M13).
+const CON_ROLES = ["super_admin", "director", "ops_manager"];
 const LEAVE_ADMIN_ROLES = ["super_admin", "director", "ops_manager", "finance"];
 const CLINICIAN_ROLES = ["clinician", "super_admin"];
 const TS_ROLES = ["super_admin", "ops_manager", "finance", "director"];
@@ -193,6 +199,13 @@ const AppRouter = () => (
     <Route path="/dashboard/clinicians/scope" element={<Navigate to="/dashboard/clinicians?tab=scope" replace />} />
     <Route path="/dashboard/clinicians/:id"
       element={<P roles={CM_ROLES}><CliniciansDetailPage /></P>} />
+
+    {/* ── Module 4 — Contract Management (CON 01–11) ───── */}
+    <Route path="/dashboard/contracts"
+      element={<P roles={CON_ROLES}><ContractsListPage /></P>} />
+    <Route path="/dashboard/contracts/:id"
+      element={<P roles={CON_ROLES}><ContractDetailPage /></P>} />
+
     <Route path="/dashboard/leave"
       element={<P roles={LEAVE_ADMIN_ROLES}><LeaveManagementPage /></P>} />
 

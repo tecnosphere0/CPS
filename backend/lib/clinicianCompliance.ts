@@ -61,11 +61,21 @@ export async function computeCompliancePercentage(clinicianId: string, now = Dat
     }
   }
 
+  // Review (F2 dedup) — one PHYSICAL document must not satisfy two required types. Track the
+  // doc ids already credited so, e.g., a single file whose docName matches one type and docKey
+  // another is counted once, not twice.
+  const usedDocIds = new Set<string>();
+  const docId = (d: any) => String(d?._id ?? d?.id ?? "");
   let satisfied = 0;
   for (const type of required) {
     const matches = byType.get(normType(type)) || [];
-    // A required type is satisfied iff ANY matching doc is effectively approved (approved + not expired).
-    if (matches.some((d) => isEffectivelyApproved(d, now))) satisfied++;
+    // A required type is satisfied iff some matching doc is effectively approved (approved +
+    // not expired) AND has not already been credited to another required type.
+    const match = matches.find((d) => isEffectivelyApproved(d, now) && !usedDocIds.has(docId(d)));
+    if (match) {
+      usedDocIds.add(docId(match));
+      satisfied++;
+    }
   }
   return Math.round((satisfied / total) * 100);
 }
