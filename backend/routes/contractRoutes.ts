@@ -28,6 +28,7 @@ import {
   sendForSignatureSchema,
   approveRenewalSchema,
   renewalPresentationSchema,
+  setAssignedCliniciansSchema,
 } from "../lib/validation.js";
 import {
   listContracts,
@@ -43,6 +44,8 @@ import {
   getRequiredSkills,
   setRequiredSkills,
   getSuitableClinicians,
+  setAssignedClinicians,
+  getContractFinanceSummary,
 } from "../controllers/contractController.js";
 import {
   sendForSignature,
@@ -90,8 +93,10 @@ router.get("/:id/documents", ...manage, validateParams(idParamSchema), listContr
 router.get("/:id/adjustments", ...manage, validateParams(idParamSchema), listContractAdjustments);
 // CON 07 — required skills & experience.
 router.get("/:id/required-skills", ...manage, validateParams(idParamSchema), getRequiredSkills);
-// CON 08 — suitable clinicians (route only; matching is Step 6).
+// CON 08 — suitable clinicians (skill match + restriction hard-block + gaps, Step 6).
 router.get("/:id/suitable-clinicians", ...manage, validateParams(idParamSchema), getSuitableClinicians);
+// CON 09 — finance summary (annual value + adjustment/spend data for the Module 09 dashboard).
+router.get("/:id/finance-summary", ...manage, validateParams(idParamSchema), getContractFinanceSummary);
 // CON 10 (M04 side) — renewal discussion date + presentation status (read).
 router.get("/:id/renewal-presentation", ...manage, validateParams(idParamSchema), getRenewalPresentation);
 
@@ -171,6 +176,15 @@ router.put(
   validateParams(idParamSchema),
   validateBody(renewalPresentationSchema),
   setRenewalPresentation
+);
+// CON 08 — manually record assigned clinicians (A-pt10; M05 bookings later).
+router.put(
+  "/:id/assigned-clinicians",
+  ...manage,
+  requireContractManage("id"),
+  validateParams(idParamSchema),
+  validateBody(setAssignedCliniciansSchema),
+  setAssignedClinicians
 );
 
 /* ── DELETE ──────────────────────────────────────────────────────── */

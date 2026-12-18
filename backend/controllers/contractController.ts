@@ -22,9 +22,11 @@ import ContractAdjustment from "../models/ContractAdjustment.js";
 import ContactHistory from "../models/ContactHistory.js";
 import PCN from "../models/PCN.js";
 import Practice from "../models/Practice.js";
+import Clinician from "../models/Clinician.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import { normalizeId, createId } from "../lib/ids.js";
 import { poundsToPence, penceToPounds, formatPence } from "../lib/money.js";
+import { isRestrictedAtEntity } from "../lib/clinicianRestriction.js";
 
 /* ── helpers ─────────────────────────────────────────────────────── */
 
@@ -182,8 +184,8 @@ export const getContract = async (req: Request, res: Response) => {
       adjustments,
       requiredSkills: contract.requiredSkills || [],
       documents: contract.contractDocuments || [],
-      // CON 08 — the suitability match (vs M03 clinician skills + restriction hard-block) is Step 6.
-      assignedClinicians: [],
+      // CON 08 — manually assigned clinicians (A-pt10); suitability match is at /suitable-clinicians.
+      assignedClinicians: contract.assignedClinicians || [],
     });
   } catch (err: any) {
     console.error("getContract ERROR:", err?.message);
@@ -506,32 +508,175 @@ export const setRequiredSkills = async (req: Request, res: Response) => {
   }
 };
 
-/* ── CON 08 — suitable clinicians (ROUTE ONLY; matching is Step 6) ── */
+/* ── CON 08 — suitable clinicians (skill-name matching + restriction hard-block + gaps) ── */
 
 export const getSuitableClinicians = async (req: Request, res: Response) => {
   try {
     const contract = await loadContractForRead(req, req.params.id);
     if (!contract) return res.status(404).json({ message: "Contract not found" });
 
-    // TODO (CON 08, Step 6): implement the suitability match — compare the required skills below
-    // against the Module 03 clinician skills/specialisms, score the gaps, and HARD-BLOCK any
-    // clinician restricted from this contract's client (lib/clinicianRestriction). This route is
-    // intentionally data-only for now; the matching algorithm is NOT half-built here.
+    // Required skills, normalised to case-insensitive name keys (A-pt8 shape: {skill, experienceYears, level}).
+    const required = (contract.requiredSkills || [])
+      .map((s: any) => ({
+        skill: String(s?.skill || "").trim(),
+        key: String(s?.skill || "").trim().toLowerCase(),
+        experienceYears: s?.experienceYears ?? null,
+        level: s?.level ?? null,
+      }))
+      .filter((s: any) => s.key);
+
+    // Restriction is keyed to the contract's client (entityType is lowercase: "pcn" | "practice").
+    const entityType = String(contract.clientType || "").toLowerCase();
+    const entityId = String(contract.client || "");
+
+    const clinicians = await Clinician.find({}).lean();
+    const suitable: any[] = [];
+    const coveredSkillKeys = new Set<string>();
+
+    for (const c of clinicians as any[]) {
+      const cid = String(c._id ?? c.id);
+
+      // HARD BLOCK (§10 rule 07): a clinician restricted at THIS client is NEVER offered and does
+      // NOT count toward covering a required skill. Reuses the Module 03 restriction check.
+      if (entityId && (await isRestrictedAtEntity(cid, entityType, entityId))) continue;
+
+      const skillSet = new Set(
+        (c.specialisms || []).map((x: any) => String(x || "").trim().toLowerCase()).filter(Boolean)
+      );
+      const matched = required.filter((r: any) => skillSet.has(r.key));
+      if (matched.length === 0) continue; // contributes no required skill → not suitable
+
+      matched.forEach((m: any) => coveredSkillKeys.add(m.key));
+      const missing = required.filter((r: any) => !skillSet.has(r.key));
+      suitable.push({
+        clinicianId: cid,
+        fullName: c.fullName || "",
+        clinicianType: c.clinicianType || "",
+        status: c.status || "",
+        compliancePercentage: c.compliancePercentage ?? null,
+        matchedSkills: matched.map((m: any) => m.skill),
+        missingSkills: missing.map((m: any) => m.skill),
+        // A-pt9: a "full match" clinician carries every required skill (experience NOT considered — see below).
+        fullMatch: required.length > 0 && missing.length === 0,
+      });
+    }
+
+    // Best candidates first (most required skills matched).
+    suitable.sort((a, b) => b.matchedSkills.length - a.matchedSkills.length);
+
+    // GAPS (A-pt9): required skills that NO non-restricted clinician can cover.
+    const gaps = required.filter((r: any) => !coveredSkillKeys.has(r.key)).map((r: any) => r.skill);
+
     return res.json({
       contractId: contract._id,
       requiredSkills: contract.requiredSkills || [],
       requiredSystems: contract.requiredSystems || [],
       requiredExperience: contract.requiredExperience || "",
       minClinicians: contract.minClinicians || 0,
-      assignedClinicians: [],
-      suitable: [],
-      gaps: [],
-      matchingImplemented: false,
-      note:
-        "Suitability matching (vs Module 03 clinician skills + restriction hard-block) is implemented in Step 6. This endpoint currently returns the contract's requirements only.",
+      assignedClinicians: contract.assignedClinicians || [], // A-pt10 (manual; M05 bookings later)
+      suitable,
+      gaps,
+      matchingImplemented: true,
+      // EXPERIENCE limitation — NOT fabricated: we match on skill NAME presence only. Module 03 has
+      // no structured clinician experience field, so the required experienceYears/level (A-pt8)
+      // cannot be matched yet; experience matching awaits M03 structured experience (§10 pt8).
+      experienceMatching: {
+        implemented: false,
+        reason:
+          "Skill-name presence only. Module 03 has no structured clinician experience field, so required experienceYears/level (A-pt8) are not matched yet (§10 pt8).",
+      },
+      assumptions: {
+        "A-pt9":
+          "A required skill is 'covered' if any non-restricted clinician lists it; a gap is a required skill no non-restricted clinician has. Whether a clinician must carry ALL required skills to be 'suitable' is pending CPS.",
+        "A-pt10": "assigned_clinicians is recorded manually now; automatic assignment from Module 05 bookings is later.",
+      },
     });
   } catch (err: any) {
     console.error("getSuitableClinicians ERROR:", err?.message);
     return res.status(500).json({ message: "Failed to fetch suitable clinicians" });
+  }
+};
+
+/* ── CON 08 — manual assigned clinicians (A-pt10; M05 bookings later) ── */
+
+export const setAssignedClinicians = async (req: Request, res: Response) => {
+  try {
+    const id = normalizeId(req.params.id);
+    if (!id) return res.status(400).json({ message: "Invalid contract id" });
+    const existing = await Contract.findById(id).lean();
+    if (!existing) return res.status(404).json({ message: "Contract not found" });
+
+    const list = ((req.body as any).assignedClinicians || []).map((a: any) => ({
+      clinicianId: String(a.clinicianId),
+      name: a.name ? String(a.name) : "",
+      note: a.note ? String(a.note) : "",
+      assignedAt: new Date(),
+      // @ts-ignore
+      assignedBy: (req as any).user?._id ?? null,
+    }));
+
+    const updated = await Contract.findByIdAndUpdate(id, { $set: { assignedClinicians: list } }, { new: true }).lean();
+
+    await logAudit(req, "CONTRACT_ASSIGNED_CLINICIANS", "Contract", {
+      resourceId: id,
+      detail: `Contract assigned clinicians updated (${list.length})`,
+      before: safeJson({ assignedClinicians: existing.assignedClinicians || [] }),
+      after: safeJson({ assignedClinicians: updated.assignedClinicians || [] }),
+    });
+
+    return res.json({ assignedClinicians: updated.assignedClinicians || [], message: "Assigned clinicians updated" });
+  } catch (err: any) {
+    console.error("setAssignedClinicians ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to update assigned clinicians" });
+  }
+};
+
+/* ── CON 09 — finance summary (annual value + adjustment/spend data for M09) ── */
+
+export const getContractFinanceSummary = async (req: Request, res: Response) => {
+  try {
+    const contract = await loadContractForRead(req, req.params.id);
+    if (!contract) return res.status(404).json({ message: "Contract not found" });
+
+    const adjustments = await ContractAdjustment.find({ contract: contract._id }).sort({ createdAt: -1 }).lean();
+    const adjustedSpendTotalPence = adjustments.reduce(
+      (sum: number, a: any) => sum + (Number(a.adjustedSpendPence) || 0),
+      0
+    );
+    const currency = contract.currency || "GBP";
+    const spendToDatePence = contract.spendToDatePence ?? null;
+
+    return res.json({
+      contractId: contract._id,
+      currency,
+      annualValuePence: contract.annualValuePence ?? null,
+      annualValue: penceToPounds(contract.annualValuePence),
+      annualValueFormatted: formatPence(contract.annualValuePence, currency),
+      contractValuePence: contract.contractValuePence ?? null,
+      contractValue: penceToPounds(contract.contractValuePence),
+      contractValueFormatted: formatPence(contract.contractValuePence, currency),
+      spendToDatePence,
+      spendToDate: penceToPounds(spendToDatePence),
+      spendToDateFormatted: formatPence(spendToDatePence, currency),
+      adjustments: adjustments.map((a: any) => ({
+        id: String(a._id),
+        type: a.type,
+        basis: a.basis,
+        amount: a.amount,
+        adjustedSpendPence: a.adjustedSpendPence ?? 0,
+        startDate: a.startDate ?? null,
+        reason: a.reason || "",
+      })),
+      adjustedSpendTotalPence,
+      effectiveSpendWithAdjustmentsPence: (Number(spendToDatePence) || 0) + adjustedSpendTotalPence,
+      note: "CON 09 data for the Finance Dashboard (Module 09/13). The 'spend exceeds contract value' alert is Module 09.",
+      assumptions: {
+        "A-pt11":
+          "Which spend figure drives the M09 over-spend check (spendToDate alone, or spendToDate + adjustedSpend total) is pending CPS — both are exposed here.",
+      },
+    });
+  } catch (err: any) {
+    console.error("getContractFinanceSummary ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to fetch finance summary" });
   }
 };

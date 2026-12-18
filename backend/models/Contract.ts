@@ -104,6 +104,10 @@ const Contract = createModel({
     requiredExperience: "",           // free-text supplementary requirement
     minClinicians:      0,            // headcount the contract needs (CON 08 gap analysis)
 
+    // ── CON 08 — manually assigned clinicians (A-pt10; M05 bookings later) ──
+    // [{ clinicianId, name, note, assignedAt, assignedBy }]
+    assignedClinicians: [],
+
     // ── A-pt14 — ownership / new-business fields ─────────────
     ownerUser:      null,             // responsible ops manager (owner_user_id)
     accountManager: null,             // account_manager_id

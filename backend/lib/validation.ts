@@ -1292,6 +1292,17 @@ export const approveRenewalSchema = z.object({
   note: z.string().trim().max(2000).optional(),
 }).passthrough();
 
+/** CON 08 (Step 6) — manually record the clinicians assigned to a contract (A-pt10). */
+export const setAssignedCliniciansSchema = z.object({
+  assignedClinicians: z.array(
+    z.object({
+      clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
+      name: z.string().trim().max(200).optional(),
+      note: z.string().trim().max(500).optional(),
+    })
+  ).max(500),
+});
+
 /** CON 10 (Step 5, M04 side) — set the renewal discussion date + presentation status/outcome. */
 export const renewalPresentationSchema = z.object({
   renewalDiscussionDate: z.string().trim().max(50).nullable().optional(),

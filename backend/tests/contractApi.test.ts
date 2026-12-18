@@ -231,13 +231,17 @@ describe("Module 04 / Step 2 — contract API", () => {
     expect(access.status).toBe(201);
   });
 
-  /* ── CON 08: suitable-clinicians route only (matching is Step 6) ── */
+  /* ── CON 08: suitable-clinicians route returns the matching envelope ── */
 
-  it("CON 08: suitable-clinicians returns requirements with matchingImplemented=false (route only)", async () => {
+  it("CON 08: suitable-clinicians returns the requirements + matching envelope", async () => {
     const res = await request(app).get(`/api/contracts/${saContractId}/suitable-clinicians`).set("Authorization", bearer(sa));
     expect(res.status).toBe(200);
-    expect(res.body.matchingImplemented).toBe(false);
+    // Matching is implemented (Step 6); experience level is not matched yet (§10 pt8).
+    expect(res.body.matchingImplemented).toBe(true);
+    expect(res.body.experienceMatching.implemented).toBe(false);
     expect(Array.isArray(res.body.requiredSkills)).toBe(true);
+    expect(Array.isArray(res.body.suitable)).toBe(true);
+    expect(Array.isArray(res.body.gaps)).toBe(true);
   });
 
   /* ── CON 01: delete writes audit + contact history ──────────────── */
