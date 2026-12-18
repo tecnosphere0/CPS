@@ -59,12 +59,42 @@ export const CONTRACT_DOC_STATUSES = ["missing", "uploaded", "sent_for_signing",
 export type ContractDocStatus = (typeof CONTRACT_DOC_STATUSES)[number];
 
 /**
- * CON 03 — DocuSign signing status set (the envelope lifecycle). The signing INTEGRATION
- * (envelope creation, status webhooks) is a LATER step; Step 1 only reserves the shape.
- * ASSUMPTION — pending Sir/CPS confirmation (CON 03 provider/account) — integration deferred.
+ * CON 03 (§6.1) — CANONICAL contract signing status set per the signed spec:
+ *   pending | sent | signed | expired.
+ * DocuSign-native envelope states are MAPPED onto this canonical set (mapDocusignStatus); the raw
+ * native value is kept separately on the contract (docusignStatusNative) for traceability.
+ * FLAG for Sir: spec enum vs DocuSign-native reality — confirm this mapping or approve keeping native.
  */
-export const CONTRACT_DOCUSIGN_STATUSES = ["unsent", "sent", "completed", "declined", "voided"] as const;
+export const CONTRACT_DOCUSIGN_STATUSES = ["pending", "sent", "signed", "expired"] as const;
 export type ContractDocusignStatus = (typeof CONTRACT_DOCUSIGN_STATUSES)[number];
+
+/** DocuSign-native envelope states (reference) — what the provider actually reports. */
+export const CONTRACT_DOCUSIGN_NATIVE_STATUSES = [
+  "unsent", "created", "sent", "delivered", "completed", "declined", "voided", "expired",
+] as const;
+
+/** Map a DocuSign-native (or already-canonical) status onto the canonical spec set (§6.1). */
+export function mapDocusignStatus(native: string | null | undefined): ContractDocusignStatus {
+  switch (String(native || "").toLowerCase().trim()) {
+    case "sent":
+    case "delivered":
+      return "sent";
+    case "completed":
+    case "signed":
+      return "signed";
+    case "declined":
+    case "voided":
+    case "expired":
+      return "expired";
+    case "unsent":
+    case "created":
+    case "pending":
+    case "":
+    default:
+      return "pending";
+  }
+}
+
 export const CONTRACT_SIGNING_PROVIDER = (process.env.CONTRACT_SIGNING_PROVIDER || "docusign") as string;
 
 /**

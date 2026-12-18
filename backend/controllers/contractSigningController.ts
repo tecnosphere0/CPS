@@ -27,7 +27,7 @@ import {
   DocuSignUnavailableError,
   DocuSignNotConfiguredError,
 } from "../services/docusignService.js";
-import { CONTRACT_DOCUSIGN_RETRY } from "../config/contractConfig.js";
+import { CONTRACT_DOCUSIGN_RETRY, mapDocusignStatus } from "../config/contractConfig.js";
 
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
 
@@ -89,7 +89,7 @@ const storeSignedCopy = async (contract: any, envelopeId: string): Promise<any> 
     mimeType,
     fileSize,
     expiryDate: null,
-    signingStatus: "completed",
+    signingStatus: "signed",
     docusignEnvelopeId: envelopeId,
     notes: "Stored automatically on envelope completion.",
     uploadedBy: null,
@@ -97,8 +97,13 @@ const storeSignedCopy = async (contract: any, envelopeId: string): Promise<any> 
   };
 };
 
-/** Apply a provider "completed" status to a contract: status, envelope timestamps, signed copy. */
-const applyCompletion = async (req: Request, contract: any, signedAt: string | null): Promise<any> => {
+/** Apply a provider "completed" envelope to a contract: canonical status=signed, timestamps, copy. */
+const applyCompletion = async (
+  req: Request,
+  contract: any,
+  signedAt: string | null,
+  nativeStatus = "completed"
+): Promise<any> => {
   const id = String(contract._id ?? contract.id);
   const envelopeId = contract?.docusignEnvelope?.envelopeId || "";
   const signedDoc = await storeSignedCopy(contract, envelopeId);
@@ -108,7 +113,8 @@ const applyCompletion = async (req: Request, contract: any, signedAt: string | n
     id,
     {
       $set: {
-        docusignStatus: "completed",
+        docusignStatus: "signed", // canonical (§6.1)
+        docusignStatusNative: nativeStatus,
         "docusignEnvelope.signedAt": when,
         signedDate: when,
       },
@@ -121,10 +127,62 @@ const applyCompletion = async (req: Request, contract: any, signedAt: string | n
     resourceId: id,
     detail: `Contract signing completed (envelope ${envelopeId})`,
     before: { docusignStatus: contract.docusignStatus },
-    after: { docusignStatus: "completed", signedAt: when, signedDocumentId: signedDoc._id },
+    after: { docusignStatus: "signed", signedAt: when, signedDocumentId: signedDoc._id },
   });
   await addContractContactHistory(req, updated || contract, "Contract signed (DocuSign)", `Envelope ${envelopeId}`);
   return updated;
+};
+
+/* ── shared send helper (used by the manual send + the renewal approval) ── */
+
+export interface SigningResult {
+  idempotent: boolean;
+  envelopeId: string;
+  docusignStatus: string;
+  contract: any;
+}
+
+/**
+ * Create (or return) a signing envelope for a contract via the provider seam. Idempotent — a
+ * contract already out for signature (or signed) keeps its existing envelope. Retries only a
+ * transient outage (SOW 6). Throws DocuSignUnavailableError / DocuSignNotConfiguredError for the
+ * caller to map to a response. Reused by both POST /:id/send-for-signature and renewal approval.
+ */
+export const createSigningEnvelope = async (req: Request, contract: any): Promise<SigningResult> => {
+  const id = String(contract._id ?? contract.id);
+  const existingEnvelope = contract?.docusignEnvelope?.envelopeId || "";
+  const status = contract.docusignStatus;
+
+  // IDEMPOTENCY: never create a second envelope for a contract already sent/signed.
+  if (existingEnvelope && (status === "sent" || status === "signed")) {
+    return { idempotent: true, envelopeId: existingEnvelope, docusignStatus: status, contract };
+  }
+
+  const result = await withDocuSignRetry(() => docusignService.sendForSignature(contract), CONTRACT_DOCUSIGN_RETRY);
+  const canonical = mapDocusignStatus(result.status); // native "sent" → canonical "sent"
+  const now = new Date();
+
+  const updated = await Contract.findByIdAndUpdate(
+    id,
+    {
+      $set: {
+        docusignStatus: canonical,
+        docusignStatusNative: result.status,
+        docusignEnvelope: { envelopeId: result.envelopeId, sentAt: now, signedAt: null },
+      },
+    },
+    { new: true }
+  ).lean();
+
+  await logAudit(req, "CONTRACT_SEND_FOR_SIGNATURE", "Contract", {
+    resourceId: id,
+    detail: `Contract sent for signature (envelope ${result.envelopeId})`,
+    before: { docusignStatus: status || "pending", envelopeId: existingEnvelope || null },
+    after: { docusignStatus: canonical, envelopeId: result.envelopeId },
+  });
+  await addContractContactHistory(req, updated, "Contract sent for signature (DocuSign)", `Envelope ${result.envelopeId}`);
+
+  return { idempotent: false, envelopeId: result.envelopeId, docusignStatus: canonical, contract: updated };
 };
 
 /* ── CON 03 — POST /:id/send-for-signature ───────────────────────────── */
@@ -136,24 +194,9 @@ export const sendForSignature = async (req: Request, res: Response) => {
     const contract = await Contract.findById(id).lean();
     if (!contract) return res.status(404).json({ message: "Contract not found" });
 
-    // IDEMPOTENCY: a contract already out for signature (or signed) keeps its existing envelope.
-    // A retried send NEVER creates a second envelope.
-    const existingEnvelope = (contract as any)?.docusignEnvelope?.envelopeId || "";
-    const status = (contract as any).docusignStatus;
-    if (existingEnvelope && (status === "sent" || status === "completed")) {
-      return res.status(200).json({
-        message: "Contract already sent for signature",
-        idempotent: true,
-        envelopeId: existingEnvelope,
-        docusignStatus: status,
-        contract,
-      });
-    }
-
-    // Send via the provider seam, retrying only transient outages (SOW 6).
-    let result;
+    let out;
     try {
-      result = await withDocuSignRetry(() => docusignService.sendForSignature(contract), CONTRACT_DOCUSIGN_RETRY);
+      out = await createSigningEnvelope(req, contract);
     } catch (err: any) {
       if (err instanceof DocuSignUnavailableError) {
         return res.status(503).json({
@@ -163,42 +206,17 @@ export const sendForSignature = async (req: Request, res: Response) => {
         });
       }
       if (err instanceof DocuSignNotConfiguredError) {
-        return res.status(503).json({
-          message: err.message,
-          code: err.code,
-          retryable: false,
-          pendingCps: true,
-        });
+        return res.status(503).json({ message: err.message, code: err.code, retryable: false, pendingCps: true });
       }
       throw err;
     }
 
-    const now = new Date();
-    const updated = await Contract.findByIdAndUpdate(
-      id,
-      {
-        $set: {
-          docusignStatus: "sent",
-          docusignEnvelope: { envelopeId: result.envelopeId, sentAt: now, signedAt: null },
-        },
-      },
-      { new: true }
-    ).lean();
-
-    await logAudit(req, "CONTRACT_SEND_FOR_SIGNATURE", "Contract", {
-      resourceId: id,
-      detail: `Contract sent for signature (envelope ${result.envelopeId})`,
-      before: { docusignStatus: status || "unsent", envelopeId: existingEnvelope || null },
-      after: { docusignStatus: "sent", envelopeId: result.envelopeId },
-    });
-    await addContractContactHistory(req, updated, "Contract sent for signature (DocuSign)", `Envelope ${result.envelopeId}`);
-
-    return res.status(201).json({
-      message: "Contract sent for signature",
-      idempotent: false,
-      envelopeId: result.envelopeId,
-      docusignStatus: "sent",
-      contract: updated,
+    return res.status(out.idempotent ? 200 : 201).json({
+      message: out.idempotent ? "Contract already sent for signature" : "Contract sent for signature",
+      idempotent: out.idempotent,
+      envelopeId: out.envelopeId,
+      docusignStatus: out.docusignStatus,
+      contract: out.contract,
     });
   } catch (err: any) {
     console.error("sendForSignature ERROR:", err?.message);
@@ -228,16 +246,19 @@ export const docusignStatusCron = async (req: Request, res: Response) => {
       const envelopeId = (c as any).docusignEnvelope.envelopeId;
       try {
         const remote = await docusignService.getStatus(envelopeId);
-        if (remote.status === "completed") {
-          await applyCompletion(req, c, remote.signedAt ?? null);
+        const canonical = mapDocusignStatus(remote.status); // native → §6.1 canonical
+        if (canonical === "signed") {
+          await applyCompletion(req, c, remote.signedAt ?? null, remote.status);
           completed++;
-        } else if (remote.status === "declined" || remote.status === "voided") {
-          await Contract.findByIdAndUpdate((c as any)._id, { $set: { docusignStatus: remote.status } });
+        } else if (canonical === "expired") {
+          await Contract.findByIdAndUpdate((c as any)._id, {
+            $set: { docusignStatus: "expired", docusignStatusNative: remote.status },
+          });
           await logAudit(req, "CONTRACT_DOCUSIGN_STATUS", "Contract", {
             resourceId: String((c as any)._id),
-            detail: `Contract signing ${remote.status} (envelope ${envelopeId})`,
+            detail: `Contract signing ${remote.status} → expired (envelope ${envelopeId})`,
             before: { docusignStatus: "sent" },
-            after: { docusignStatus: remote.status },
+            after: { docusignStatus: "expired", native: remote.status },
           });
         } else {
           stillPending++;

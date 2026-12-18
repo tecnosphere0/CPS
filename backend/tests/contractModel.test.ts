@@ -98,7 +98,7 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
     expect(saved.reasonSecured).toBe("Existing relationship");
     // defaults present
     expect(saved.renewalPresentationStatus).toBe("not_started");
-    expect(saved.docusignStatus).toBe("unsent");
+    expect(saved.docusignStatus).toBe("pending"); // canonical §6.1 default
     expect(saved.docusignEnvelope.envelopeId).toBe("");
     expect(Array.isArray(saved.contractDocuments)).toBe(true);
   });

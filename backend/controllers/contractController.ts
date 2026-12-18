@@ -328,7 +328,7 @@ export const addContractDocument = async (req: Request, res: Response) => {
       mimeType: body.mimeType || "",
       fileSize: body.fileSize ?? null,
       expiryDate: body.expiryDate ?? null,
-      signingStatus: body.signingStatus || "unsent",
+      signingStatus: body.signingStatus || "pending",
       notes: body.notes || "",
       // @ts-ignore
       uploadedBy: (req as any).user._id,

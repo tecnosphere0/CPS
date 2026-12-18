@@ -131,7 +131,7 @@ describe("Module 04 / Step 4 — DocuSign signing (mock driver)", () => {
       delete process.env.DOCUSIGN_MOCK_FAIL_TIMES;
     }
     const get = await request(app).get(`/api/contracts/${id}`).set("Authorization", bearer(sa));
-    expect(get.body.contract.docusignStatus).toBe("unsent");
+    expect(get.body.contract.docusignStatus).toBe("pending");
     expect(get.body.contract.docusignEnvelope.envelopeId).toBeFalsy();
   });
 
@@ -160,10 +160,10 @@ describe("Module 04 / Step 4 — DocuSign signing (mock driver)", () => {
     }
 
     const get = await request(app).get(`/api/contracts/${id}`).set("Authorization", bearer(sa));
-    expect(get.body.contract.docusignStatus).toBe("completed");
+    expect(get.body.contract.docusignStatus).toBe("signed");
     expect(get.body.contract.signedDate).toBeTruthy();
     const signedDoc = (get.body.documents || []).find(
-      (d: any) => d.docType === "Signed Contract" && d.signingStatus === "completed"
+      (d: any) => d.docType === "Signed Contract" && d.signingStatus === "signed"
     );
     expect(signedDoc).toBeTruthy();
     expect(signedDoc.docusignEnvelopeId).toBe(send.body.envelopeId);

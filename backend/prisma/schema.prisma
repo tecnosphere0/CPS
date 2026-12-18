@@ -671,7 +671,7 @@ model contracts {
   renewal_alerts              Json?                      @default("[]")
   renewal_presentation_status String?                    @default("not_started") @db.VarChar(20)
   renewal_presentation        Json?                      @default("{}")
-  docusign_status             String?                    @default("unsent") @db.VarChar(20)
+  docusign_status             String?                    @default("pending") @db.VarChar(20)
   docusign_envelope           Json?                      @default("{}")
   signed_date                 DateTime?                  @db.Date
   signed_by                   String?                    @db.Uuid

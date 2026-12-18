@@ -29,12 +29,12 @@ const STATUS_STYLES: Record<string, string> = {
   expired: "bg-red-50 text-red-700 border-red-200",
   terminated: "bg-slate-100 text-slate-500 border-slate-200",
 };
+// CON 03 (§6.1) canonical DocuSign status: pending | sent | signed | expired.
 const DOCUSIGN_STYLES: Record<string, string> = {
-  unsent: "bg-slate-50 text-slate-500 border-slate-200",
+  pending: "bg-slate-50 text-slate-500 border-slate-200",
   sent: "bg-blue-50 text-blue-700 border-blue-200",
-  completed: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  declined: "bg-red-50 text-red-700 border-red-200",
-  voided: "bg-slate-100 text-slate-500 border-slate-200",
+  signed: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  expired: "bg-red-50 text-red-700 border-red-200",
 };
 
 const TABS = [
@@ -105,8 +105,8 @@ function DetailsPanel({ contract, canEdit, onStatusChange }: { contract: any; ca
         </div>
         <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
           <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">DocuSign (read-only · CON 03)</p>
-          <span className={`inline-flex px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider border ${DOCUSIGN_STYLES[contract.docusignStatus] || DOCUSIGN_STYLES.unsent}`}>
-            {contract.docusignStatus || "unsent"}
+          <span className={`inline-flex px-2.5 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wider border ${DOCUSIGN_STYLES[contract.docusignStatus] || DOCUSIGN_STYLES.pending}`}>
+            {contract.docusignStatus || "pending"}
           </span>
           <p className="mt-2 text-[11px] text-slate-400">Signing integration is a later step; status shown for reference only.</p>
         </div>

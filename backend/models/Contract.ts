@@ -65,8 +65,9 @@ const Contract = createModel({
       notes:       "",
     },
 
-    // ── CON 03 — DocuSign signing (integration deferred) ─────
-    docusignStatus:  "unsent",        // CONTRACT_DOCUSIGN_STATUSES
+    // ── CON 03 — DocuSign signing (§6.1 canonical status) ───
+    docusignStatus:       "pending",  // CANONICAL: pending | sent | signed | expired
+    docusignStatusNative: "",         // raw DocuSign-native state (traceability)
     docusignEnvelope: {
       envelopeId: "",
       sentAt:     null,

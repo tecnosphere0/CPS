@@ -20,8 +20,8 @@ export interface DocuSignSendResult {
 }
 
 export interface DocuSignStatusResult {
-  /** Mapped to CONTRACT_DOCUSIGN_STATUSES: sent | completed | declined | voided. */
-  status: "sent" | "completed" | "declined" | "voided";
+  /** DocuSign-NATIVE envelope state; mapped onto the canonical set via mapDocusignStatus(). */
+  status: "created" | "sent" | "delivered" | "completed" | "declined" | "voided" | "expired";
   signedAt?: string | null;
 }
 
