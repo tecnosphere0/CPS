@@ -22,6 +22,21 @@ import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
 import { generatePayloadHash } from '../integrations/hubspot/hubspot.mapping.js';
 import { syncClientToXero } from '../lib/xeroSync.js';
+import { getActiveContractForClient } from './contractController.js';
+
+// §10 pt2 ONE-SOURCE-OF-TRUTH (confirmed 16 Dec): the Module 04 `contracts` store is the ONLY place
+// for contract TYPE, DATES and DOCUMENTS. Module 02 (PCN/Practice) no longer persists these — the
+// create/update writers strip them below, and the detail reads surface the ACTIVE contract from
+// `contracts`. Hourly rate + rate history stay on the client until Module 09 (FLAGGED for Sir).
+// A new Practice still reads `contractType` transiently to decide the Direct→ICB hierarchy, but
+// does not persist it. Migrated field names:
+//   PCN:      contractType, contractStartDate, contractRenewalDate, contractExpiryDate, contractDocuments
+//   Practice: contractType, contractSignedDate, contractDocuments
+const MIGRATED_PCN_CONTRACT_FIELDS = [
+  "contractType", "contractStartDate", "contractRenewalDate", "contractExpiryDate", "contractDocuments",
+];
+const MIGRATED_PRACTICE_CONTRACT_FIELDS = ["contractType", "contractSignedDate", "contractDocuments"];
+const stripKeys = (obj: any, keys: string[]) => { for (const k of keys) if (obj) delete obj[k]; return obj; };
 
 export async function ensureContactIds(entityId: any, entity: any, Model: any, entityType: string) {
   const buckets = ['contacts', 'decisionMakers', 'financeContacts', 'localDecisionMakers'];
@@ -127,11 +142,10 @@ const formatComplianceGroupDetail = (beforeGroups = [], afterGroups = []) => {
    and mutates `payload` to append new entries to hourlyRateHistory.
    MUST run BEFORE PCN.findByIdAndUpdate(...) inside updatePCN.
 ══════════════════════════════════════════════════════════════════ */
+// §10 pt2 — contract DATES moved to the Module 04 contracts store; only the hourly RATE is still
+// tracked on the client (rate history stays until Module 09). FLAGGED for Sir.
 const TRACKED_FIELDS = [
   { key: "hourlyRate",           label: "Hourly Rate"    },
-  { key: "contractStartDate",    label: "Contract Start" },
-  { key: "contractRenewalDate",  label: "Renewal Date"   },
-  { key: "contractExpiryDate",   label: "Expiry Date"    },
 ];
 
 // @ts-ignore
@@ -1123,6 +1137,10 @@ export const getPCNById = async (req: Request, res: Response) => {
     // §10.1 rule (b): computed read-time roll-up = PCN's own typed spend + Σ practices.
     (pcn as any).spendRollup = pcnSpendRollup(pcn, practices);
 
+    // §10 pt2 — surface the ACTIVE contract (type/dates/documents) from the contracts store, not
+    // from the PCN record (those fields are no longer written on the client).
+    (pcn as any).activeContract = await getActiveContractForClient("PCN", String(pcn._id));
+
     // @ts-ignore
     recordView(PCN, req.params.id, req.user._id);
     res.json({ pcn });
@@ -1166,6 +1184,8 @@ export const createPCN = async (req: Request, res: Response) => {
       priority:        priority        || "normal",
       clientFacingData: clientFacingData || {},
     });
+    // §10 pt2 — contract type/dates/documents live in the contracts store, never on the PCN record.
+    stripKeys(payload, MIGRATED_PCN_CONTRACT_FIELDS);
 
     // @ts-ignore
     const pcn = await PCN.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });
@@ -1245,11 +1265,11 @@ export const updatePCN = async (req: Request, res: Response) => {
 
     payload = { ...payload, ...selectiveMerge };
 
-    //   Contract start date kabhi update nahi hoti — sirf creation pe set hoti hai
-    // @ts-ignore
-    delete payload.contractStartDate;
+    // §10 pt2 — contract type/dates/documents are owned by the contracts store; never persist them
+    // on the PCN record (the detail read surfaces the active contract from `contracts`).
+    stripKeys(payload, MIGRATED_PCN_CONTRACT_FIELDS);
 
-    //   NEW — Rate & Contract date change tracking
+    //   Rate change tracking (hourly rate stays on the client until M09; dates moved to contracts)
     // @ts-ignore
     trackFieldChanges(existing, payload, req.user._id);
 
@@ -1691,6 +1711,10 @@ export const getPracticeById = async (req: Request, res: Response) => {
         .slice(0, 3);
     }
 
+    // §10 pt2 — surface the ACTIVE contract (type/dates/documents) from the contracts store, not
+    // from the Practice record (those fields are no longer written on the client).
+    (practice as any).activeContract = await getActiveContractForClient("Practice", String(practice._id));
+
     // @ts-ignore
     recordView(Practice, req.params.id, req.user._id);
     res.json({ practice });
@@ -1725,6 +1749,9 @@ export const createPractice = async (req: Request, res: Response) => {
       if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
     }
     const payload  = normalizeComplianceGroup(req.body);
+    // §10 pt2 — contractType was read above only to decide the Direct→ICB hierarchy; it (and the
+    // other contract fields) are NOT persisted on the Practice — they live in the contracts store.
+    stripKeys(payload, MIGRATED_PRACTICE_CONTRACT_FIELDS);
     // @ts-ignore
     const practice = await Practice.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });
     const populated = await Practice.findById(practice._id)
@@ -1760,6 +1787,8 @@ export const updatePractice = async (req: Request, res: Response) => {
 
     delete req.body.hubspotSyncEnabled;
       const payload = normalizeComplianceGroup(req.body);
+    // §10 pt2 — contract type/dates/documents are owned by the contracts store, not the Practice.
+    stripKeys(payload, MIGRATED_PRACTICE_CONTRACT_FIELDS);
     if (Object.prototype.hasOwnProperty.call(payload, "complianceGroup")) {
       const existingCg = Array.isArray(existing.complianceGroup) ? existing.complianceGroup : (existing.complianceGroup ? [existing.complianceGroup] : []);
       const prev = existingCg.map((g: any) => String(g._id || g)).sort().join(",");

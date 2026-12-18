@@ -52,6 +52,40 @@ const loadClient = async (clientType: string, id: string): Promise<any | null> =
 };
 
 /**
+ * §10 pt2 ONE-SOURCE-OF-TRUTH — the contract is the only place for contract TYPE, DATES and
+ * DOCUMENTS. This resolves the ACTIVE contract for a PCN/Practice client so Module 02 pages can
+ * SHOW it (read from `contracts`, never from the client record). "Active" is a documented default
+ * (FLAGGED for Sir): status === "active" AND isActive, newest startDate first; if none is active,
+ * the newest non-deleted contract is returned so a draft/renewal is still surfaced. Returns null
+ * when the client has no contract yet.
+ */
+export const getActiveContractForClient = async (
+  clientType: string,
+  clientId: string
+): Promise<any | null> => {
+  if (!clientType || !clientId) return null;
+  const all = await Contract.find({ client: String(clientId), clientType: String(clientType) }).lean();
+  const live = (all || []).filter((c: any) => c.isActive !== false);
+  if (live.length === 0) return null;
+  const byStart = (c: any) => (c.startDate ? new Date(c.startDate).getTime() : 0);
+  const active = live.filter((c: any) => String(c.status) === "active").sort((a: any, b: any) => byStart(b) - byStart(a));
+  const chosen = active[0] || live.sort((a: any, b: any) => byStart(b) - byStart(a))[0];
+  if (!chosen) return null;
+  return {
+    id: chosen._id,
+    status: chosen.status,
+    contractType: chosen.contractType,
+    startDate: chosen.startDate ?? null,
+    endDate: chosen.endDate ?? null,
+    renewalDate: chosen.renewalDate ?? null,
+    signedDate: chosen.signedDate ?? null,
+    docusignStatus: chosen.docusignStatus ?? null,
+    documents: chosen.contractDocuments || [],
+    source: "contracts", // §10 pt2 — read from the Module 04 contracts store, not the client record
+  };
+};
+
+/**
  * §10 pt8 — required clinical SYSTEMS come from the client's record, NOT the contract. Only the PCN
  * record carries a `requiredSystems` object (booleans + `other`); a Practice has none. Returns the
  * list of enabled system names for the contract's client (empty for a Practice — FLAGGED for Sir).
