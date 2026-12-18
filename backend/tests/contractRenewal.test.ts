@@ -158,6 +158,42 @@ describe("Module 04 / Step 5 — renewals & alerts", () => {
     expect(again.body.signing.envelopeId).toBe(envelope);
   });
 
+  it("CON 04 (regression): a contract SIGNED in its prior term re-sends FRESH on renewal (not blocked by idempotency)", async () => {
+    // Prior term — send then mock-complete so the contract is genuinely `signed`.
+    const id = await makeContract("Signed prior term then renew", { renewalDate: inDays(90) });
+    const send = await request(app).post(`/api/contracts/${id}/send-for-signature`).set("Authorization", bearer(sa));
+    expect(send.status).toBe(201);
+    const priorEnvelope = send.body.envelopeId;
+    expect(priorEnvelope).toBeTruthy();
+
+    process.env.DOCUSIGN_MOCK_COMPLETE = "1";
+    try {
+      const poll = await request(app).get("/api/contracts/cron/docusign-status").set("Authorization", bearer(CRON));
+      expect(poll.status).toBe(200);
+    } finally {
+      delete process.env.DOCUSIGN_MOCK_COMPLETE;
+    }
+    const signed = await request(app).get(`/api/contracts/${id}`).set("Authorization", bearer(sa));
+    expect(signed.body.contract.docusignStatus).toBe("signed");
+
+    // Entering the renewal round must RESET the prior-term signing state (fresh round).
+    const renewCron = await request(app).get("/api/contracts/cron/renewals").set("Authorization", bearer(CRON));
+    expect(renewCron.status).toBe(200);
+    const entered = await request(app).get(`/api/contracts/${id}`).set("Authorization", bearer(sa));
+    expect(entered.body.contract.status).toBe("renewing");
+    expect(entered.body.contract.docusignStatus).toBe("pending"); // reset from "signed"
+    expect(entered.body.contract.docusignEnvelope.envelopeId).toBeFalsy(); // prior envelope cleared
+
+    // Approval must send a FRESH signature — before the fix the idempotency guard saw the stale
+    // `signed` state and silently sent nothing while reporting success.
+    const approve = await request(app).post(`/api/contracts/${id}/renewal/approve`)
+      .set("Authorization", bearer(sa)).send({ note: "Renewal approved" });
+    expect(approve.status).toBe(200);
+    expect(approve.body.signing.idempotent).toBe(false); // NOT a silent no-op
+    expect(approve.body.signing.docusignStatus).toBe("sent");
+    expect(approve.body.signing.envelopeId).toBeTruthy();
+  });
+
   /* ── CON 10 (M04 side): renewal discussion date + presentation ──── */
 
   it("CON 10: set + get renewal discussion date and presentation status", async () => {

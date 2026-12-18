@@ -127,8 +127,20 @@ export const renewalCron = async (req: Request, res: Response) => {
 
       const now = new Date();
       const alertEntry = { type: "renewing_started", daysBefore: left, firedAt: now };
+      // Entering the renewal round resets the signing state so the renewal is a
+      // FRESH signature round. A contract reaching renewal is normally already
+      // signed in its prior term; without this reset createSigningEnvelope's
+      // idempotency guard (sent/signed) would short-circuit the renewal send and
+      // report success while sending nothing (A-pt5 / CON 04).
       await Contract.findByIdAndUpdate((c as any)._id, {
-        $set: { status: "renewing", renewalEnteredAt: now },
+        $set: {
+          status: "renewing",
+          renewalEnteredAt: now,
+          docusignStatus: "pending",
+          docusignStatusNative: "",
+          docusignEnvelope: { envelopeId: "", sentAt: null, signedAt: null },
+          renewalApproval: { approved: false, approvedBy: null, approvedAt: null, note: "" },
+        },
         $push: { renewalAlerts: alertEntry },
       });
       enteredRenewing++;
