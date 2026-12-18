@@ -357,17 +357,23 @@ function SkillsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
   );
 }
 
-/* ══════════ CLINICIANS (CON 08 — placeholder) ══════════ */
+/* ══════════ CLINICIANS (CON 08 — suitability matching) ══════════ */
 function CliniciansPanel({ id }: { id: string }) {
   const { data, isLoading } = useSuitableClinicians(id);
   if (isLoading) return <div className="py-12 flex justify-center"><Spinner /></div>;
   const skills = data?.requiredSkills || [];
+  const suitable = data?.suitable || [];
+  const gaps = data?.gaps || [];
+  const assigned = data?.assignedClinicians || [];
   return (
     <div className="space-y-4">
+      {/* Experience-matching limitation (NOT fabricated) */}
       <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-700 flex items-start gap-2">
         <Info size={14} className="mt-0.5 shrink-0" />
-        Suitable-clinician matching (compare required skills vs clinician skills + restriction hard-block) completes in a later module (CON 08). This view lists the contract's requirements only.
+        Matching is on skill-name presence only. Required experience (years/level) is not matched yet — Module 03 has no structured clinician experience field (§10 pt8). Restricted clinicians are hard-blocked (§10 rule 07).
       </div>
+
+      {/* Required skills */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
         <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">Required Skills</p>
         {skills.length === 0 ? (
@@ -383,9 +389,65 @@ function CliniciansPanel({ id }: { id: string }) {
           </div>
         )}
       </div>
+
+      {/* Coverage gaps (A-pt9) */}
+      {gaps.length > 0 && (
+        <div className="rounded-2xl border border-red-200 bg-red-50 px-4 py-3 shadow-sm">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-red-500 mb-2 flex items-center gap-1.5"><AlertCircle size={12} /> Unfilled skill gaps</p>
+          <div className="flex flex-wrap gap-2">
+            {gaps.map((g: string, i: number) => (
+              <span key={i} className="inline-flex px-2.5 py-1 rounded-lg bg-white border border-red-200 text-xs font-semibold text-red-600">{g}</span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Suitable clinicians */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">
+        <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-5 pt-5 pb-2">
+          Suitable Clinicians{suitable.length ? ` (${suitable.length})` : ""}
+        </p>
+        {suitable.length === 0 ? (
+          <p className="px-5 pb-5 text-sm text-slate-400">No non-restricted clinician matches a required skill.</p>
+        ) : (
+          <div className="w-full overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead><tr className="border-b border-slate-100 bg-slate-50/60">
+                {["Clinician", "Type", "Status", "Matched skills", "Missing", ""].map((h) => <th key={h} className="px-5 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-400 whitespace-nowrap">{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {suitable.map((c: any) => (
+                  <tr key={c.clinicianId} className="border-b border-slate-50 last:border-0">
+                    <td className="px-5 py-3 font-semibold text-slate-700 whitespace-nowrap">{c.fullName || "—"}</td>
+                    <td className="px-5 py-3 text-slate-600 whitespace-nowrap">{c.clinicianType || "—"}</td>
+                    <td className="px-5 py-3 text-slate-600 whitespace-nowrap capitalize">{c.status || "—"}</td>
+                    <td className="px-5 py-3 text-slate-700">{(c.matchedSkills || []).join(", ") || "—"}</td>
+                    <td className="px-5 py-3 text-slate-400">{(c.missingSkills || []).join(", ") || "—"}</td>
+                    <td className="px-5 py-3 text-right">
+                      {c.fullMatch && <span className="inline-flex px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold uppercase tracking-wider">Full match</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Assigned clinicians (A-pt10 manual) */}
       <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
         <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mb-2">Assigned Clinicians</p>
-        <p className="text-sm text-slate-400">None assigned yet.</p>
+        {assigned.length === 0 ? (
+          <p className="text-sm text-slate-400">None assigned yet. Assignment is manual now; booking-driven assignment arrives with Module 05.</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {assigned.map((a: any, i: number) => (
+              <span key={i} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
+                <span className="font-semibold">{a.name || a.clinicianId}</span>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
