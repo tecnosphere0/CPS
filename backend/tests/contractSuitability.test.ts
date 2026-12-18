@@ -27,9 +27,9 @@ const idOf = (e: any) => String(e?._id ?? e?.id ?? "");
 const login = (email: string) =>
   request(app).post("/api/auth/login").send({ email, password: testPassword });
 
-// Unique skill tokens so seed/other-test clinicians cannot accidentally cover them.
-const SKILL_COVERED = "Wound Care ZZ9";
-const SKILL_GAP = "ECG Interpretation ZZ9";
+// Skills from the controlled Module 03 list (§10 pt8). No seeded clinician carries either.
+const SKILL_COVERED = "COPD/Asthma";
+const SKILL_GAP = "Frailty";
 
 describe("Module 04 / Step 6 — CON 08 suitable clinicians", () => {
   let sa = "", fin = "", clin = "";

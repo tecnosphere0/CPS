@@ -30,10 +30,9 @@ const Contract = createModel({
   refs: {
     // `client` is polymorphic across CONTRACT_CLIENT_TYPES (PCN|Practice) → stored as a plain id
     // (+ `clientType`), resolved in Step 2 rather than via a single-model populate ref.
-    createdBy:      { model: "User" },
-    signedBy:       { model: "User" },
-    ownerUser:      { model: "User" },  // A-pt14 responsible ops manager (owner_user_id)
-    accountManager: { model: "User" },  // A-pt14 account_manager_id
+    createdBy:             { model: "User" },  // who recorded it (audit/history; NOT the owner)
+    signedBy:              { model: "User" },
+    responsibleOpsManager: { model: "User" },  // §10 pt14 owner — "edit own" keys off THIS, not createdBy
   },
   defaults: {
     // ── CON 01 — identity, client link & type ───────────────
@@ -42,8 +41,8 @@ const Contract = createModel({
     clientType:   "PCN",              // PCN | Practice (CONTRACT_CLIENT_TYPES, A-pt3)
     client:       null,               // id of the linked Module 02 client (one client_id)
     clientName:   "",                 // denormalised client name for display/search
-    contractType: "Direct",           // ARRS | EA | Direct (CONTRACT_TYPES) — ASSUMPTION CON01
-    service:      "",                 // A-pt14 service provided under the contract
+    contractType: "Direct",           // ARRS | EA | Direct (CONTRACT_TYPES)
+    service:      "",                 // §10 pt14 service provided under the contract
     status:       "draft",            // draft | active | renewal_due | expired | terminated
 
     // ── CON 04 / CON 05 — dates, renewal management & alerts ─
@@ -97,26 +96,28 @@ const Contract = createModel({
     hourlyRatePence:     null,        // agreed clinician hourly rate in pence
     spendToDatePence:    null,        // recorded spend against the contract in pence
 
-    // ── CON 07 — required skills & experience (A-pt8) ────────
-    // [{ skill, experienceYears, level }] — skill names reuse M03 specialisms vocabulary
+    // ── CON 07 — required skills & experience (§10 pt8) ──────
+    // [{ skill, minExperienceYears, clinicianType? }] — `skill` is from the controlled
+    // Module 03 skills list (CONTRACT_REQUIRED_SKILLS). `level` bands are removed (pt8);
+    // experience is a MINIMUM number of years, optionally scoped to a clinicianType.
+    // Required clinical SYSTEMS are NOT stored here — they come from the PCN record's
+    // `requiredSystems` (§10 pt8); CON 08 reads them from the client.
     requiredSkills:     [],
-    requiredSystems:    [],           // ["EMIS", "SystmOne", ...]
-    requiredExperience: "",           // free-text supplementary requirement
     minClinicians:      0,            // headcount the contract needs (CON 08 gap analysis)
 
     // ── CON 08 — manually assigned clinicians (A-pt10; M05 bookings later) ──
     // [{ clinicianId, name, note, assignedAt, assignedBy }]
     assignedClinicians: [],
 
-    // ── A-pt14 — ownership / new-business fields ─────────────
-    ownerUser:      null,             // responsible ops manager (owner_user_id)
-    accountManager: null,             // account_manager_id
-    reasonSecured:  "",               // why/how the contract was won
+    // ── §10 pt14 — ownership / new-business fields ───────────
+    responsibleOpsManager: null,      // the owning ops manager (a User) — ownership, independent of createdBy
+    reasonWon:             "",        // why/how the contract was won
+    newBusinessOrRenewal:  "new_business", // CONTRACT_NEW_BUSINESS_TYPES: new_business | renewal
 
     // ── Misc ────────────────────────────────────────────────
     notes:      "",
     isActive:   true,
-    createdBy:  null,                 // §10 pt13 ownership scoping (ops_manager own records)
+    createdBy:  null,                 // who recorded the contract (audit/history only)
   },
 });
 

@@ -11,7 +11,8 @@ import {
   CONTRACT_STATUSES,
   CONTRACT_DOC_TYPES,
   CONTRACT_ADJUSTMENT_TYPES,
-  CONTRACT_ADJUSTMENT_BASES,
+  CONTRACT_NEW_BUSINESS_TYPES,
+  CONTRACT_REQUIRED_SKILLS,
 } from "../config/contractConfig.js";
 
 /**
@@ -40,7 +41,8 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
     expect(CONTRACT_STATUSES).toContain("renewal_due");
     expect(CONTRACT_DOC_TYPES).toContain("Signed Contract");
     expect(CONTRACT_ADJUSTMENT_TYPES).toEqual(["increase", "decrease"]);
-    expect(CONTRACT_ADJUSTMENT_BASES).toEqual(["hours", "value"]);
+    expect(CONTRACT_NEW_BUSINESS_TYPES).toEqual(["new_business", "renewal"]); // §10 pt14
+    expect(CONTRACT_REQUIRED_SKILLS).toContain("COPD/Asthma"); // §10 pt8 controlled list
   });
 
   it("money helper round-trips pounds↔pence and formats GBP", () => {
@@ -70,12 +72,11 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
       contractValuePence: poundsToPence(120000),
       annualValuePence: poundsToPence(120000),
       hourlyRatePence: poundsToPence(45),
-      requiredSkills: [{ skill: "SMR", experienceYears: 2, level: "experienced" }],
-      requiredSystems: ["EMIS"],
+      requiredSkills: [{ skill: "Structured Medication Review", minExperienceYears: 2 }],
       minClinicians: 2,
-      ownerUser: "user-ops-1",
-      accountManager: "user-am-1",
-      reasonSecured: "Existing relationship",
+      responsibleOpsManager: "user-ops-1",
+      reasonWon: "Existing relationship",
+      newBusinessOrRenewal: "renewal",
     });
 
     const saved: any = await (Contract as any).findById(idOf(c)).lean();
@@ -89,13 +90,13 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
     expect(saved.contractValuePence).toBe(12000000);
     expect(saved.hourlyRatePence).toBe(4500);
     expect(penceToPounds(saved.hourlyRatePence)).toBe(45);
-    // CON 07 — structured required skills
-    expect(saved.requiredSkills[0]).toEqual({ skill: "SMR", experienceYears: 2, level: "experienced" });
+    // CON 07 — structured required skills (§10 pt8: controlled skill + min years)
+    expect(saved.requiredSkills[0]).toEqual({ skill: "Structured Medication Review", minExperienceYears: 2 });
     expect(saved.minClinicians).toBe(2);
-    // A-pt14 ownership
-    expect(saved.ownerUser).toBe("user-ops-1");
-    expect(saved.accountManager).toBe("user-am-1");
-    expect(saved.reasonSecured).toBe("Existing relationship");
+    // §10 pt14 ownership / new-business
+    expect(saved.responsibleOpsManager).toBe("user-ops-1");
+    expect(saved.reasonWon).toBe("Existing relationship");
+    expect(saved.newBusinessOrRenewal).toBe("renewal");
     // defaults present
     expect(saved.renewalPresentationStatus).toBe("not_started");
     expect(saved.docusignStatus).toBe("pending"); // canonical §6.1 default
@@ -145,7 +146,7 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
     expect(saved.contractDocuments[0].docusignEnvelopeId).toBe("env-123");
   });
 
-  it("CON 06 — persists a mid-contract adjustment (A-pt7 shape) linked to the contract", async () => {
+  it("CON 06 — persists a mid-contract adjustment (§10 pt7 shape) linked to the contract", async () => {
     const c: any = await (Contract as any).create({
       title: "Adjustment contract",
       clientType: "PCN",
@@ -158,10 +159,10 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
     const adj: any = await (ContractAdjustment as any).create({
       contract: idOf(c),
       type: "increase",
-      basis: "value",
-      amount: poundsToPence(500),      // £500 uplift, in pence
+      valueChangePence: poundsToPence(500),   // £500 uplift, in pence
       adjustedSpendPence: poundsToPence(500),
       startDate: "2026-07-01",
+      endDate: "2026-12-31",
       reason: "Additional sessions",
       approvedBy: "user-director-1",
       createdBy: "user-ops-1",
@@ -170,10 +171,11 @@ describe("Module 04 / Step 1 — contract record, adjustment child, money, docum
     const savedAdj: any = await (ContractAdjustment as any).findById(idOf(adj)).lean();
     expect(savedAdj.contract).toBe(idOf(c));
     expect(savedAdj.type).toBe("increase");
-    expect(savedAdj.basis).toBe("value");
-    expect(savedAdj.amount).toBe(50000);
+    expect(savedAdj.valueChangePence).toBe(50000);
+    expect(savedAdj.hoursPerWeekChange).toBeNull();
     expect(savedAdj.adjustedSpendPence).toBe(50000);
     expect(savedAdj.approvedBy).toBe("user-director-1");
+    expect(savedAdj.createdBy).toBe("user-ops-1");
 
     // the adjustment is queryable by its contract link (CON 06/CON 11 history)
     const history: any[] = await (ContractAdjustment as any).find({ contract: idOf(c) });

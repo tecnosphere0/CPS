@@ -18,9 +18,13 @@ import { fmtDate } from "../../../lib/formatters";
 import { toast } from "sonner";
 
 const DOC_TYPES = ["Signed Contract", "Variation", "Schedule", "Statement of Work", "NDA", "DPA", "Other"];
-const SKILL_LEVELS = ["junior", "experienced", "expert"];
+// Controlled Module 03 skills list (§10 pt8). Mirrors backend CONTRACT_REQUIRED_SKILLS.
+const REQUIRED_SKILLS = [
+  "COPD/Asthma", "Diabetes", "Hypertension/CVD", "Structured Medication Review",
+  "Care Home / Ward Rounds", "Anticoagulation", "Minor Illness", "Women's Health",
+  "Mental Health", "Frailty",
+];
 const ADJ_TYPES = ["increase", "decrease"];
-const ADJ_BASES = ["value", "hours"];
 
 const STATUS_STYLES: Record<string, string> = {
   draft: "bg-slate-50 text-slate-600 border-slate-200",
@@ -75,8 +79,9 @@ function DetailsPanel({ contract, canEdit, onStatusChange }: { contract: any; ca
           <Field label="Annual Value" value={contract.money?.annualValueFormatted || "—"} />
           <Field label="Hourly Rate" value={contract.money?.hourlyRateFormatted || "—"} />
           <Field label="Spend to Date" value={contract.money?.spendToDateFormatted || "—"} />
-          <Field label="Owner (Ops)" value={contract.ownerUser || "—"} />
-          <Field label="Reason Secured" value={contract.reasonSecured || "—"} />
+          <Field label="Responsible Ops Manager" value={contract.responsibleOpsManager || "—"} />
+          <Field label="New business / renewal" value={contract.newBusinessOrRenewal === "renewal" ? "Renewal" : "New business"} />
+          <Field label="Reason Won" value={contract.reasonWon || "—"} />
         </div>
       </div>
 
@@ -206,15 +211,19 @@ function AdjustmentsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
   const { data, isLoading } = useContractAdjustments(id);
   const addM = useAddContractAdjustment(id);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ type: "increase", basis: "value", amount: "", reason: "", startDate: "" });
+  const [form, setForm] = useState({ type: "increase", basis: "value", amount: "", reason: "", startDate: "", endDate: "" });
   const adjustments = data?.adjustments || [];
 
   const save = async () => {
-    if (form.amount === "") { toast.error("Amount is required"); return; }
+    if (form.amount === "") { toast.error("A change amount is required"); return; }
+    // §10 pt7 — submit either a value change (£) or a change in hours per week.
+    const changeField = form.basis === "value"
+      ? { valueChange: Number(form.amount) }
+      : { hoursPerWeekChange: Number(form.amount) };
     try {
-      await addM.mutateAsync({ type: form.type, basis: form.basis, amount: Number(form.amount), reason: form.reason, startDate: form.startDate || null });
+      await addM.mutateAsync({ type: form.type, ...changeField, reason: form.reason, startDate: form.startDate || null, endDate: form.endDate || null });
       toast.success("Adjustment recorded");
-      setOpen(false); setForm({ type: "increase", basis: "value", amount: "", reason: "", startDate: "" });
+      setOpen(false); setForm({ type: "increase", basis: "value", amount: "", reason: "", startDate: "", endDate: "" });
     } catch (e: any) { toast.error(e?.response?.data?.message || "Failed to record adjustment"); }
   };
 
@@ -239,15 +248,15 @@ function AdjustmentsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
         <div className="w-full overflow-x-auto">
           <table className="min-w-full text-sm">
             <thead><tr className="border-b border-slate-100 bg-slate-50/60">
-              {["Type", "Basis", "Amount", "Start", "Reason"].map((h) => <th key={h} className="px-5 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-400 whitespace-nowrap">{h}</th>)}
+              {["Type", "Change", "Start", "End", "Reason"].map((h) => <th key={h} className="px-5 py-3 text-left text-[10px] font-bold uppercase tracking-wider text-slate-400 whitespace-nowrap">{h}</th>)}
             </tr></thead>
             <tbody>
               {adjustments.map((a: any) => (
                 <tr key={a._id} className="border-b border-slate-50 last:border-0">
                   <td className="px-5 py-3 font-semibold text-slate-700 capitalize">{a.type}</td>
-                  <td className="px-5 py-3 text-slate-600 capitalize">{a.basis}</td>
-                  <td className="px-5 py-3 text-slate-700 whitespace-nowrap">{a.basis === "value" ? `£${((a.amount || 0) / 100).toLocaleString("en-GB", { minimumFractionDigits: 2 })}` : `${a.amount} hrs`}</td>
+                  <td className="px-5 py-3 text-slate-700 whitespace-nowrap">{a.valueChangePence != null ? `£${((a.valueChangePence || 0) / 100).toLocaleString("en-GB", { minimumFractionDigits: 2 })}` : a.hoursPerWeekChange != null ? `${a.hoursPerWeekChange} hrs/wk` : "—"}</td>
                   <td className="px-5 py-3 text-slate-600 whitespace-nowrap">{a.startDate ? fmtDate(a.startDate) : "—"}</td>
+                  <td className="px-5 py-3 text-slate-600 whitespace-nowrap">{a.endDate ? fmtDate(a.endDate) : "—"}</td>
                   <td className="px-5 py-3 text-slate-600">{a.reason || "—"}</td>
                 </tr>
               ))}
@@ -268,12 +277,16 @@ function AdjustmentsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
                 <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm capitalize">
                   {ADJ_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
-                <select value={form.basis} onChange={(e) => setForm({ ...form, basis: e.target.value })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm capitalize">
-                  {ADJ_BASES.map((b) => <option key={b} value={b}>{b}</option>)}
+                <select value={form.basis} onChange={(e) => setForm({ ...form, basis: e.target.value })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm">
+                  <option value="value">Value (£)</option>
+                  <option value="hours">Hours per week</option>
                 </select>
               </div>
-              <input type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder={form.basis === "value" ? "Amount (£)" : "Hours"} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm" />
-              <input type="date" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm" />
+              <input type="number" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder={form.basis === "value" ? "Change in value (£)" : "Change in hours/week"} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm" />
+              <div className="grid grid-cols-2 gap-3">
+                <input type="date" value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm" />
+                <input type="date" value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm" />
+              </div>
               <textarea value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} placeholder="Reason" rows={2} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-sm" />
             </div>
             <div className="flex gap-3 px-5 py-4 border-t border-slate-100">
@@ -296,12 +309,18 @@ function SkillsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
 
   useEffect(() => { if (data?.requiredSkills) setSkills(data.requiredSkills); }, [data]);
 
-  const addRow = () => setSkills((s) => [...s, { skill: "", experienceYears: 0, level: "experienced" }]);
+  const addRow = () => setSkills((s) => [...s, { skill: REQUIRED_SKILLS[0], minExperienceYears: 0, clinicianType: "" }]);
   const update = (i: number, patch: any) => setSkills((s) => s.map((row, idx) => (idx === i ? { ...row, ...patch } : row)));
   const remove = (i: number) => setSkills((s) => s.filter((_, idx) => idx !== i));
 
   const save = async () => {
-    const clean = skills.filter((s) => s.skill && s.skill.trim()).map((s) => ({ skill: s.skill.trim(), experienceYears: Number(s.experienceYears) || 0, level: s.level }));
+    const clean = skills
+      .filter((s) => s.skill && REQUIRED_SKILLS.includes(s.skill))
+      .map((s) => ({
+        skill: s.skill,
+        minExperienceYears: Number(s.minExperienceYears) || 0,
+        ...(s.clinicianType && s.clinicianType.trim() ? { clinicianType: s.clinicianType.trim() } : {}),
+      }));
     try { await setM.mutateAsync({ requiredSkills: clean }); toast.success("Required skills updated"); setEditing(false); }
     catch (e: any) { toast.error(e?.response?.data?.message || "Failed to save skills"); }
   };
@@ -314,7 +333,7 @@ function SkillsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
       <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
         <div>
           <h3 className="text-sm font-bold text-slate-700">Required Skills & Experience</h3>
-          <p className="text-[11px] text-slate-400">Structured {`{ skill, experience, level }`} (CON 07).</p>
+          <p className="text-[11px] text-slate-400">Controlled skill + minimum years (+ optional clinician type) — §10 pt8.</p>
         </div>
         {canEdit && !editing && (
           <button onClick={() => { setSkills(current.length ? current : []); setEditing(true); }} className="h-8 px-3 rounded-lg border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50">Edit</button>
@@ -329,7 +348,7 @@ function SkillsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
             {current.map((s: any, i: number) => (
               <span key={i} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
                 <span className="font-semibold">{s.skill}</span>
-                <span className="text-xs text-slate-400">{s.experienceYears}y · {s.level}</span>
+                <span className="text-xs text-slate-400">min {s.minExperienceYears || 0}y{s.clinicianType ? ` · ${s.clinicianType}` : ""}</span>
               </span>
             ))}
           </div>
@@ -338,11 +357,11 @@ function SkillsPanel({ id, canEdit }: { id: string; canEdit: boolean }) {
         <div className="p-5 space-y-3">
           {skills.map((s, i) => (
             <div key={i} className="grid grid-cols-12 gap-2 items-center">
-              <input value={s.skill} onChange={(e) => update(i, { skill: e.target.value })} placeholder="Skill" className="col-span-5 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm" />
-              <input type="number" min="0" value={s.experienceYears} onChange={(e) => update(i, { experienceYears: e.target.value })} placeholder="Years" className="col-span-3 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm" />
-              <select value={s.level} onChange={(e) => update(i, { level: e.target.value })} className="col-span-3 bg-slate-50 border border-slate-200 rounded-lg px-2 py-2 text-sm capitalize">
-                {SKILL_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+              <select value={s.skill} onChange={(e) => update(i, { skill: e.target.value })} className="col-span-5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-2 text-sm">
+                {REQUIRED_SKILLS.map((k) => <option key={k} value={k}>{k}</option>)}
               </select>
+              <input type="number" min="0" value={s.minExperienceYears ?? 0} onChange={(e) => update(i, { minExperienceYears: e.target.value })} placeholder="Min yrs" className="col-span-3 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm" />
+              <input value={s.clinicianType || ""} onChange={(e) => update(i, { clinicianType: e.target.value })} placeholder="Clinician type (optional)" className="col-span-3 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm" />
               <button onClick={() => remove(i)} className="col-span-1 h-8 w-8 rounded-lg bg-red-50 border border-red-200 text-red-500 inline-flex items-center justify-center"><X size={13} /></button>
             </div>
           ))}
@@ -370,7 +389,7 @@ function CliniciansPanel({ id }: { id: string }) {
       {/* Experience-matching limitation (NOT fabricated) */}
       <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-700 flex items-start gap-2">
         <Info size={14} className="mt-0.5 shrink-0" />
-        Matching is on skill-name presence only. Required experience (years/level) is not matched yet — Module 03 has no structured clinician experience field (§10 pt8). Restricted clinicians are hard-blocked (§10 rule 07).
+        Matching is on skill-name presence only. Required minimum experience (years) is not matched yet — Module 03 has no structured clinician experience field (§10 pt8). Restricted clinicians are hard-blocked (§10 rule 07).
       </div>
 
       {/* Required skills */}
@@ -383,7 +402,7 @@ function CliniciansPanel({ id }: { id: string }) {
             {skills.map((s: any, i: number) => (
               <span key={i} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-700">
                 <span className="font-semibold">{s.skill}</span>
-                <span className="text-xs text-slate-400">{s.experienceYears}y · {s.level}</span>
+                <span className="text-xs text-slate-400">min {s.minExperienceYears || 0}y{s.clinicianType ? ` · ${s.clinicianType}` : ""}</span>
               </span>
             ))}
           </div>
@@ -460,7 +479,7 @@ function HistoryPanel({ id }: { id: string }) {
   if (la || ld) return <div className="py-12 flex justify-center"><Spinner /></div>;
 
   const events = [
-    ...((adjData?.adjustments || []).map((a: any) => ({ when: a.createdAt || a.startDate, kind: "Adjustment", text: `${a.type} (${a.basis})${a.reason ? ` — ${a.reason}` : ""}` }))),
+    ...((adjData?.adjustments || []).map((a: any) => ({ when: a.createdAt || a.startDate, kind: "Adjustment", text: `${a.type} (${a.valueChangePence != null ? "value" : "hours/week"})${a.reason ? ` — ${a.reason}` : ""}` }))),
     ...((docData?.documents || []).map((d: any) => ({ when: d.uploadedAt, kind: "Document", text: `${d.docName} added` }))),
   ].filter((e) => e.when).sort((a, b) => new Date(b.when).getTime() - new Date(a.when).getTime());
 

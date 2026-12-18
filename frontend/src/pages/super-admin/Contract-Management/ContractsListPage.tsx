@@ -83,7 +83,9 @@ interface ContractForm {
   renewalDate: string;
   contractValue: string;
   hourlyRate: string;
-  ownerUser: string;
+  responsibleOpsManager: string;
+  newBusinessOrRenewal: string;
+  reasonWon: string;
 }
 
 const buildForm = (c?: any): ContractForm => ({
@@ -98,7 +100,9 @@ const buildForm = (c?: any): ContractForm => ({
   renewalDate:  c?.renewalDate ? String(c.renewalDate).slice(0, 10) : "",
   contractValue: c?.money?.contractValue != null ? String(c.money.contractValue) : "",
   hourlyRate:    c?.money?.hourlyRate != null ? String(c.money.hourlyRate) : "",
-  ownerUser:    c?.ownerUser || "",
+  responsibleOpsManager: c?.responsibleOpsManager || "",
+  newBusinessOrRenewal:  c?.newBusinessOrRenewal || "new_business",
+  reasonWon:    c?.reasonWon || "",
 });
 
 /* ══════════ CONTRACT MODAL (create / edit) ══════════ */
@@ -179,12 +183,19 @@ const ContractModal: React.FC<ModalProps> = ({ existing, clients, users, onClose
             <F label="Start Date"><Input type="date" value={form.startDate} onChange={set("startDate")} /></F>
             <F label="End Date"><Input type="date" value={form.endDate} onChange={set("endDate")} /></F>
             <F label="Renewal Date"><Input type="date" value={form.renewalDate} onChange={set("renewalDate")} /></F>
-            <F label="Owner (Responsible Ops)">
-              <Select value={form.ownerUser} onChange={set("ownerUser")}>
+            <F label="Responsible Ops Manager">
+              <Select value={form.responsibleOpsManager} onChange={set("responsibleOpsManager")}>
                 <option value="">— None —</option>
                 {users.map((u) => <option key={u._id || u.id} value={u._id || u.id}>{u.fullName || u.name || u.email}</option>)}
               </Select>
             </F>
+            <F label="New business / renewal">
+              <Select value={form.newBusinessOrRenewal} onChange={set("newBusinessOrRenewal")}>
+                <option value="new_business">New business</option>
+                <option value="renewal">Renewal</option>
+              </Select>
+            </F>
+            <div className="sm:col-span-2"><F label="Reason Won"><Input value={form.reasonWon} onChange={set("reasonWon")} placeholder="Why/how the contract was won" /></F></div>
             <F label="Contract Value (£)"><Input type="number" min="0" step="0.01" value={form.contractValue} onChange={set("contractValue")} placeholder="0.00" /></F>
             <F label="Hourly Rate (£)"><Input type="number" min="0" step="0.01" value={form.hourlyRate} onChange={set("hourlyRate")} placeholder="0.00" /></F>
           </div>
@@ -248,7 +259,9 @@ export default function ContractsListPage() {
       title: form.title, clientType: form.clientType, client: form.client, contractType: form.contractType,
       service: form.service, status: form.status,
       startDate: form.startDate || null, endDate: form.endDate || null, renewalDate: form.renewalDate || null,
-      ownerUser: form.ownerUser || null,
+      responsibleOpsManager: form.responsibleOpsManager || null,
+      newBusinessOrRenewal: form.newBusinessOrRenewal || "new_business",
+      reasonWon: form.reasonWon || "",
     };
     if (form.contractValue !== "") payload.contractValue = Number(form.contractValue);
     if (form.hourlyRate !== "") payload.hourlyRate = Number(form.hourlyRate);

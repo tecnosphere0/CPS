@@ -17,8 +17,8 @@ import {
   CONTRACT_DOC_STATUSES,
   CONTRACT_DOCUSIGN_STATUSES,
   CONTRACT_ADJUSTMENT_TYPES,
-  CONTRACT_ADJUSTMENT_BASES,
-  CONTRACT_SKILL_LEVELS,
+  CONTRACT_REQUIRED_SKILLS,
+  CONTRACT_NEW_BUSINESS_TYPES,
   CONTRACT_RENEWAL_PRESENTATION_STATUSES,
 } from "../config/contractConfig.js";
 
@@ -1147,11 +1147,12 @@ export const roleKeyParamSchema = z.object({
  * (A-money) — the stored fields carry the explicit `…Pence` suffix.
  */
 
-/** CON 07 (A-pt8) — one structured required-skill entry { skill, experienceYears, level }. */
+/** CON 07 (§10 pt8) — one required-skill entry: skill from the controlled Module 03 skills list,
+ *  a MINIMUM number of years' experience, and an optional clinician type. No competency "level". */
 export const contractRequiredSkillSchema = z.object({
-  skill: z.string().trim().min(1, "skill is required").max(150),
-  experienceYears: z.coerce.number().nonnegative("experienceYears must be ≥ 0").max(70).optional().default(0),
-  level: z.enum(CONTRACT_SKILL_LEVELS).optional(),
+  skill: z.enum(CONTRACT_REQUIRED_SKILLS, { message: "skill must be one of the controlled Module 03 skills" }),
+  minExperienceYears: z.coerce.number().nonnegative("minExperienceYears must be ≥ 0").max(70).optional().default(0),
+  clinicianType: z.string().trim().max(100).optional(),
 });
 
 export const createContractSchema = z.object({
@@ -1177,12 +1178,11 @@ export const createContractSchema = z.object({
   hourlyRate: z.coerce.number().nonnegative().optional(),
   spendToDate: z.coerce.number().nonnegative().optional(),
   requiredSkills: z.array(contractRequiredSkillSchema).optional(),
-  requiredSystems: z.array(z.string().trim().max(100)).optional(),
-  requiredExperience: z.string().trim().max(2000).optional(),
   minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
-  ownerUser: z.string().trim().max(100).nullable().optional(),
-  accountManager: z.string().trim().max(100).nullable().optional(),
-  reasonSecured: z.string().trim().max(2000).optional(),
+  // §10 pt14 ownership / new-business
+  responsibleOpsManager: z.string().trim().max(100).nullable().optional(),
+  newBusinessOrRenewal: z.enum(CONTRACT_NEW_BUSINESS_TYPES).optional(),
+  reasonWon: z.string().trim().max(2000).optional(),
   notes: z.string().trim().max(2000).optional(),
 });
 
@@ -1209,12 +1209,11 @@ export const updateContractSchema = z.object({
   hourlyRate: z.coerce.number().nonnegative().optional(),
   spendToDate: z.coerce.number().nonnegative().optional(),
   requiredSkills: z.array(contractRequiredSkillSchema).optional(),
-  requiredSystems: z.array(z.string().trim().max(100)).optional(),
-  requiredExperience: z.string().trim().max(2000).optional(),
   minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
-  ownerUser: z.string().trim().max(100).nullable().optional(),
-  accountManager: z.string().trim().max(100).nullable().optional(),
-  reasonSecured: z.string().trim().max(2000).optional(),
+  // §10 pt14 ownership / new-business
+  responsibleOpsManager: z.string().trim().max(100).nullable().optional(),
+  newBusinessOrRenewal: z.enum(CONTRACT_NEW_BUSINESS_TYPES).optional(),
+  reasonWon: z.string().trim().max(2000).optional(),
   notes: z.string().trim().max(2000).optional(),
   isActive: z.boolean().optional(),
 });
@@ -1245,23 +1244,25 @@ export const contractDocumentAccessSchema = z.object({
   documentName: z.string().trim().max(255).optional(),
 });
 
-/** CON 06 (A-pt7) — mid-contract adjustment. `amount` is POUNDS when basis=value, HOURS when basis=hours. */
+/** CON 06 (§10 pt7) — mid-contract adjustment: a change in HOURS PER WEEK or in VALUE (pounds).
+ *  Provide at least one of hoursPerWeekChange / valueChange. `createdBy` is set server-side. */
 export const addContractAdjustmentSchema = z.object({
   type: z.enum(CONTRACT_ADJUSTMENT_TYPES, { message: "type must be increase or decrease" }),
-  basis: z.enum(CONTRACT_ADJUSTMENT_BASES, { message: "basis must be hours or value" }),
-  amount: z.coerce.number({ message: "amount is required" }),
-  adjustedSpend: z.coerce.number().optional(), // POUNDS — resulting spend delta
+  hoursPerWeekChange: z.coerce.number().optional(), // signed change in hours per week
+  valueChange: z.coerce.number().optional(),        // POUNDS — signed change in contract value
+  adjustedSpend: z.coerce.number().optional(),      // POUNDS — resulting spend delta
   startDate: z.string().trim().max(50).nullable().optional(),
   endDate: z.string().trim().max(50).nullable().optional(),
   reason: z.string().trim().max(2000).optional(),
   approvedBy: z.string().trim().max(100).nullable().optional(),
-});
+}).refine(
+  (d) => d.hoursPerWeekChange !== undefined || d.valueChange !== undefined,
+  { message: "Provide a change in hours per week or in value" }
+);
 
-/** CON 07 — set the contract's required skills (and related requirement fields). */
+/** CON 07 — set the contract's required skills (controlled list) + headcount. */
 export const setContractRequiredSkillsSchema = z.object({
   requiredSkills: z.array(contractRequiredSkillSchema),
-  requiredSystems: z.array(z.string().trim().max(100)).optional(),
-  requiredExperience: z.string().trim().max(2000).optional(),
   minClinicians: z.coerce.number().int().nonnegative().max(1000).optional(),
 });
 

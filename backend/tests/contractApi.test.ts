@@ -193,9 +193,9 @@ describe("Module 04 / Step 2 — contract API", () => {
     const beforeValue = beforeGet.body.contract.contractValuePence;
 
     const adj = await request(app).post(`/api/contracts/${saContractId}/adjustments`).set("Authorization", bearer(sa))
-      .send({ type: "increase", basis: "value", amount: 500, reason: "Scope increase" });
+      .send({ type: "increase", valueChange: 500, reason: "Scope increase" });
     expect(adj.status).toBe(201);
-    expect(adj.body.adjustment.amount).toBe(50000); // £500 → 50000p (basis=value)
+    expect(adj.body.adjustment.valueChangePence).toBe(50000); // £500 → 50000p (§10 pt7)
 
     const afterGet = await request(app).get(`/api/contracts/${saContractId}`).set("Authorization", bearer(sa));
     expect(afterGet.body.contract.spendToDatePence).toBe(beforeSpend);   // unchanged
@@ -207,12 +207,13 @@ describe("Module 04 / Step 2 — contract API", () => {
 
   it("CON 07: set + list structured required skills", async () => {
     const put = await request(app).put(`/api/contracts/${saContractId}/required-skills`).set("Authorization", bearer(sa))
-      .send({ requiredSkills: [{ skill: "Diabetes", experienceYears: 3, level: "experienced" }], minClinicians: 2 });
+      .send({ requiredSkills: [{ skill: "Diabetes", minExperienceYears: 3, clinicianType: "pharmacist" }], minClinicians: 2 });
     expect(put.status).toBe(200);
     const get = await request(app).get(`/api/contracts/${saContractId}/required-skills`).set("Authorization", bearer(sa));
     expect(get.status).toBe(200);
-    expect(get.body.requiredSkills[0]).toMatchObject({ skill: "Diabetes", experienceYears: 3, level: "experienced" });
+    expect(get.body.requiredSkills[0]).toMatchObject({ skill: "Diabetes", minExperienceYears: 3, clinicianType: "pharmacist" });
     expect(get.body.minClinicians).toBe(2);
+    expect(get.body.requiredSystemsSource).toBe("pcn_record"); // §10 pt8 — systems come from the PCN
   });
 
   /* ── CON 02: document add + access log ──────────────────────────── */

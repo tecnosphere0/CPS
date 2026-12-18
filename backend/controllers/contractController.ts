@@ -47,6 +47,26 @@ const loadClient = async (clientType: string, id: string): Promise<any | null> =
   }
 };
 
+/**
+ * §10 pt8 — required clinical SYSTEMS come from the client's record, NOT the contract. Only the PCN
+ * record carries a `requiredSystems` object (booleans + `other`); a Practice has none. Returns the
+ * list of enabled system names for the contract's client (empty for a Practice — FLAGGED for Sir).
+ */
+const SYSTEM_LABELS: Record<string, string> = {
+  emis: "EMIS", systmOne: "SystmOne", ice: "ICE", accurx: "AccuRx",
+  docman: "Docman", softphone: "Softphone", vpn: "VPN",
+};
+const clientRequiredSystems = async (contract: any): Promise<string[]> => {
+  if (String(contract?.clientType) !== "PCN") return []; // only PCN holds requiredSystems (§10 pt8)
+  const client = await loadClient("PCN", contract.client);
+  const rs = client?.requiredSystems;
+  if (!rs || typeof rs !== "object") return [];
+  const out: string[] = [];
+  for (const [k, label] of Object.entries(SYSTEM_LABELS)) if (rs[k]) out.push(label);
+  if (typeof rs.other === "string" && rs.other.trim()) out.push(rs.other.trim());
+  return out;
+};
+
 /** Copy any provided pounds money fields onto a target object as integer pence (A-money). */
 const applyMoney = (target: any, body: any): void => {
   if (body.contractValue !== undefined) target.contractValuePence = poundsToPence(body.contractValue);
@@ -125,7 +145,7 @@ export const listContracts = async (req: Request, res: Response) => {
     if (q.clientType) filter.clientType = String(q.clientType);
     if (q.type) filter.contractType = String(q.type);
     if (q.status) filter.status = String(q.status);
-    if (q.ownerUserId) filter.ownerUser = String(q.ownerUserId);
+    if (q.ownerUserId) filter.responsibleOpsManager = String(q.ownerUserId);
     // ops_manager sees only contracts they own (A-pt13).
     if (isOps(req)) filter.createdBy = userId(req);
 
@@ -209,8 +229,11 @@ export const createContract = async (req: Request, res: Response) => {
     const payload: any = {
       ...rest,
       clientName: client.name || "",
-      createdBy: (req as any).user._id,
+      createdBy: (req as any).user._id, // recorder (audit) — NOT the owner
     };
+    // §10 pt14 — ownership is the responsible ops manager. An admin may assign it in the body; if an
+    // ops manager creates without naming one, they become the responsible manager by default.
+    if (!payload.responsibleOpsManager && isOps(req)) payload.responsibleOpsManager = userId(req);
     applyMoney(payload, body);
 
     const created = await Contract.create(payload);
@@ -419,13 +442,12 @@ export const addContractAdjustment = async (req: Request, res: Response) => {
     if (!contract) return res.status(404).json({ message: "Contract not found" });
 
     const body = req.body as any;
-    // amount: pence when basis=value (A-money), raw hours when basis=hours (A-pt7).
-    const amount = body.basis === "value" ? poundsToPence(body.amount) : Number(body.amount);
+    // §10 pt7 — a change in HOURS PER WEEK or in VALUE (pounds → integer pence).
     const adjustment = await ContractAdjustment.create({
       contract: id,
       type: body.type,
-      basis: body.basis,
-      amount: amount ?? 0,
+      hoursPerWeekChange: body.hoursPerWeekChange !== undefined ? Number(body.hoursPerWeekChange) : null,
+      valueChangePence: body.valueChange !== undefined ? poundsToPence(body.valueChange) : null,
       adjustedSpendPence: poundsToPence(body.adjustedSpend) ?? 0,
       startDate: body.startDate ?? null,
       endDate: body.endDate ?? null,
@@ -437,16 +459,17 @@ export const addContractAdjustment = async (req: Request, res: Response) => {
     // NOTE: the base contract is intentionally NOT mutated — an adjustment is a separate,
     // append-only record (CON 06). Rolling it into the contract's spend is a later step.
 
+    const basisLabel = adjustment.hoursPerWeekChange != null ? "hours/week" : "value";
     await logAudit(req, "CONTRACT_ADJUSTMENT_ADD", "Contract", {
       resourceId: id,
-      detail: `Contract adjustment (${body.type}/${body.basis}) recorded`,
+      detail: `Contract adjustment (${body.type}/${basisLabel}) recorded`,
       before: null,
       after: safeJson({ contractId: id, adjustment }),
     });
     await addContractContactHistory(
       req,
       contract,
-      `Contract adjustment: ${body.type} (${body.basis})`,
+      `Contract adjustment: ${body.type} (${basisLabel})`,
       body.reason || ""
     );
 
@@ -465,8 +488,9 @@ export const getRequiredSkills = async (req: Request, res: Response) => {
     if (!contract) return res.status(404).json({ message: "Contract not found" });
     return res.json({
       requiredSkills: contract.requiredSkills || [],
-      requiredSystems: contract.requiredSystems || [],
-      requiredExperience: contract.requiredExperience || "",
+      // §10 pt8 — clinical systems come from the PCN record, not the contract.
+      requiredSystems: await clientRequiredSystems(contract),
+      requiredSystemsSource: "pcn_record",
       minClinicians: contract.minClinicians || 0,
     });
   } catch (err: any) {
@@ -484,8 +508,6 @@ export const setRequiredSkills = async (req: Request, res: Response) => {
 
     const body = req.body as any;
     const set: any = { requiredSkills: body.requiredSkills };
-    if (body.requiredSystems !== undefined) set.requiredSystems = body.requiredSystems;
-    if (body.requiredExperience !== undefined) set.requiredExperience = body.requiredExperience;
     if (body.minClinicians !== undefined) set.minClinicians = body.minClinicians;
 
     const updated = await Contract.findByIdAndUpdate(id, { $set: set }, { new: true }).lean();
@@ -515,13 +537,13 @@ export const getSuitableClinicians = async (req: Request, res: Response) => {
     const contract = await loadContractForRead(req, req.params.id);
     if (!contract) return res.status(404).json({ message: "Contract not found" });
 
-    // Required skills, normalised to case-insensitive name keys (A-pt8 shape: {skill, experienceYears, level}).
+    // Required skills, normalised to case-insensitive name keys (§10 pt8 shape: {skill, minExperienceYears, clinicianType?}).
     const required = (contract.requiredSkills || [])
       .map((s: any) => ({
         skill: String(s?.skill || "").trim(),
         key: String(s?.skill || "").trim().toLowerCase(),
-        experienceYears: s?.experienceYears ?? null,
-        level: s?.level ?? null,
+        minExperienceYears: s?.minExperienceYears ?? null,
+        clinicianType: s?.clinicianType ?? null,
       }))
       .filter((s: any) => s.key);
 
@@ -570,25 +592,26 @@ export const getSuitableClinicians = async (req: Request, res: Response) => {
     return res.json({
       contractId: contract._id,
       requiredSkills: contract.requiredSkills || [],
-      requiredSystems: contract.requiredSystems || [],
-      requiredExperience: contract.requiredExperience || "",
+      // §10 pt8 — clinical systems come from the PCN record, not the contract.
+      requiredSystems: await clientRequiredSystems(contract),
+      requiredSystemsSource: "pcn_record",
       minClinicians: contract.minClinicians || 0,
       assignedClinicians: contract.assignedClinicians || [], // A-pt10 (manual; M05 bookings later)
       suitable,
       gaps,
       matchingImplemented: true,
       // EXPERIENCE limitation — NOT fabricated: we match on skill NAME presence only. Module 03 has
-      // no structured clinician experience field, so the required experienceYears/level (A-pt8)
-      // cannot be matched yet; experience matching awaits M03 structured experience (§10 pt8).
+      // no structured clinician experience field, so the required minExperienceYears (§10 pt8)
+      // cannot be matched yet; experience matching awaits an M03 structured experience field.
       experienceMatching: {
         implemented: false,
         reason:
-          "Skill-name presence only. Module 03 has no structured clinician experience field, so required experienceYears/level (A-pt8) are not matched yet (§10 pt8).",
+          "Skill-name presence only. Module 03 has no structured clinician experience field, so required minExperienceYears (§10 pt8) is not matched yet.",
       },
       assumptions: {
-        "A-pt9":
-          "A required skill is 'covered' if any non-restricted clinician lists it; a gap is a required skill no non-restricted clinician has. Whether a clinician must carry ALL required skills to be 'suitable' is pending CPS.",
-        "A-pt10": "assigned_clinicians is recorded manually now; automatic assignment from Module 05 bookings is later.",
+        "pt9":
+          "A required skill is 'covered' if any non-restricted clinician lists it; a gap is a required skill no non-restricted clinician has.",
+        "pt10": "assigned_clinicians is recorded manually now; automatic assignment from Module 05 bookings is later.",
       },
     });
   } catch (err: any) {
@@ -661,10 +684,11 @@ export const getContractFinanceSummary = async (req: Request, res: Response) => 
       adjustments: adjustments.map((a: any) => ({
         id: String(a._id),
         type: a.type,
-        basis: a.basis,
-        amount: a.amount,
+        hoursPerWeekChange: a.hoursPerWeekChange ?? null,
+        valueChangePence: a.valueChangePence ?? null,
         adjustedSpendPence: a.adjustedSpendPence ?? 0,
         startDate: a.startDate ?? null,
+        endDate: a.endDate ?? null,
         reason: a.reason || "",
       })),
       adjustedSpendTotalPence,

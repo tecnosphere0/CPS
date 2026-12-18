@@ -57,9 +57,9 @@ async function run() {
       contractValuePence: poundsToPence(100000),
       annualValuePence: poundsToPence(100000),
       hourlyRatePence: poundsToPence(45),
-      requiredSkills: [{ skill: "SMR", experienceYears: 1, level: "experienced" }],
-      requiredSystems: ["EMIS"],
+      requiredSkills: [{ skill: "Structured Medication Review", minExperienceYears: 1 }],
       minClinicians: 1,
+      newBusinessOrRenewal: "new_business",
       notes: "Seed contract — no real data.",
     });
     created += 1;

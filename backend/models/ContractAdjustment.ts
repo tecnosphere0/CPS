@@ -5,12 +5,14 @@ import { createModel } from "../lib/model.js";
  * Runtime store: `app_records` with model = "ContractAdjustment" (JSON layer, as M03 children).
  * A Prisma `contract_adjustments` table defines the relation for parity.
  *
- * Shape authorised by A-pt7 [CON 06 / §10 pt7]:
- *   { type, basis, amount, startDate, endDate, reason, approvedBy, adjustedSpend }
- * ASSUMPTION — pending Sir/CPS confirmation (A-pt7 adjustment shape).
+ * Shape (CONFIRMED §10 pt7, 16 Dec):
+ *   { type, startDate, endDate, hoursPerWeekChange | valueChangePence, adjustedSpendPence,
+ *     reason, approvedBy, createdBy }
+ * An adjustment records a change in HOURS PER WEEK or in VALUE (one or the other). Module 09
+ * checks each invoice period against the adjustments active in that period — NOT here.
  *
- * `amount` is interpreted by `basis`: basis="value" → integer PENCE (A-money); basis="hours" →
- * a number of hours. `adjustedSpendPence` is always integer pence (the resulting spend delta).
+ * Money is integer PENCE internally (valueChangePence, adjustedSpendPence); the API states the
+ * unit and accepts pounds at the boundary (§10 Q2).
  */
 
 const ContractAdjustment = createModel({
@@ -18,22 +20,22 @@ const ContractAdjustment = createModel({
   refs: {
     contract:   { model: "Contract" },
     approvedBy: { model: "User" },     // director approves escalations (§10 pt13)
-    createdBy:  { model: "User" },
+    createdBy:  { model: "User" },     // who recorded the adjustment (§10 pt7)
   },
   defaults: {
     contract:           null,          // Contract ref
 
     type:               "increase",    // increase | decrease (CONTRACT_ADJUSTMENT_TYPES)
-    basis:              "value",       // hours | value (CONTRACT_ADJUSTMENT_BASES)
-    amount:             0,             // pence when basis="value"; hours when basis="hours"
-    adjustedSpendPence: 0,             // resulting spend change, integer pence (A-money)
+    hoursPerWeekChange: null,          // change in hours per week (signed number) or null
+    valueChangePence:   null,          // change in value, integer pence (signed) or null
+    adjustedSpendPence: 0,             // resulting spend change, integer pence
 
     startDate:          null,          // ISO date the adjustment takes effect
     endDate:            null,          // ISO date it ends (or null = open-ended)
     reason:             "",
     approvedBy:         null,          // User ref (approver)
 
-    createdBy:          null,
+    createdBy:          null,          // User ref (recorder)
   },
 });
 

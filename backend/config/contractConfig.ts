@@ -130,30 +130,56 @@ export const CONTRACT_DOCUSIGN_RETRY = {
 };
 
 /**
- * CON 06 [A-pt7 / §10 pt7] — mid-contract adjustment shape, held on the ContractAdjustment
- * child: { type, basis, amount, startDate, endDate, reason, approvedBy, adjustedSpend }.
- * ASSUMPTION — pending Sir/CPS confirmation (A-pt7).
+ * CON 06 [§10 pt7, CONFIRMED 16 Dec] — mid-contract adjustment: a change in HOURS PER WEEK or in
+ * VALUE, with { type, startDate, endDate, hoursPerWeekChange | valueChangePence, adjustedSpendPence,
+ * reason, approvedBy, createdBy }. Module 09 does the invoice-period check — not here.
  */
 export const CONTRACT_ADJUSTMENT_TYPES = ["increase", "decrease"] as const;
 export type ContractAdjustmentType = (typeof CONTRACT_ADJUSTMENT_TYPES)[number];
-export const CONTRACT_ADJUSTMENT_BASES = ["hours", "value"] as const;
-export type ContractAdjustmentBasis = (typeof CONTRACT_ADJUSTMENT_BASES)[number];
 
 /**
- * CON 07 [A-pt8 / §10 pt8] — required skills = structured list { skill, experienceYears, level }
- * on the contract; skill NAMES reuse the Module 03 specialisms vocabulary (currently free-text).
- * `level` competency band below is a flagged default.
- * ASSUMPTION — pending Sir/CPS confirmation (A-pt8 skill shape + level band + taxonomy source).
+ * §10 pt14 [CONFIRMED 16 Dec] — a contract is either new business or a renewal.
  */
-export const CONTRACT_SKILL_LEVELS = ["junior", "experienced", "expert"] as const;
-export type ContractSkillLevel = (typeof CONTRACT_SKILL_LEVELS)[number];
-export const CONTRACT_SKILLS_SOURCE: "contract_record" | "clinician_taxonomy" = "contract_record";
+export const CONTRACT_NEW_BUSINESS_TYPES = ["new_business", "renewal"] as const;
+export type ContractNewBusinessType = (typeof CONTRACT_NEW_BUSINESS_TYPES)[number];
 
 /**
- * CON 09 [A-pt2 / §6.2 build note] — the CONTRACT record is the SOURCE OF TRUTH for value/spend;
- * the M02 PCN/Practice inline contract fields are referenced/derived, NOT duplicated or migrated
- * (M02 writers are not modified in this step). Monetary values are integer pence (see lib/money).
- * ASSUMPTION — pending Sir/CPS confirmation (A-pt2 source of truth; A-money units).
+ * CON 07 [§10 pt8, CONFIRMED 16 Dec] — required skills come from ONE controlled list (the Module 03
+ * skills list, e.g. "COPD/Asthma"), NOT free text. A required skill is { skill (from this list),
+ * minExperienceYears (number), clinicianType? }. There are NO competency "level" bands.
+ *
+ * FLAG for Sir: Module 03 clinician specialisms are CURRENTLY FREE TEXT — there is no canonical
+ * controlled skills list in M03 yet. CONTRACT_REQUIRED_SKILLS below is a PROVISIONAL controlled
+ * list held here so contracts can be validated against a fixed vocabulary; it must be reconciled
+ * with (and ideally sourced from) a controlled list added to Module 03. Until M03 adopts the same
+ * controlled list, CON 08 name-matching against free-text specialisms stays approximate.
+ */
+export const CONTRACT_REQUIRED_SKILLS = [
+  "COPD/Asthma", // the skill named explicitly in the §10 pt8 decision
+  "Diabetes",
+  "Hypertension/CVD",
+  "Structured Medication Review",
+  "Care Home / Ward Rounds",
+  "Anticoagulation",
+  "Minor Illness",
+  "Women's Health",
+  "Mental Health",
+  "Frailty",
+] as const;
+export type ContractRequiredSkill = (typeof CONTRACT_REQUIRED_SKILLS)[number];
+
+/**
+ * Required clinical SYSTEMS are NOT a contract field — they come from the PCN record's
+ * `requiredSystems` (§10 pt8). CON 08 reads them from the client, not from the contract.
+ */
+export const CONTRACT_SYSTEMS_SOURCE: "pcn_record" = "pcn_record";
+
+/**
+ * CON 09 [§10 pt2, CONFIRMED 16 Dec] — the CONTRACT record is the SOURCE OF TRUTH for contract
+ * type, dates, documents and value/spend; existing M02 PCN/Practice contract fields are migrated
+ * into it (see FIX 5 migration). Hourly rate + rate history stay on the client until Module 09.
+ * Monetary values are integer pence (see lib/money); the API states the unit (§10 Q2).
  */
 export const CONTRACT_VALUE_SOURCE: "contract_record" | "client_record" = "contract_record";
 export const CONTRACT_CURRENCY = "GBP";
+export const CONTRACT_MONEY_UNIT = "pence"; // §10 Q2 — stated in every money-bearing API response
