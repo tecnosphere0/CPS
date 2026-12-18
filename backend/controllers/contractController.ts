@@ -3,9 +3,10 @@
  *
  * Builds on the Step 1 data model (models/Contract, models/ContractAdjustment) and the existing
  * JSON `app_records` runtime layer. Cross-cutting rules applied on every route:
- *   - RBAC (AUTH 06 / A-pt13): super_admin/director manage all; ops_manager scoped to OWN
- *     contracts (createdBy); finance has NO contract-record access; clinician blocked. Route-level
- *     allowRoles + requireContractManage enforce writes; reads are ownership-scoped here for ops.
+ *   - RBAC (AUTH 06 / §10 pt13, CONFIRMED 16 Dec): super_admin everything; ops_manager views all +
+ *     edits contracts they are RESPONSIBLE for (responsibleOpsManager); director views all + approves
+ *     renewals (no create/edit/delete); finance read-only to contract records; others blocked.
+ *     Route-level allowRoles + requireContractManage enforce writes; reads are not owner-scoped.
  *   - Validation (AUTH 14): Zod-validated upstream; the controller additionally refuses an unknown
  *     client (client_id must be an existing PCN/Practice) before any write — nothing is saved.
  *   - Audit (AUTH 09 / CON 11): every create/update/delete writes a before/after audit entry with
@@ -96,15 +97,15 @@ const serializeContract = (c: any): any => {
 };
 
 /**
- * Load a contract for a READ, applying ops_manager ownership scoping. Returns the raw contract,
- * or null when it does not exist OR the ops_manager does not own it (hidden as 404 by the caller).
+ * Load a contract for a READ. Per §10 pt13 every role that reaches a read route may VIEW ALL
+ * contracts (ops_manager and finance included) — the route's allowRoles group already gates access,
+ * so there is no per-owner hiding here. Returns null only when the contract does not exist.
  */
 const loadContractForRead = async (req: Request, id: any): Promise<any | null> => {
   const normId = normalizeId(id);
   if (!normId) return null;
   const c = await Contract.findById(normId).lean();
   if (!c) return null;
-  if (isOps(req) && String((c as any).createdBy || "") !== userId(req)) return null;
   return c;
 };
 
@@ -146,8 +147,8 @@ export const listContracts = async (req: Request, res: Response) => {
     if (q.type) filter.contractType = String(q.type);
     if (q.status) filter.status = String(q.status);
     if (q.ownerUserId) filter.responsibleOpsManager = String(q.ownerUserId);
-    // ops_manager sees only contracts they own (A-pt13).
-    if (isOps(req)) filter.createdBy = userId(req);
+    // §10 pt13 — every permitted role (super_admin, director, ops_manager, finance) views ALL
+    // contracts; there is no per-owner list scoping. ops_manager can still filter by ownerUserId.
 
     let contracts = await Contract.find(filter).sort({ createdAt: -1 }).lean();
 

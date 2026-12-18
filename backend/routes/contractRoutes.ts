@@ -1,11 +1,11 @@
 /**
  * routes/contractRoutes.ts — Module 04 (Contract Management) API, mounted at /api/contracts.
  *
- * RBAC (A-pt13 [§10 pt13]): the `manage` group is super_admin / director / ops_manager. finance
- * is deliberately EXCLUDED → 403 on every contract-record endpoint (finance sees dashboard figures
- * in M09/M13, not contract records); clinician and any other role are excluded too. ops_manager is
- * further scoped to contracts they own (createdBy) by requireContractManage on writes and in the
- * controller on reads. Every input is Zod-validated before the handler (AUTH 14).
+ * RBAC (§10 pt13, CONFIRMED 16 Dec): finance has READ-ONLY access to contract records (list, detail,
+ * adjustments, finance-summary); ops_manager views all + creates + edits contracts they are
+ * responsible for; director views all + approves renewals only (no create/edit/delete); super_admin
+ * everything; compliance_training/workforce/clinician have no access. See the role groups below.
+ * Every input is Zod-validated before the handler (AUTH 14).
  */
 
 import { Router } from "express";
@@ -62,8 +62,19 @@ import {
 
 const router = Router();
 
-// A-pt13: manage roles only. finance / clinician / others fall through to 403 here.
-const manage = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];
+// §10 pt13 role groups (CONFIRMED 16 Dec):
+//   readAll   — contract RECORDS (list, detail, mid-contract changes, value/spend): finance is
+//               read-only here alongside the management roles.
+//   readManage— management/clinical reads (documents, skills, suitability, renewal tracking): no finance.
+//   create    — super_admin + ops_manager (director cannot create).
+//   write     — super_admin + ops_manager, scoped by requireContractManage (ops: responsible-only).
+//   approve   — renewal approval: super_admin + director only.
+// compliance_training / workforce / clinician are excluded everywhere → 403.
+const readAll    = [verifyToken, allowRoles("super_admin", "director", "ops_manager", "finance")];
+const readManage = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];
+const create     = [verifyToken, allowRoles("super_admin", "ops_manager")];
+const write      = [verifyToken, allowRoles("super_admin", "ops_manager")];
+const approve    = [verifyToken, allowRoles("super_admin", "director")];
 
 const docAccessParams = z.object({
   id: z.string().trim().min(1).max(100),
@@ -80,33 +91,33 @@ router.post("/webhook/docusign", docusignWebhook);
 router.get("/cron/renewals", renewalCron);
 router.post("/cron/renewals", renewalCron); // Vercel Cron issues GET; same CRON_SECRET bearer guard
 // CON 05 — 30/60/90/120-day renewal windows for the M13 Operations Dashboard.
-router.get("/renewals/windows", ...manage, renewalWindows);
+router.get("/renewals/windows", ...readManage, renewalWindows);
 
 /* ── GET ─────────────────────────────────────────────────────────── */
-// CON 01 / 05 / 09 — list + search/filter (client, type, status, renewal window, owner).
-router.get("/", ...manage, validateQuery(contractListQuerySchema), listContracts);
+// CON 01 / 05 / 09 — list + search/filter (finance read-only; ops view all).
+router.get("/", ...readAll, validateQuery(contractListQuerySchema), listContracts);
 // CON 01 / 02 / 06 / 07 — one contract with documents, adjustments, required skills.
-router.get("/:id", ...manage, validateParams(idParamSchema), getContract);
-// CON 02 — the contract's document repository.
-router.get("/:id/documents", ...manage, validateParams(idParamSchema), listContractDocuments);
-// CON 06 — mid-contract adjustments.
-router.get("/:id/adjustments", ...manage, validateParams(idParamSchema), listContractAdjustments);
-// CON 07 — required skills & experience.
-router.get("/:id/required-skills", ...manage, validateParams(idParamSchema), getRequiredSkills);
-// CON 08 — suitable clinicians (skill match + restriction hard-block + gaps, Step 6).
-router.get("/:id/suitable-clinicians", ...manage, validateParams(idParamSchema), getSuitableClinicians);
-// CON 09 — finance summary (annual value + adjustment/spend data for the Module 09 dashboard).
-router.get("/:id/finance-summary", ...manage, validateParams(idParamSchema), getContractFinanceSummary);
-// CON 10 (M04 side) — renewal discussion date + presentation status (read).
-router.get("/:id/renewal-presentation", ...manage, validateParams(idParamSchema), getRenewalPresentation);
+router.get("/:id", ...readAll, validateParams(idParamSchema), getContract);
+// CON 02 — the contract's document repository (management only).
+router.get("/:id/documents", ...readManage, validateParams(idParamSchema), listContractDocuments);
+// CON 06 — mid-contract adjustments (a contract record; finance reads).
+router.get("/:id/adjustments", ...readAll, validateParams(idParamSchema), listContractAdjustments);
+// CON 07 — required skills & experience (management only).
+router.get("/:id/required-skills", ...readManage, validateParams(idParamSchema), getRequiredSkills);
+// CON 08 — suitable clinicians (management only).
+router.get("/:id/suitable-clinicians", ...readManage, validateParams(idParamSchema), getSuitableClinicians);
+// CON 09 — finance summary (value/spend; finance reads).
+router.get("/:id/finance-summary", ...readAll, validateParams(idParamSchema), getContractFinanceSummary);
+// CON 10 (M04 side) — renewal discussion date + presentation status (management only).
+router.get("/:id/renewal-presentation", ...readManage, validateParams(idParamSchema), getRenewalPresentation);
 
 /* ── POST ────────────────────────────────────────────────────────── */
-// CON 01 — create (ops_manager becomes the owner).
-router.post("/", ...manage, requireContractManage(), validateBody(createContractSchema), createContract);
+// CON 01 — create (super_admin + ops_manager; director cannot create).
+router.post("/", ...create, validateBody(createContractSchema), createContract);
 // CON 02 — add a repository document.
 router.post(
   "/:id/documents",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(idParamSchema),
   validateBody(contractDocumentSchema),
@@ -115,7 +126,7 @@ router.post(
 // CON 02 — log that a user opened a document (who + when).
 router.post(
   "/:id/documents/:docRef/access",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(docAccessParams),
   validateBody(contractDocumentAccessSchema),
@@ -124,36 +135,35 @@ router.post(
 // CON 06 — record a mid-contract adjustment (base contract unchanged).
 router.post(
   "/:id/adjustments",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(idParamSchema),
   validateBody(addContractAdjustmentSchema),
   addContractAdjustment
 );
-// CON 03 — send the contract for DocuSign signature (idempotent; manage + own-only for ops).
+// CON 03 — send the contract for DocuSign signature (idempotent; responsible ops + super_admin).
 router.post(
   "/:id/send-for-signature",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(idParamSchema),
   validateBody(sendForSignatureSchema),
   sendForSignature
 );
-// CON 04 (A-pt5) — approve a renewal, then send via the DocuSign seam (auto-send only AFTER approval).
+// CON 04 (A-pt5) — approve a renewal (super_admin + director; §10 pt13), then send via the seam.
 router.post(
   "/:id/renewal/approve",
-  ...manage,
-  requireContractManage("id"),
+  ...approve,
   validateParams(idParamSchema),
   validateBody(approveRenewalSchema),
   approveRenewal
 );
 
 /* ── PUT ─────────────────────────────────────────────────────────── */
-// CON 01 — edit.
+// CON 01 — edit (responsible ops + super_admin; director cannot edit).
 router.put(
   "/:id",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(idParamSchema),
   validateBody(updateContractSchema),
@@ -162,7 +172,7 @@ router.put(
 // CON 07 — set required skills.
 router.put(
   "/:id/required-skills",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(idParamSchema),
   validateBody(setContractRequiredSkillsSchema),
@@ -171,7 +181,7 @@ router.put(
 // CON 10 (M04 side) — set renewal discussion date + presentation status.
 router.put(
   "/:id/renewal-presentation",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(idParamSchema),
   validateBody(renewalPresentationSchema),
@@ -180,7 +190,7 @@ router.put(
 // CON 08 — manually record assigned clinicians (A-pt10; M05 bookings later).
 router.put(
   "/:id/assigned-clinicians",
-  ...manage,
+  ...write,
   requireContractManage("id"),
   validateParams(idParamSchema),
   validateBody(setAssignedCliniciansSchema),
@@ -188,7 +198,7 @@ router.put(
 );
 
 /* ── DELETE ──────────────────────────────────────────────────────── */
-// CON 01 — soft-delete / terminate.
-router.delete("/:id", ...manage, requireContractManage("id"), validateParams(idParamSchema), deleteContract);
+// CON 01 — soft-delete / terminate (responsible ops + super_admin).
+router.delete("/:id", ...write, requireContractManage("id"), validateParams(idParamSchema), deleteContract);
 
 export default router;

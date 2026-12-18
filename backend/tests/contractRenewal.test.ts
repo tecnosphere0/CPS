@@ -27,7 +27,7 @@ const login = (email: string) =>
   request(app).post("/api/auth/login").send({ email, password: testPassword });
 
 describe("Module 04 / Step 5 — renewals & alerts", () => {
-  let sa = "", fin = "", clin = "";
+  let sa = "", director = "", ops = "", fin = "", clin = "";
   let clientId = "";
   const CRON = "test-renewal-cron-secret";
 
@@ -50,10 +50,12 @@ describe("Module 04 / Step 5 — renewals & alerts", () => {
     delete process.env.DOCUSIGN_MOCK_COMPLETE;
     await setupTestDb();
 
-    sa   = (await login("superadmin@coreprescribing.co.uk")).body.token;
-    fin  = (await login("finance@coreprescribing.co.uk")).body.token;
-    clin = (await login("clinician@coreprescribing.co.uk")).body.token;
-    expect(sa && fin && clin).toBeTruthy();
+    sa       = (await login("superadmin@coreprescribing.co.uk")).body.token;
+    director = (await login("director@coreprescribing.co.uk")).body.token;
+    ops      = (await login("ops@coreprescribing.co.uk")).body.token;
+    fin      = (await login("finance@coreprescribing.co.uk")).body.token;
+    clin     = (await login("clinician@coreprescribing.co.uk")).body.token;
+    expect(sa && director && ops && fin && clin).toBeTruthy();
 
     const client = await (PCN as any).create({ name: "Renewal Test PCN", isActive: true });
     clientId = idOf(client);
@@ -211,11 +213,24 @@ describe("Module 04 / Step 5 — renewals & alerts", () => {
 
   /* ── RBAC + CRON_SECRET ─────────────────────────────────────────── */
 
-  it("RBAC: finance and clinician cannot approve a renewal or read windows → 403", async () => {
+  it("RBAC §10 pt13: finance/clinician/ops cannot approve a renewal; finance cannot read windows → 403", async () => {
     const id = await makeContract("RBAC renewal", { renewalDate: inDays(90) });
     expect((await request(app).post(`/api/contracts/${id}/renewal/approve`).set("Authorization", bearer(fin))).status).toBe(403);
     expect((await request(app).post(`/api/contracts/${id}/renewal/approve`).set("Authorization", bearer(clin))).status).toBe(403);
+    // ops_manager manages contracts but renewal approval is director/super_admin only (pt13)
+    expect((await request(app).post(`/api/contracts/${id}/renewal/approve`).set("Authorization", bearer(ops))).status).toBe(403);
     expect((await request(app).get("/api/contracts/renewals/windows").set("Authorization", bearer(fin))).status).toBe(403);
+  });
+
+  it("RBAC §10 pt13: director CAN approve a renewal → 200 (role passes the guard)", async () => {
+    const id = await makeContract("Director approves renewal", { renewalDate: inDays(90) });
+    // enter `renewing` first so approval has something to act on
+    const cron = await request(app).get("/api/contracts/cron/renewals").set("Authorization", bearer(CRON));
+    expect(cron.status).toBe(200);
+    const approve = await request(app).post(`/api/contracts/${id}/renewal/approve`)
+      .set("Authorization", bearer(director)).send({ note: "Director approved" });
+    expect(approve.status).toBe(200);
+    expect(approve.body.approval.approved).toBe(true);
   });
 
   it("the renewal cron requires the CRON_SECRET bearer → 401 without it", async () => {

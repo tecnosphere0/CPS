@@ -11,10 +11,12 @@ import ContactHistory from "../models/ContactHistory.js";
 
 /**
  * Module 04 / Step 2 — Contract API (CON 01–11), RBAC, validation, audit, contact history.
- *   A-pt13 RBAC: super_admin/director/ops_manager manage; finance NO access (403); clinician 403;
- *   ops_manager scoped to OWN (createdBy). AUTH 14 validation (bad type / unknown client refused,
- *   nothing saved). AUTH 09 audit before/after + entity_id. CON 11 contact history. A-money pence.
- *   cps_test only.
+ *   §10 pt13 RBAC (CONFIRMED 16 Dec): super_admin = all; ops_manager = view all + create + edit
+ *   only contracts they are responsible for (pt14); director = view all + approve renewals only
+ *   (no create/edit/delete); finance = READ-ONLY (list/detail 200, all writes 403);
+ *   compliance/workforce/clinician = no access (403). AUTH 14 validation (bad type / unknown client
+ *   refused, nothing saved). AUTH 09 audit before/after + entity_id. CON 11 contact history.
+ *   A-money pence. cps_test only.
  */
 
 const testPassword = process.env.TEST_PASSWORD;
@@ -79,24 +81,27 @@ describe("Module 04 / Step 2 — contract API", () => {
     ...over,
   });
 
-  /* ── RBAC: finance + clinician refused (AUTH 06 / A-pt13) ───────── */
+  /* ── RBAC: §10 pt13 role matrix (CONFIRMED 16 Dec) ──────────────── */
 
-  it("finance has NO contract-record access → 403 on list and create", async () => {
-    expect((await request(app).get("/api/contracts").set("Authorization", bearer(fin))).status).toBe(403);
+  it("finance has READ-ONLY contract access → list 200, create 403", async () => {
+    expect((await request(app).get("/api/contracts").set("Authorization", bearer(fin))).status).toBe(200);
     expect(
       (await request(app).post("/api/contracts").set("Authorization", bearer(fin)).send(makeBody())).status
     ).toBe(403);
   });
 
-  it("a clinician (role not in A-pt13) is refused → 403", async () => {
+  it("a clinician has no contract access → 403 on list and create", async () => {
     expect((await request(app).get("/api/contracts").set("Authorization", bearer(clin))).status).toBe(403);
     expect(
       (await request(app).post("/api/contracts").set("Authorization", bearer(clin)).send(makeBody())).status
     ).toBe(403);
   });
 
-  it("director (full-manage role) can read the list → 200", async () => {
+  it("director views all but cannot create → list 200, create 403", async () => {
     expect((await request(app).get("/api/contracts").set("Authorization", bearer(director))).status).toBe(200);
+    expect(
+      (await request(app).post("/api/contracts").set("Authorization", bearer(director)).send(makeBody())).status
+    ).toBe(403);
   });
 
   /* ── CON 01 create + money in pence (A-money) ───────────────────── */
@@ -132,28 +137,56 @@ describe("Module 04 / Step 2 — contract API", () => {
     expect(after).toBe(before);
   });
 
-  /* ── A-pt13: ops_manager scoped to OWN contracts ────────────────── */
+  /* ── §10 pt13/pt14: ops_manager VIEWS ALL, EDITS only responsible ── */
 
-  it("ops_manager creates a contract and sees ONLY their own in the list", async () => {
+  it("ops_manager creates a contract (becomes responsible) and VIEWS ALL contracts", async () => {
     const res = await request(app).post("/api/contracts").set("Authorization", bearer(ops))
       .send(makeBody({ title: "Ops Owned EA Contract", contractType: "EA" }));
     expect(res.status).toBe(201);
     opsContractId = idOf(res.body.contract);
+    expect(res.body.contract.responsibleOpsManager).toBeTruthy(); // pt14: creator becomes responsible
 
     const list = await request(app).get("/api/contracts").set("Authorization", bearer(ops));
     expect(list.status).toBe(200);
     const ids = (list.body.contracts || []).map((c: any) => idOf(c));
     expect(ids).toContain(opsContractId);
-    expect(ids).not.toContain(saContractId); // sa's contract is not theirs
+    expect(ids).toContain(saContractId); // pt13: ops views ALL now, not only their own
   });
 
-  it("a different ops_manager cannot read (404) or edit (403) another's contract", async () => {
+  it("the responsible ops_manager CAN edit their own contract → 200", async () => {
+    const res = await request(app).put(`/api/contracts/${opsContractId}`).set("Authorization", bearer(ops))
+      .send({ notes: "owner edit" });
+    expect(res.status).toBe(200);
+  });
+
+  it("a different ops_manager can READ another's contract (200) but cannot EDIT it (403)", async () => {
     expect(
       (await request(app).get(`/api/contracts/${opsContractId}`).set("Authorization", bearer(ops2))).status
-    ).toBe(404);
+    ).toBe(200); // pt13: view all
     const put = await request(app).put(`/api/contracts/${opsContractId}`).set("Authorization", bearer(ops2))
       .send({ notes: "trying to edit" });
+    expect(put.status).toBe(403); // pt14: not the responsible ops manager
+  });
+
+  it("finance can READ a contract record but cannot edit it → GET 200, PUT 403", async () => {
+    expect(
+      (await request(app).get(`/api/contracts/${saContractId}`).set("Authorization", bearer(fin))).status
+    ).toBe(200);
+    const put = await request(app).put(`/api/contracts/${saContractId}`).set("Authorization", bearer(fin))
+      .send({ notes: "finance edit" });
     expect(put.status).toBe(403);
+  });
+
+  it("director can read a contract but cannot edit or delete it → GET 200, PUT 403, DELETE 403", async () => {
+    expect(
+      (await request(app).get(`/api/contracts/${saContractId}`).set("Authorization", bearer(director))).status
+    ).toBe(200);
+    expect(
+      (await request(app).put(`/api/contracts/${saContractId}`).set("Authorization", bearer(director)).send({ notes: "x" })).status
+    ).toBe(403);
+    expect(
+      (await request(app).delete(`/api/contracts/${saContractId}`).set("Authorization", bearer(director))).status
+    ).toBe(403);
   });
 
   /* ── AUTH 09 audit + CON 11 contact history on create/edit/delete ─ */

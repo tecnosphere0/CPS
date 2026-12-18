@@ -177,8 +177,8 @@ describe("Module 04 / Step 6 — CON 08 suitable clinicians", () => {
     expect(res.body.assumptions["A-pt11"]).toBeTruthy();
   });
 
-  it("RBAC: finance and clinician cannot read the finance summary → 403", async () => {
-    expect((await request(app).get(`/api/contracts/${contractId}/finance-summary`).set("Authorization", bearer(fin))).status).toBe(403);
+  it("RBAC §10 pt13: finance (read-only) CAN read the finance summary → 200; clinician cannot → 403", async () => {
+    expect((await request(app).get(`/api/contracts/${contractId}/finance-summary`).set("Authorization", bearer(fin))).status).toBe(200);
     expect((await request(app).get(`/api/contracts/${contractId}/finance-summary`).set("Authorization", bearer(clin))).status).toBe(403);
   });
 });

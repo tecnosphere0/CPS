@@ -1,45 +1,42 @@
 /**
  * middleware/contractManageAccess.ts — Module 04 (Contract Management) RBAC write-guard.
  *
- * MANAGE (create / update / delete / sub-resource writes) matrix — A-pt13 [§10 pt13]:
- *   - super_admin, director → manage ALL contracts.
- *   - ops_manager           → manage ONLY contracts they own (createdBy === their id);
- *                             create is allowed (they become the owner); update/delete and
- *                             document/adjustment/skill writes on a contract owned by someone
- *                             else → 403.
- *   - finance, clinician, everyone else → never reach here (the route's allowRoles group
- *     already excludes them with a 403; finance has NO contract-record access at all).
+ * Roles (§10 pt13, CONFIRMED 16 Dec):
+ *   - super_admin → everything.
+ *   - ops_manager → creates, and edits ONLY the contracts they are RESPONSIBLE for
+ *                   (responsibleOpsManager === their id); views all (read-scoping in the controller).
+ *   - director    → views all and APPROVES RENEWALS only; NO create / edit / delete.
+ *   - finance     → read-only access to contract records; never reaches a write guard.
+ *   - compliance_training, workforce, clinician → no access.
  *
- * Mirrors middleware/clientManageAccess.ts. Ownership is derived from the existing `createdBy`
- * field — no new model field is introduced. Read (list/get) ownership-scoping for ops_manager
- * is handled in the controller (reads have no manage middleware).
- *
- * ASSUMPTION — pending Sir/CPS confirmation (A-pt13 RBAC matrix).
+ * Ownership for "edit own" is the responsible ops manager (§10 pt14), NOT createdBy — a contract an
+ * admin creates can be owned by an ops manager. The route's allowRoles group restricts WHICH roles
+ * reach here (writes exclude director + finance); this guard enforces the ops ownership scope.
  */
 
 import { Request, Response, NextFunction } from "express";
 import Contract from "../models/Contract.js";
 import { normalizeId } from "../lib/ids.js";
 
-const FULL_MANAGE = new Set(["super_admin", "director"]);
 const norm = (v?: string): string => String(v || "").toLowerCase().trim();
 const forbid = (res: Response, message: string) =>
   res.status(403).json({ code: "FORBIDDEN", message });
 
 /**
  * Guard a contract write. `idParam` is the route param holding the contract id
- * (omit for the create route — an ops_manager becomes the owner).
+ * (omit for the create route). super_admin manages anything; an ops_manager may only edit a
+ * contract they are the responsible manager for; every other role is refused.
  */
 export const requireContractManage = (idParam?: string) => {
   return async (req: Request, res: Response, next: NextFunction) => {
     // @ts-ignore — req.user populated by verifyToken
     const role = norm(req.user?.role);
-    if (FULL_MANAGE.has(role)) return next();
+    if (role === "super_admin") return next(); // manages everything
     if (role !== "ops_manager") {
-      return forbid(res, "Forbidden: contract management is restricted to admin roles");
+      return forbid(res, "Forbidden: contract management is restricted to the responsible ops manager");
     }
     // ops_manager
-    if (!idParam) return next(); // create → becomes owner
+    if (!idParam) return next(); // create → they become the responsible manager by default
 
     const id = normalizeId((req.params as any)?.[idParam]);
     if (!id) return next(); // let the controller return 400/404
@@ -48,8 +45,8 @@ export const requireContractManage = (idParam?: string) => {
       const contract = await Contract.findById(id).lean();
       if (!contract) return next(); // let the controller return 404
       // @ts-ignore
-      if (String(contract.createdBy || "") === String(req.user?._id || "")) return next();
-      return forbid(res, "Forbidden: you can only manage contracts you own");
+      if (String(contract.responsibleOpsManager || "") === String(req.user?._id || "")) return next();
+      return forbid(res, "Forbidden: you can only edit contracts you are responsible for");
     } catch {
       return forbid(res, "Forbidden: contract management check failed");
     }

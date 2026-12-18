@@ -5,49 +5,54 @@ import {
 } from "./contractRoleVisibility";
 
 /**
- * Frontend mirror of the Module 04 contract RBAC (A-pt13 FLAGGED DEFAULT).
- * The API already refuses disallowed access; these tests pin the UI-gating mirror so
- * the two never drift: management sees contracts, ops is own-only, finance/clinician blocked.
+ * Frontend mirror of the Module 04 contract RBAC (§10 pt13, CONFIRMED 16 Dec):
+ * finance read-only; ops views all + edits responsible-only; director views all + approves renewals
+ * (no edit); super_admin everything; clinician/compliance/workforce blocked. Ownership = responsibleOpsManager.
  */
 
-const C_OPS = { createdBy: "ops-1" };          // owned by ops-1
-const C_OTHER = { createdBy: "ops-2" };        // owned by someone else
+const C_OPS = { responsibleOpsManager: "ops-1" };   // the responsible ops manager is ops-1
+const C_OTHER = { responsibleOpsManager: "ops-2" };  // someone else is responsible
 
 describe("canSeeContracts", () => {
-  it("allows management roles", () => {
+  it("allows the four permitted roles (incl. finance read-only)", () => {
     expect(canSeeContracts("super_admin")).toBe(true);
     expect(canSeeContracts("director")).toBe(true);
     expect(canSeeContracts("ops_manager")).toBe(true);
+    expect(canSeeContracts("finance")).toBe(true);
   });
-  it("blocks finance (figures live in M09/M13), clinician and others", () => {
-    expect(canSeeContracts("finance")).toBe(false);
+  it("blocks clinician, compliance/training, workforce and unknown", () => {
     expect(canSeeContracts("clinician")).toBe(false);
     expect(canSeeContracts("training")).toBe(false);
+    expect(canSeeContracts("workforce")).toBe(false);
     expect(canSeeContracts(undefined)).toBe(false);
     expect(canSeeContracts("")).toBe(false);
   });
   it("is case- and whitespace-insensitive", () => {
     expect(canSeeContracts(" Super_Admin ")).toBe(true);
-    expect(canSeeContracts("FINANCE")).toBe(false);
+    expect(canSeeContracts("CLINICIAN")).toBe(false);
   });
 });
 
-describe("canManageContracts", () => {
-  it("mirrors canSeeContracts for management roles", () => {
+describe("canManageContracts (create/edit controls)", () => {
+  it("allows super_admin + ops_manager; blocks director + finance", () => {
+    expect(canManageContracts("super_admin")).toBe(true);
     expect(canManageContracts("ops_manager")).toBe(true);
-    expect(canManageContracts("director")).toBe(true);
+    expect(canManageContracts("director")).toBe(false); // director cannot create/edit
     expect(canManageContracts("finance")).toBe(false);
     expect(canManageContracts("clinician")).toBe(false);
   });
 });
 
 describe("visibleContractTabsForRole", () => {
-  it("returns the rendered tabs for a permitted role", () => {
-    expect(visibleContractTabsForRole("super_admin", CONTRACT_TAB_IDS as string[]))
-      .toEqual(CONTRACT_TAB_IDS);
+  it("returns all rendered tabs for a management role", () => {
+    expect(visibleContractTabsForRole("super_admin", CONTRACT_TAB_IDS as string[])).toEqual(CONTRACT_TAB_IDS);
+    expect(visibleContractTabsForRole("ops_manager", CONTRACT_TAB_IDS as string[])).toEqual(CONTRACT_TAB_IDS);
   });
-  it("returns no tabs for a blocked role (finance/clinician)", () => {
-    expect(visibleContractTabsForRole("finance", CONTRACT_TAB_IDS as string[])).toEqual([]);
+  it("gives finance only the read-only record tabs (details, adjustments, history)", () => {
+    expect(visibleContractTabsForRole("finance", CONTRACT_TAB_IDS as string[]))
+      .toEqual(["details", "adjustments", "history"]);
+  });
+  it("returns no tabs for a blocked role", () => {
     expect(visibleContractTabsForRole("clinician", CONTRACT_TAB_IDS as string[])).toEqual([]);
   });
   it("never widens beyond the rendered set", () => {
@@ -56,7 +61,7 @@ describe("visibleContractTabsForRole", () => {
 });
 
 describe("ownsContract", () => {
-  it("matches on createdBy", () => {
+  it("matches on responsibleOpsManager", () => {
     expect(ownsContract(C_OPS, "ops-1")).toBe(true);
     expect(ownsContract(C_OPS, "ops-2")).toBe(false);
   });
@@ -67,30 +72,28 @@ describe("ownsContract", () => {
 });
 
 describe("canViewContract", () => {
-  it("lets super_admin/director view any contract", () => {
+  it("lets every permitted role view any contract (view all, §10 pt13)", () => {
     expect(canViewContract("super_admin", C_OTHER, "x")).toBe(true);
     expect(canViewContract("director", C_OTHER, "x")).toBe(true);
+    expect(canViewContract("ops_manager", C_OTHER, "ops-1")).toBe(true); // ops views all now
+    expect(canViewContract("finance", C_OTHER, "x")).toBe(true);
   });
-  it("lets ops_manager view only their own", () => {
-    expect(canViewContract("ops_manager", C_OPS, "ops-1")).toBe(true);
-    expect(canViewContract("ops_manager", C_OTHER, "ops-1")).toBe(false);
-  });
-  it("blocks finance and clinician outright", () => {
-    expect(canViewContract("finance", C_OPS, "ops-1")).toBe(false);
+  it("blocks clinician and unknown roles", () => {
     expect(canViewContract("clinician", C_OPS, "ops-1")).toBe(false);
+    expect(canViewContract(undefined, C_OPS, "ops-1")).toBe(false);
   });
 });
 
 describe("canEditContract", () => {
-  it("lets super_admin/director edit any contract", () => {
+  it("lets super_admin edit any contract", () => {
     expect(canEditContract("super_admin", C_OTHER, "x")).toBe(true);
-    expect(canEditContract("director", C_OTHER, "x")).toBe(true);
   });
-  it("lets ops_manager edit only their own", () => {
+  it("lets ops_manager edit only the contracts they are responsible for", () => {
     expect(canEditContract("ops_manager", C_OPS, "ops-1")).toBe(true);
     expect(canEditContract("ops_manager", C_OTHER, "ops-1")).toBe(false);
   });
-  it("blocks finance, clinician and unknown roles", () => {
+  it("blocks director (approve only), finance (read-only) and unknown roles", () => {
+    expect(canEditContract("director", C_OTHER, "x")).toBe(false);
     expect(canEditContract("finance", C_OPS, "ops-1")).toBe(false);
     expect(canEditContract("clinician", C_OPS, "ops-1")).toBe(false);
     expect(canEditContract(undefined, C_OPS, "ops-1")).toBe(false);
