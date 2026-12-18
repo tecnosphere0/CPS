@@ -26,6 +26,8 @@ import {
   setContractRequiredSkillsSchema,
   contractListQuerySchema,
   sendForSignatureSchema,
+  approveRenewalSchema,
+  renewalPresentationSchema,
 } from "../lib/validation.js";
 import {
   listContracts,
@@ -47,6 +49,13 @@ import {
   docusignStatusCron,
   docusignWebhook,
 } from "../controllers/contractSigningController.js";
+import {
+  renewalCron,
+  renewalWindows,
+  approveRenewal,
+  getRenewalPresentation,
+  setRenewalPresentation,
+} from "../controllers/contractRenewalController.js";
 
 const router = Router();
 
@@ -64,6 +73,12 @@ router.get("/cron/docusign-status", docusignStatusCron);
 router.post("/cron/docusign-status", docusignStatusCron); // Vercel Cron issues GET; same bearer guard
 router.post("/webhook/docusign", docusignWebhook);
 
+/* ── CON 04/05 — renewal cron + window data (static paths before "/:id") ── */
+router.get("/cron/renewals", renewalCron);
+router.post("/cron/renewals", renewalCron); // Vercel Cron issues GET; same CRON_SECRET bearer guard
+// CON 05 — 30/60/90/120-day renewal windows for the M13 Operations Dashboard.
+router.get("/renewals/windows", ...manage, renewalWindows);
+
 /* ── GET ─────────────────────────────────────────────────────────── */
 // CON 01 / 05 / 09 — list + search/filter (client, type, status, renewal window, owner).
 router.get("/", ...manage, validateQuery(contractListQuerySchema), listContracts);
@@ -77,6 +92,8 @@ router.get("/:id/adjustments", ...manage, validateParams(idParamSchema), listCon
 router.get("/:id/required-skills", ...manage, validateParams(idParamSchema), getRequiredSkills);
 // CON 08 — suitable clinicians (route only; matching is Step 6).
 router.get("/:id/suitable-clinicians", ...manage, validateParams(idParamSchema), getSuitableClinicians);
+// CON 10 (M04 side) — renewal discussion date + presentation status (read).
+router.get("/:id/renewal-presentation", ...manage, validateParams(idParamSchema), getRenewalPresentation);
 
 /* ── POST ────────────────────────────────────────────────────────── */
 // CON 01 — create (ops_manager becomes the owner).
@@ -117,6 +134,15 @@ router.post(
   validateBody(sendForSignatureSchema),
   sendForSignature
 );
+// CON 04 (A-pt5) — approve a renewal, then send via the DocuSign seam (auto-send only AFTER approval).
+router.post(
+  "/:id/renewal/approve",
+  ...manage,
+  requireContractManage("id"),
+  validateParams(idParamSchema),
+  validateBody(approveRenewalSchema),
+  approveRenewal
+);
 
 /* ── PUT ─────────────────────────────────────────────────────────── */
 // CON 01 — edit.
@@ -136,6 +162,15 @@ router.put(
   validateParams(idParamSchema),
   validateBody(setContractRequiredSkillsSchema),
   setRequiredSkills
+);
+// CON 10 (M04 side) — set renewal discussion date + presentation status.
+router.put(
+  "/:id/renewal-presentation",
+  ...manage,
+  requireContractManage("id"),
+  validateParams(idParamSchema),
+  validateBody(renewalPresentationSchema),
+  setRenewalPresentation
 );
 
 /* ── DELETE ──────────────────────────────────────────────────────── */

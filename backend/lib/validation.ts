@@ -1286,3 +1286,23 @@ export const sendForSignatureSchema = z.object({
   signerName: z.string().trim().max(200).optional(),
   templateId: z.string().trim().max(200).optional(),
 }).passthrough();
+
+/** CON 04 (Step 5) — approve a renewal (A-pt5 gate) before it is sent via the DocuSign seam. */
+export const approveRenewalSchema = z.object({
+  note: z.string().trim().max(2000).optional(),
+}).passthrough();
+
+/** CON 10 (Step 5, M04 side) — set the renewal discussion date + presentation status/outcome. */
+export const renewalPresentationSchema = z.object({
+  renewalDiscussionDate: z.string().trim().max(50).nullable().optional(),
+  renewalPresentationStatus: z.enum(CONTRACT_RENEWAL_PRESENTATION_STATUSES).optional(),
+  outcome: z.string().trim().max(255).optional(),
+  notes: z.string().trim().max(2000).optional(),
+}).refine(
+  (d) =>
+    d.renewalDiscussionDate !== undefined ||
+    d.renewalPresentationStatus !== undefined ||
+    d.outcome !== undefined ||
+    d.notes !== undefined,
+  { message: "Provide at least one renewal field to update" }
+);

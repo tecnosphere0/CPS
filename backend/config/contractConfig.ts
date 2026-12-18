@@ -23,8 +23,11 @@ export type ContractClientType = (typeof CONTRACT_CLIENT_TYPES)[number];
 export const CONTRACT_TYPES = ["ARRS", "EA", "Direct"] as const;
 export type ContractType = (typeof CONTRACT_TYPES)[number];
 
-/** Contract lifecycle status. `renewal_due` is derived from renewal_date + the alert windows. */
-export const CONTRACT_STATUSES = ["draft", "active", "renewal_due", "expired", "terminated"] as const;
+/**
+ * Contract lifecycle status. `renewing` (CON 04) is entered by the renewal cron 120 days before
+ * renewal_date; `renewal_due`/`expired` are derived from renewal_date + the alert windows.
+ */
+export const CONTRACT_STATUSES = ["draft", "active", "renewing", "renewal_due", "expired", "terminated"] as const;
 export type ContractStatus = (typeof CONTRACT_STATUSES)[number];
 
 /**
@@ -39,6 +42,17 @@ export const CONTRACT_RENEWAL_ALERT_DAYS = [90, 60, 30, 7] as const;
  */
 export const CONTRACT_DEFAULT_RENEWAL_TERM_MONTHS = 12;
 export const CONTRACT_DEFAULT_AUTO_RENEW = false;
+
+/**
+ * CON 04 / CON 05 (Step 5) — renewal workflow + alert windows.
+ *   - WORKFLOW_DAYS: the renewal workflow begins this many days before renewal_date → status
+ *     becomes `renewing` (A-pt5: 4 months = 120 days).
+ *   - WINDOW_BUCKETS: the 30/60/90/120-day buckets surfaced for the Operations Dashboard (M13).
+ * A-pt5 (FLAGGED, pending CPS): an APPROVAL step precedes ANY auto-send — the cron never auto-sends
+ * an unreviewed renewal; approver role, alert recipients and frequency are pending CPS confirmation.
+ */
+export const CONTRACT_RENEWAL_WORKFLOW_DAYS = Math.max(1, Number(process.env.CONTRACT_RENEWAL_WORKFLOW_DAYS || 120));
+export const CONTRACT_RENEWAL_WINDOW_BUCKETS = [30, 60, 90, 120] as const;
 
 /** CON 10 — renewal presentation tracking status set. */
 export const CONTRACT_RENEWAL_PRESENTATION_STATUSES = ["not_started", "in_preparation", "presented", "complete"] as const;

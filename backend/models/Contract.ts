@@ -76,6 +76,15 @@ const Contract = createModel({
     signedDate: null,
     signedBy:   null,                 // internal signer/owner (User ref), if recorded
 
+    // ── CON 04 (Step 5) — renewal workflow + A-pt5 approval gate ─
+    renewalEnteredAt: null,           // when the contract entered `renewing` (idempotency marker)
+    renewalApproval: {
+      approved:   false,              // A-pt5: a human must approve BEFORE any auto-send
+      approvedBy: null,               // User id of the approver
+      approvedAt: null,
+      note:       "",
+    },
+
     // ── CON 02 — contract document repository (inline) ───────
     // [{ docName, docType, status, fileUrl, fileName, storagePath, bucket, expiryDate,
     //    version, uploadedBy, uploadedAt, signingStatus, docusignEnvelopeId, notes }]
