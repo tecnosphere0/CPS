@@ -1278,3 +1278,11 @@ export const contractListQuerySchema = z.object({
   page: z.string().trim().max(20).optional(),
   limit: z.string().trim().max(20).optional(),
 }).passthrough();
+
+/** CON 03 (Step 4) — send a contract for DocuSign signature. Body is optional; the signer/template
+ *  details are provider-side once the live integration lands (pending CPS). */
+export const sendForSignatureSchema = z.object({
+  signerEmail: z.string().trim().email().max(200).optional(),
+  signerName: z.string().trim().max(200).optional(),
+  templateId: z.string().trim().max(200).optional(),
+}).passthrough();

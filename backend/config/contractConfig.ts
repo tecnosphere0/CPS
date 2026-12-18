@@ -68,6 +68,24 @@ export type ContractDocusignStatus = (typeof CONTRACT_DOCUSIGN_STATUSES)[number]
 export const CONTRACT_SIGNING_PROVIDER = (process.env.CONTRACT_SIGNING_PROVIDER || "docusign") as string;
 
 /**
+ * CON 03 (Step 4) — DocuSign provider driver, selected by env like storageService's STORAGE_DRIVER.
+ *   - "mock": deterministic dev/test driver (never contacts DocuSign; never fabricates a REAL send).
+ *   - "docusign"/"real": the live driver STUB — inert, throws "pending CPS" until CPS's account +
+ *     credentials + templates land (§10 pt6). We do NOT default to "mock" in production, so a
+ *     missing config surfaces loudly instead of silently pretending a contract was sent.
+ * ASSUMPTION — pending Sir/CPS confirmation (CON 03 provider/account + webhook-vs-polling).
+ */
+export const CONTRACT_DOCUSIGN_DRIVER = String(
+  process.env.DOCUSIGN_DRIVER || (process.env.NODE_ENV === "production" ? "docusign" : "mock")
+).toLowerCase();
+
+/** Resilience when the provider is unavailable (SOW 6): retry-with-backoff knobs. */
+export const CONTRACT_DOCUSIGN_RETRY = {
+  attempts: Math.max(1, Number(process.env.DOCUSIGN_RETRY_ATTEMPTS || 3)),
+  baseMs: Math.max(0, Number(process.env.DOCUSIGN_RETRY_BASE_MS || 200)),
+};
+
+/**
  * CON 06 [A-pt7 / §10 pt7] — mid-contract adjustment shape, held on the ContractAdjustment
  * child: { type, basis, amount, startDate, endDate, reason, approvedBy, adjustedSpend }.
  * ASSUMPTION — pending Sir/CPS confirmation (A-pt7).

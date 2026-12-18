@@ -25,6 +25,7 @@ import {
   addContractAdjustmentSchema,
   setContractRequiredSkillsSchema,
   contractListQuerySchema,
+  sendForSignatureSchema,
 } from "../lib/validation.js";
 import {
   listContracts,
@@ -41,6 +42,11 @@ import {
   setRequiredSkills,
   getSuitableClinicians,
 } from "../controllers/contractController.js";
+import {
+  sendForSignature,
+  docusignStatusCron,
+  docusignWebhook,
+} from "../controllers/contractSigningController.js";
 
 const router = Router();
 
@@ -51,6 +57,12 @@ const docAccessParams = z.object({
   id: z.string().trim().min(1).max(100),
   docRef: z.string().trim().min(1).max(200),
 });
+
+/* ── CON 03 — DocuSign cron + webhook (CRON_SECRET / webhook secret; NO user session) ──
+ * Registered before "/:id" so the static segments are never captured as a contract id. */
+router.get("/cron/docusign-status", docusignStatusCron);
+router.post("/cron/docusign-status", docusignStatusCron); // Vercel Cron issues GET; same bearer guard
+router.post("/webhook/docusign", docusignWebhook);
 
 /* ── GET ─────────────────────────────────────────────────────────── */
 // CON 01 / 05 / 09 — list + search/filter (client, type, status, renewal window, owner).
@@ -95,6 +107,15 @@ router.post(
   validateParams(idParamSchema),
   validateBody(addContractAdjustmentSchema),
   addContractAdjustment
+);
+// CON 03 — send the contract for DocuSign signature (idempotent; manage + own-only for ops).
+router.post(
+  "/:id/send-for-signature",
+  ...manage,
+  requireContractManage("id"),
+  validateParams(idParamSchema),
+  validateBody(sendForSignatureSchema),
+  sendForSignature
 );
 
 /* ── PUT ─────────────────────────────────────────────────────────── */
