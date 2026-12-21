@@ -206,7 +206,8 @@ describe("Module 04 / Step 2 — contract API", () => {
     expect(history.length).toBeGreaterThan(0);
   });
 
-  it("AUTH 09: edit wrote an audit entry with before AND after", async () => {
+  it("AUTH 09 / CON 11: edit wrote an audit entry with before AND after + a contact-history entry", async () => {
+    const before = await (ContactHistory as any).find({ entityId: clientId, type: "contract" }).lean();
     const res = await request(app).put(`/api/contracts/${saContractId}`).set("Authorization", bearer(sa))
       .send({ status: "active", spendToDate: 250 });
     expect(res.status).toBe(200);
@@ -218,6 +219,9 @@ describe("Module 04 / Step 2 — contract API", () => {
     });
     expect(audit?.before).toBeTruthy();
     expect(audit?.after).toBeTruthy();
+    // CON 11 — an edit also appends a contract-type contact-history entry for the client.
+    const after = await (ContactHistory as any).find({ entityId: clientId, type: "contract" }).lean();
+    expect(after.length).toBeGreaterThan(before.length);
   });
 
   /* ── CON 06: adjustment recorded separately; base contract unchanged ─ */
