@@ -167,6 +167,60 @@ describe("Module 04 / Step 6 — CON 08 suitable clinicians", () => {
     expect((await request(app).put(`/api/contracts/${contractId}/assigned-clinicians`).set("Authorization", bearer(clin)).send(body)).status).toBe(403);
   });
 
+  /* ── FIX 3 (CON 08): assigned-clinicians validation — nothing saved on invalid input ── */
+
+  it("FIX 3: a malformed clinicianId is refused (400) and nothing is saved", async () => {
+    const before = await request(app).get(`/api/contracts/${contractId}`).set("Authorization", bearer(sa));
+    const beforeIds = (before.body.assignedClinicians || []).map((x: any) => x.clinicianId);
+
+    const put = await request(app).put(`/api/contracts/${contractId}/assigned-clinicians`).set("Authorization", bearer(sa))
+      .send({ assignedClinicians: [{ clinicianId: "not-a-uuid", name: "Bad" }] });
+    expect(put.status).toBe(400);
+    expect(put.body.code).toBe("INVALID_CLINICIAN_ID");
+
+    const after = await request(app).get(`/api/contracts/${contractId}`).set("Authorization", bearer(sa));
+    expect((after.body.assignedClinicians || []).map((x: any) => x.clinicianId)).toEqual(beforeIds);
+  });
+
+  it("FIX 3: a well-formed id matching no clinician is refused (404) and nothing is saved", async () => {
+    const before = await request(app).get(`/api/contracts/${contractId}`).set("Authorization", bearer(sa));
+    const beforeIds = (before.body.assignedClinicians || []).map((x: any) => x.clinicianId);
+
+    const put = await request(app).put(`/api/contracts/${contractId}/assigned-clinicians`).set("Authorization", bearer(sa))
+      .send({ assignedClinicians: [{ clinicianId: "00000000-0000-0000-0000-000000000000", name: "Ghost" }] });
+    expect(put.status).toBe(404);
+    expect(put.body.code).toBe("CLINICIAN_NOT_FOUND");
+
+    const after = await request(app).get(`/api/contracts/${contractId}`).set("Authorization", bearer(sa));
+    expect((after.body.assignedClinicians || []).map((x: any) => x.clinicianId)).toEqual(beforeIds);
+  });
+
+  it("FIX 3: a valid, existing clinician id is accepted and saved → 200", async () => {
+    const put = await request(app).put(`/api/contracts/${contractId}/assigned-clinicians`).set("Authorization", bearer(sa))
+      .send({ assignedClinicians: [{ clinicianId: clinA, name: "Suitable A" }] });
+    expect(put.status).toBe(200);
+    expect((put.body.assignedClinicians || []).map((x: any) => x.clinicianId)).toContain(clinA);
+  });
+
+  /* ── FIX 4 (CON 07): required skills de-duplication — reject (400), nothing saved ── */
+
+  it("FIX 4: the same skill twice (different experience bars) is rejected (400) and nothing is saved", async () => {
+    const before = await request(app).get(`/api/contracts/${contractId}/required-skills`).set("Authorization", bearer(sa));
+    const beforeSkills = (before.body.requiredSkills || []).map((s: any) => s.skill).sort();
+
+    const put = await request(app).put(`/api/contracts/${contractId}/required-skills`).set("Authorization", bearer(sa))
+      .send({ requiredSkills: [
+        { skill: "Diabetes", minExperienceYears: 2 },
+        { skill: "Diabetes", minExperienceYears: 5 }, // same controlled skill twice, two experience bars
+      ] });
+    expect(put.status).toBe(400);
+    expect(put.body.code).toBe("DUPLICATE_REQUIRED_SKILL");
+
+    // The existing set is untouched — the rejected write saved nothing.
+    const after = await request(app).get(`/api/contracts/${contractId}/required-skills`).set("Authorization", bearer(sa));
+    expect((after.body.requiredSkills || []).map((s: any) => s.skill).sort()).toEqual(beforeSkills);
+  });
+
   /* ── CON 09: finance summary exposes annual value + spend/adjustments for M09 ── */
 
   it("CON 09: finance summary exposes the annual value + spend data (A-pt11 both figures)", async () => {

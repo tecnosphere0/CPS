@@ -30,6 +30,7 @@ import { logAudit } from "../middleware/auditLogger.js";
 import { normalizeId, createId } from "../lib/ids.js";
 import { poundsToPence, penceToPounds, formatPence } from "../lib/money.js";
 import { isRestrictedAtEntity } from "../lib/clinicianRestriction.js";
+import { isUuid } from "../lib/clinicianLink.js";
 import { CONTRACT_MONEY_UNIT } from "../config/contractConfig.js";
 
 /* ── helpers ─────────────────────────────────────────────────────── */
@@ -601,9 +602,32 @@ export const setRequiredSkills = async (req: Request, res: Response) => {
     if (!existing) return res.status(404).json({ message: "Contract not found" });
 
     const body = req.body as any;
+    const incoming = Array.isArray(body.requiredSkills) ? body.requiredSkills : [];
+
+    // CON 07 (FIX 4) — one row per skill. A contract requires a skill or it does not; the same
+    // skill cannot sit in the set twice at two different experience bars (e.g. Diabetes@2yrs AND
+    // @5yrs). DECISION: reject the whole request (400) rather than silently de-duplicate or keep a
+    // last-one-wins row, so the caller sees the conflict and resolves it. Skill names are matched
+    // case-insensitively (suitability matching is case-insensitive too).
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const s of incoming) {
+      const key = String(s?.skill || "").trim().toLowerCase();
+      if (!key) continue;
+      if (seen.has(key)) duplicates.add(String(s?.skill || "").trim());
+      seen.add(key);
+    }
+    if (duplicates.size > 0) {
+      return res.status(400).json({
+        message: `A skill may be listed only once. Duplicate skill(s): ${[...duplicates].join(", ")}.`,
+        code: "DUPLICATE_REQUIRED_SKILL",
+        duplicates: [...duplicates],
+      });
+    }
+
     // CON 07 — replace the required-skills set in the REAL contract_required_skills table (§10 Q1).
     const before = await ContractRequiredSkill.findByContract(id);
-    const requiredSkills = await ContractRequiredSkill.replaceForContract(id, body.requiredSkills || []);
+    const requiredSkills = await ContractRequiredSkill.replaceForContract(id, incoming);
 
     // minClinicians is a contract-level scalar → stays on the contract record.
     let updated = existing;
@@ -732,10 +756,36 @@ export const setAssignedClinicians = async (req: Request, res: Response) => {
     if (!existing) return res.status(404).json({ message: "Contract not found" });
 
     const input = ((req.body as any).assignedClinicians || []).map((a: any) => ({
-      clinicianId: String(a.clinicianId),
+      clinicianId: String(a.clinicianId || "").trim(),
       name: a.name ? String(a.name) : "",
       note: a.note ? String(a.note) : "",
     }));
+
+    // CON 08 (FIX 3) — validate every clinicianId BEFORE touching the table. The link table has no
+    // FK (the contract record lives in app_records, the clinician in app_records too), so existence
+    // is checked explicitly here or a bad id would either 500 (malformed → UUID column) or save a
+    // dangling row silently. Nothing is written unless every id is a real, existing clinician.
+    const malformed = input.filter((a: any) => !isUuid(a.clinicianId)).map((a: any) => a.clinicianId);
+    if (malformed.length > 0) {
+      return res.status(400).json({
+        message: `Invalid clinicianId(s): ${malformed.join(", ")}. Each must be a valid clinician id.`,
+        code: "INVALID_CLINICIAN_ID",
+        invalid: malformed,
+      });
+    }
+    const uniqueIds = [...new Set(input.map((a: any) => a.clinicianId))];
+    if (uniqueIds.length > 0) {
+      const found = await Clinician.find({ _id: { $in: uniqueIds } }).lean();
+      const foundIds = new Set(found.map((c: any) => String(c._id ?? c.id)));
+      const missing = uniqueIds.filter((cid: any) => !foundIds.has(String(cid)));
+      if (missing.length > 0) {
+        return res.status(404).json({
+          message: `Unknown clinician(s): ${missing.join(", ")}. Nothing was saved.`,
+          code: "CLINICIAN_NOT_FOUND",
+          missing,
+        });
+      }
+    }
 
     // CON 08 — replace the assigned-clinician set in the REAL contract_clinicians table (§10 Q1).
     const before = await ContractClinician.findByContract(id);
