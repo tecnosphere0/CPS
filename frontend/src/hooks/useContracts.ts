@@ -112,3 +112,15 @@ export const useSuitableClinicians = (id: string): UseQueryResult<any, Error> =>
     queryKey: QK.CONTRACT_SUITABLE(id),
     queryFn: () => contractService.getSuitableClinicians(id).then((r) => r.data),
   });
+
+/* ── Renewal approval (CON 04 — director/super_admin, renewing only) ── */
+export const useApproveRenewal = (id: string): UseMutationResult<any, Error, Record<string, unknown>> => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data = {}) => contractService.approveRenewal(id, data).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: QK.CONTRACTS });
+      qc.invalidateQueries({ queryKey: QK.CONTRACT(id) });
+    },
+  });
+};

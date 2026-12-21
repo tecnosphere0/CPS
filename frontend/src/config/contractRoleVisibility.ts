@@ -22,6 +22,7 @@ export const CONTRACT_TAB_IDS: ContractTabId[] = [
 
 const VIEW_ROLES = ["super_admin", "director", "ops_manager", "finance"];
 const CREATE_ROLES = ["super_admin", "ops_manager"]; // director cannot create
+const RENEWAL_APPROVE_ROLES = ["super_admin", "director"]; // §10 pt13 — director approves renewals
 // finance is read-only to contract RECORDS: details (value/spend), adjustments (mid-changes), history.
 const FINANCE_TABS: string[] = ["details", "adjustments", "history"];
 const norm = (r?: string): string => String(r || "").toLowerCase().trim();
@@ -34,6 +35,16 @@ export function canSeeContracts(role: string | undefined): boolean {
 /** May this role create contracts / see the create + edit controls? (not director, not finance.) */
 export function canManageContracts(role: string | undefined): boolean {
   return CREATE_ROLES.includes(norm(role));
+}
+
+/**
+ * May this role approve a renewal, and only on a contract that is actually `renewing`?
+ * §10 pt13 (CONFIRMED 16 Dec): director approves renewals (super_admin can do everything).
+ * The button must NOT show for ops_manager/finance, nor on a non-renewing contract.
+ */
+export function canApproveRenewal(role: string | undefined, contract: any): boolean {
+  if (!RENEWAL_APPROVE_ROLES.includes(norm(role))) return false;
+  return String(contract?.status || "").toLowerCase() === "renewing";
 }
 
 /** Tabs a role may see (intersected with the tabs actually rendered). */

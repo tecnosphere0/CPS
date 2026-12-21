@@ -7,12 +7,12 @@ import {
 import {
   useContract, useUpdateContract, useContractDocuments, useAddContractDocument,
   useContractAdjustments, useAddContractAdjustment, useContractRequiredSkills,
-  useSetContractRequiredSkills, useSuitableClinicians,
+  useSetContractRequiredSkills, useSuitableClinicians, useApproveRenewal,
 } from "../../../hooks/useContracts";
 import { contractService } from "../../../services/api/contractService";
 import { useAppSelector } from "../../../hooks/redux";
 import {
-  CONTRACT_TAB_IDS, visibleContractTabsForRole, canEditContract,
+  CONTRACT_TAB_IDS, visibleContractTabsForRole, canEditContract, canApproveRenewal,
 } from "../../../config/contractRoleVisibility";
 import { fmtDate } from "../../../lib/formatters";
 import { toast } from "sonner";
@@ -519,6 +519,7 @@ export default function ContractDetailPage() {
 
   const { data, isLoading, isError } = useContract(id);
   const updateM = useUpdateContract();
+  const approveRenewalM = useApproveRenewal(id);
 
   useEffect(() => {
     const raw = searchParams.get("tab");
@@ -541,12 +542,23 @@ export default function ContractDetailPage() {
 
   const contract = data.contract;
   const canEdit = canEditContract(role, contract, userId);
+  // FIX 5 (CON 04) — director + super_admin only, and only while the contract is `renewing`.
+  const canApprove = canApproveRenewal(role, contract);
   const visibleTabs = TABS.filter((t) => visibleContractTabsForRole(role, CONTRACT_TAB_IDS as string[]).includes(t.id));
   const activeTabMeta = TABS.find((t) => t.id === activeTab) || TABS[0];
 
   const changeStatus = async (status: string) => {
     try { await updateM.mutateAsync({ id, data: { status } }); toast.success("Status updated"); }
     catch (e: any) { toast.error(e?.response?.data?.message || "Failed to update status"); }
+  };
+
+  const approveRenewal = async () => {
+    try {
+      await approveRenewalM.mutateAsync({});
+      toast.success("Renewal approved and sent for signature");
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "Failed to approve renewal");
+    }
   };
 
   const changeTab = (t: string) => { setActiveTab(t); setMobileTabOpen(false); };
@@ -570,8 +582,20 @@ export default function ContractDetailPage() {
         <button onClick={() => navigate("/dashboard/contracts")} className="h-9 lg:h-10 px-3 lg:px-4 rounded-xl border border-slate-200 bg-white text-slate-600 text-sm font-semibold hover:bg-slate-50 inline-flex items-center gap-1.5 transition-all shadow-sm">
           <ArrowLeft size={14} /> <span className="hidden sm:inline">Contracts</span>
         </button>
-        <div className="flex items-center gap-2 text-xs lg:text-sm text-slate-400 bg-white border border-slate-200 rounded-xl px-3 lg:px-4 py-2 shadow-sm">
-          <Eye size={12} /> <span>Viewing as</span> <span className="font-bold text-slate-600 capitalize">{role || "user"}</span>
+        <div className="flex items-center gap-2">
+          {canApprove && (
+            <button
+              onClick={approveRenewal}
+              disabled={approveRenewalM.isPending}
+              data-testid="approve-renewal-btn"
+              className="h-9 lg:h-10 px-3 lg:px-4 rounded-xl bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700 disabled:opacity-60 inline-flex items-center gap-1.5 transition-all shadow-sm"
+            >
+              <Check size={14} /> <span className="hidden sm:inline">{approveRenewalM.isPending ? "Approving…" : "Approve renewal"}</span>
+            </button>
+          )}
+          <div className="flex items-center gap-2 text-xs lg:text-sm text-slate-400 bg-white border border-slate-200 rounded-xl px-3 lg:px-4 py-2 shadow-sm">
+            <Eye size={12} /> <span>Viewing as</span> <span className="font-bold text-slate-600 capitalize">{role || "user"}</span>
+          </div>
         </div>
       </div>
 

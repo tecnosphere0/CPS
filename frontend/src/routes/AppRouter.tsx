@@ -104,8 +104,10 @@ const P = ({ roles, children }: PProps) => (
 );
 
 const CM_ROLES = ["super_admin", "director", "ops_manager", "training_manager", "workforce_manager", "training", "compliance_training", "workforce"];
-// Module 4 — Contract Management (A-pt13 FLAGGED DEFAULT): management only; finance excluded (figures live in M09/M13).
-const CON_ROLES = ["super_admin", "director", "ops_manager"];
+// Module 4 — Contract Management (§10 pt13, CONFIRMED 16 Dec): super_admin / director / ops_manager
+// manage; finance is READ-ONLY on contract records (write controls stay hidden from finance in the UI
+// — see contractRoleVisibility.ts). The screens must admit finance so it is not sent to /unauthorized.
+const CON_ROLES = ["super_admin", "director", "ops_manager", "finance"];
 const LEAVE_ADMIN_ROLES = ["super_admin", "director", "ops_manager", "finance"];
 const CLINICIAN_ROLES = ["clinician", "super_admin"];
 const TS_ROLES = ["super_admin", "ops_manager", "finance", "director"];

@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   CONTRACT_TAB_IDS, canSeeContracts, canManageContracts,
   visibleContractTabsForRole, ownsContract, canViewContract, canEditContract,
+  canApproveRenewal,
 } from "./contractRoleVisibility";
 
 /**
@@ -97,5 +98,29 @@ describe("canEditContract", () => {
     expect(canEditContract("finance", C_OPS, "ops-1")).toBe(false);
     expect(canEditContract("clinician", C_OPS, "ops-1")).toBe(false);
     expect(canEditContract(undefined, C_OPS, "ops-1")).toBe(false);
+  });
+});
+
+describe("canApproveRenewal (FIX 5 — Approve button gating)", () => {
+  const RENEWING = { status: "renewing" };
+  const ACTIVE = { status: "active" };
+
+  it("shows for director + super_admin ONLY on a renewing contract", () => {
+    expect(canApproveRenewal("director", RENEWING)).toBe(true);
+    expect(canApproveRenewal("super_admin", RENEWING)).toBe(true);
+  });
+  it("never shows on a non-renewing contract, even for director/super_admin", () => {
+    expect(canApproveRenewal("director", ACTIVE)).toBe(false);
+    expect(canApproveRenewal("super_admin", ACTIVE)).toBe(false);
+    expect(canApproveRenewal("director", {})).toBe(false);
+  });
+  it("never shows for ops_manager, finance or anyone else (even on renewing)", () => {
+    expect(canApproveRenewal("ops_manager", RENEWING)).toBe(false);
+    expect(canApproveRenewal("finance", RENEWING)).toBe(false);
+    expect(canApproveRenewal("clinician", RENEWING)).toBe(false);
+    expect(canApproveRenewal(undefined, RENEWING)).toBe(false);
+  });
+  it("is case-insensitive on role and status", () => {
+    expect(canApproveRenewal(" Director ", { status: "RENEWING" })).toBe(true);
   });
 });

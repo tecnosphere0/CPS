@@ -32,6 +32,10 @@ export const contractService = {
 
   /* ── Suitable clinicians (CON 08 — route only, matching is a later module) ── */
   getSuitableClinicians: (id: string | number): Promise<AxiosResponse> => apiClient.get(`${base}/${id}/suitable-clinicians`),
+
+  /* ── Renewal approval (CON 04 — director/super_admin, renewing status only) ── */
+  approveRenewal: (id: string | number, data: Record<string, unknown> = {}): Promise<AxiosResponse> =>
+    apiClient.post(`${base}/${id}/renewal/approve`, data),
 };
 
 export default contractService;
