@@ -219,6 +219,18 @@ export const approveRenewal = async (req: Request, res: Response) => {
     const contract = await Contract.findById(id).lean();
     if (!contract) return res.status(404).json({ message: "Contract not found" });
 
+    // FIX 2 (CON 04) — a renewal can be approved ONLY while the contract is in `renewing` status.
+    // Approving an active (or any non-renewing) contract is a no-op the caller did not intend: it
+    // would flip renewalApproval.approved and fire the DocuSign send on a contract that is not up
+    // for renewal. Refuse clearly (409) and do NOT approve or send.
+    if (String((contract as any).status) !== "renewing") {
+      return res.status(409).json({
+        message: "A renewal can be approved only while the contract is in 'renewing' status.",
+        code: "NOT_RENEWING",
+        status: (contract as any).status ?? null,
+      });
+    }
+
     const now = new Date();
     const approval = {
       approved: true,

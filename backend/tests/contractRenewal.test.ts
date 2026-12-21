@@ -140,6 +140,8 @@ describe("Module 04 / Step 5 — renewals & alerts", () => {
 
   it("A-pt5: approval sends via the DocuSign seam and is idempotent", async () => {
     const id = await makeContract("Approve + send", { renewalDate: inDays(90) });
+    // FIX 2 — approval is only valid once the contract is `renewing`; enter it via the cron first.
+    await request(app).get("/api/contracts/cron/renewals").set("Authorization", bearer(CRON));
 
     const approve = await request(app).post(`/api/contracts/${id}/renewal/approve`)
       .set("Authorization", bearer(sa)).send({ note: "Reviewed and approved" });
@@ -194,6 +196,38 @@ describe("Module 04 / Step 5 — renewals & alerts", () => {
     expect(approve.body.signing.idempotent).toBe(false); // NOT a silent no-op
     expect(approve.body.signing.docusignStatus).toBe("sent");
     expect(approve.body.signing.envelopeId).toBeTruthy();
+  });
+
+  /* ── FIX 2 (CON 04): approval requires `renewing` status ────────── */
+
+  it("FIX 2: approving a NON-renewing (active) contract is refused (409) and does not send", async () => {
+    const id = await makeContract("Approve while active", { renewalDate: inDays(90) });
+    const before = await request(app).get(`/api/contracts/${id}`).set("Authorization", bearer(sa));
+    expect(before.body.contract.status).toBe("active"); // not entered into renewing
+
+    const approve = await request(app).post(`/api/contracts/${id}/renewal/approve`)
+      .set("Authorization", bearer(sa)).send({ note: "too early" });
+    expect(approve.status).toBe(409);
+    expect(approve.body.code).toBe("NOT_RENEWING");
+
+    // Nothing approved, nothing sent.
+    const after = await request(app).get(`/api/contracts/${id}`).set("Authorization", bearer(sa));
+    expect(after.body.contract.renewalApproval?.approved).toBeFalsy();
+    expect(after.body.contract.docusignStatus).toBe("pending");
+    expect(after.body.contract.docusignEnvelope?.envelopeId).toBeFalsy();
+  });
+
+  it("FIX 2: approving a `renewing` contract succeeds (200) and sends", async () => {
+    const id = await makeContract("Approve while renewing", { renewalDate: inDays(90) });
+    await request(app).get("/api/contracts/cron/renewals").set("Authorization", bearer(CRON));
+    const entered = await request(app).get(`/api/contracts/${id}`).set("Authorization", bearer(sa));
+    expect(entered.body.contract.status).toBe("renewing");
+
+    const approve = await request(app).post(`/api/contracts/${id}/renewal/approve`)
+      .set("Authorization", bearer(sa)).send({ note: "approved on time" });
+    expect(approve.status).toBe(200);
+    expect(approve.body.approval.approved).toBe(true);
+    expect(approve.body.signing.docusignStatus).toBe("sent");
   });
 
   /* ── CON 10 (M04 side): renewal discussion date + presentation ──── */
