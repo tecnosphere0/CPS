@@ -9,10 +9,12 @@ import PCN from '../models/PCN.js';
 import Practice from '../models/Practice.js';
 import ContactHistory from '../models/ContactHistory.js';
 import User from '../models/User.js';
+import RestrictedClinician from '../models/RestrictedClinician.js';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
 import { normalizeId } from '../lib/ids.js';
+import { query } from '../config/db.js';
 import { renderMergeFields, stripKnownMergeTokens } from '../lib/mergeFields.js';
 import { pcnSpendRollup, parentSpendRollup } from '../lib/spendRollup.js';
 import { uploadBufferToStorage } from '../services/storageService.js';
@@ -20,6 +22,40 @@ import { mergeAppRecordData, findAppRecordById } from '../config/db.js';
 import { enqueueHubSpotJob, isHubSpotSyncEligible } from '../integrations/hubspot/hubspot.sync.js';
 import { generatePayloadHash } from '../integrations/hubspot/hubspot.mapping.js';
 import { syncClientToXero } from '../lib/xeroSync.js';
+import { getActiveContractForClient, getActiveContractsForClients } from './contractController.js';
+
+// §10 pt2 ONE-SOURCE-OF-TRUTH (confirmed 16 Dec): the Module 04 `contracts` store is the ONLY place
+// for contract TYPE, DATES and DOCUMENTS. Module 02 (PCN/Practice) no longer persists these — the
+// create/update writers strip them below, and the detail reads surface the ACTIVE contract from
+// `contracts`. Hourly rate + rate history stay on the client until Module 09 (FLAGGED for Sir).
+// A new Practice still reads `contractType` transiently to decide the Direct→ICB hierarchy, but
+// does not persist it. Migrated field names:
+//   PCN:      contractType, contractStartDate, contractRenewalDate, contractExpiryDate, contractDocuments
+//   Practice: contractType, contractSignedDate, contractDocuments
+const MIGRATED_PCN_CONTRACT_FIELDS = [
+  "contractType", "contractStartDate", "contractRenewalDate", "contractExpiryDate", "contractDocuments",
+];
+const MIGRATED_PRACTICE_CONTRACT_FIELDS = ["contractType", "contractSignedDate", "contractDocuments"];
+const stripKeys = (obj: any, keys: string[]) => { for (const k of keys) if (obj) delete obj[k]; return obj; };
+
+/**
+ * §10 pt2 — overlay the ACTIVE contract (from the contracts store) back onto a client record using
+ * the ORIGINAL client field names, so list / hierarchy / rate-summary views show the SAME contract
+ * info they showed before the fields moved out of Module 02. No columns dropped, no new UI; hourly
+ * rate + rate history are untouched (they stay on the client until M09). `view` may be undefined
+ * (client has no contract) — then the fields stay as they are (empty).
+ */
+const overlayClientContractFields = (record: any, view: any): any => {
+  if (!record || !view) return record;
+  record.contractType        = view.contractType ?? record.contractType ?? "";
+  record.contractStartDate   = view.startDate    ?? null;
+  record.contractRenewalDate = view.renewalDate  ?? null;
+  record.contractExpiryDate  = view.endDate      ?? null;
+  record.contractSignedDate  = view.signedDate   ?? null;
+  if (Array.isArray(view.documents)) record.contractDocuments = view.documents;
+  record.activeContract      = view; // also expose the structured view for newer consumers
+  return record;
+};
 
 export async function ensureContactIds(entityId: any, entity: any, Model: any, entityType: string) {
   const buckets = ['contacts', 'decisionMakers', 'financeContacts', 'localDecisionMakers'];
@@ -125,11 +161,10 @@ const formatComplianceGroupDetail = (beforeGroups = [], afterGroups = []) => {
    and mutates `payload` to append new entries to hourlyRateHistory.
    MUST run BEFORE PCN.findByIdAndUpdate(...) inside updatePCN.
 ══════════════════════════════════════════════════════════════════ */
+// §10 pt2 — contract DATES moved to the Module 04 contracts store; only the hourly RATE is still
+// tracked on the client (rate history stays until Module 09). FLAGGED for Sir.
 const TRACKED_FIELDS = [
   { key: "hourlyRate",           label: "Hourly Rate"    },
-  { key: "contractStartDate",    label: "Contract Start" },
-  { key: "contractRenewalDate",  label: "Renewal Date"   },
-  { key: "contractExpiryDate",   label: "Expiry Date"    },
 ];
 
 // @ts-ignore
@@ -768,6 +803,11 @@ export const getHierarchy = async (req: Request, res: Response) => {
         .sort({ name: 1 }).lean(),
     ]);
 
+    // §10 pt2 — practice contractType now lives in the contracts store; overlay each practice's
+    // active contract so the hierarchy shows the same contract type as before.
+    const hierPracticeContracts = await getActiveContractsForClients("Practice", practices.map((p: any) => String(p._id)));
+    for (const p of practices) overlayClientContractFields(p, hierPracticeContracts.get(String(p._id)));
+
     const fedMapById   = {};
     const fedMapByName = {};
     for (const f of federationsRaw) {
@@ -878,6 +918,11 @@ export const getPCNs = async (req: Request, res: Response) => {
       return { ...pcn, federation };
     });
 
+    // §10 pt2 — contract type/dates now live in the contracts store; overlay each PCN's active
+    // contract so the list shows the same contract info as before.
+    const pcnContracts = await getActiveContractsForClients("PCN", pcns.map((p: any) => String(p._id)));
+    for (const p of pcns) overlayClientContractFields(p, pcnContracts.get(String(p._id)));
+
     res.json({ pcns: sortOwnFirst(pcns, req) });
   } catch (err) {
     // @ts-ignore
@@ -912,11 +957,20 @@ export const getICBById = async (req: Request, res: Response) => {
         .select("name odsCode fte contractType annualSpend pcn icb").lean(),
     ]);
 
+    // §10 pt2 — contract type/dates live in the contracts store; overlay the active contract onto
+    // the PCNs and direct practices so the ICB view shows the same contract info as before.
+    const icbPcnContracts = await getActiveContractsForClients("PCN", pcnsRaw.map((p: any) => String(p._id)));
+    for (const p of pcnsRaw) overlayClientContractFields(p, icbPcnContracts.get(String(p._id)));
+    const icbDirectContracts = await getActiveContractsForClients("Practice", directPractices.map((p: any) => String(p._id)));
+    for (const p of directPractices) overlayClientContractFields(p, icbDirectContracts.get(String(p._id)));
+
     const practicesByPCN: Record<string, any[]> = {};
     if (pcnsRaw.length > 0) {
       // @ts-ignore
       const allPractices = await Practice.find({ pcn: { $in: pcnsRaw.map(p => p._id) }, isActive: true })
         .select("name odsCode fte contractType annualSpend pcn").lean();
+      const nestedContracts = await getActiveContractsForClients("Practice", allPractices.map((p: any) => String(p._id)));
+      for (const p of allPractices) overlayClientContractFields(p, nestedContracts.get(String(p._id)));
       for (const pr of allPractices) {
         const key = String(pr.pcn);
         if (!practicesByPCN[key]) practicesByPCN[key] = [];
@@ -964,8 +1018,17 @@ export const updateICB = async (req: Request, res: Response) => {
     for (const f of ["name", "region", "code", "notes", "isActive", "website", "status", "contacts", "decisionMakers", "financeContacts"]) {
       if (Object.prototype.hasOwnProperty.call(req.body, f)) update[f] = (req.body as any)[f];
     }
+    // AUTH 09 (review F6): capture the pre-edit state so the audit row carries before/after.
+    const beforeIcb = await ICB.findById(req.params.id).lean();
+    if (!beforeIcb) return res.status(404).json({ message: "ICB not found" });
     const icb = await ICB.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
     if (!icb) return res.status(404).json({ message: "ICB not found" });
+    await logAudit(req, "UPDATE_ICB", "ICB", {
+      resourceId: String(req.params.id),
+      detail:     `ICB updated (${Object.keys(update).join(", ") || "no fields"})`,
+      before:     safeJson(beforeIcb),
+      after:      safeJson(icb),
+    });
     res.json({ icb, message: "ICB updated" });
   } catch (err) {
     res.status(500).json({ message: "Failed to update ICB" });
@@ -1044,8 +1107,17 @@ export const createFederation = async (req: Request, res: Response) => {
 
 export const updateFederation = async (req: Request, res: Response) => {
   try {
+    // AUTH 09 (review F6): capture the pre-edit state so the audit row carries before/after.
+    const beforeFed = await Federation.findById(req.params.id).lean();
+    if (!beforeFed) return res.status(404).json({ message: "Federation not found" });
     const fed = await Federation.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true }).populate("icb", "name");
     if (!fed) return res.status(404).json({ message: "Federation not found" });
+    await logAudit(req, "UPDATE_FEDERATION", "Federation", {
+      resourceId: String(req.params.id),
+      detail:     `Federation updated (${Object.keys(req.body || {}).join(", ") || "no fields"})`,
+      before:     safeJson(beforeFed),
+      after:      safeJson(fed),
+    });
     res.json({ federation: fed, message: "Federation updated" });
   } catch (err) {
     res.status(500).json({ message: "Failed to update federation" });
@@ -1103,6 +1175,10 @@ export const getPCNById = async (req: Request, res: Response) => {
     // §10.1 rule (b): computed read-time roll-up = PCN's own typed spend + Σ practices.
     (pcn as any).spendRollup = pcnSpendRollup(pcn, practices);
 
+    // §10 pt2 — surface the ACTIVE contract (type/dates/documents) from the contracts store, not
+    // from the PCN record (those fields are no longer written on the client).
+    (pcn as any).activeContract = await getActiveContractForClient("PCN", String(pcn._id));
+
     // @ts-ignore
     recordView(PCN, req.params.id, req.user._id);
     res.json({ pcn });
@@ -1118,8 +1194,25 @@ export const createPCN = async (req: Request, res: Response) => {
   try {
     delete req.body.hubspotSyncEnabled;
       delete req.body.approvalStatus;
-      const { name, icb, decisionMakers, financeContacts, tags, priority, clientFacingData } = req.body;
+      const { name, icb, federation, decisionMakers, financeContacts, tags, priority, clientFacingData } = req.body;
     if (!name?.trim()) return res.status(400).json({ message: "PCN name is required" });
+
+    // CLI 01 (review F7): a PCN may only reference an ICB / Federation that actually exists.
+    // Reject an unknown parent id with 400 instead of silently creating a dangling reference.
+    const refExists = async (Model: any, id: string): Promise<boolean> => {
+      try {
+        const doc = await Model.findById(id).lean();
+        return !!doc;
+      } catch {
+        return false;
+      }
+    };
+    if (federation && !(await refExists(Federation, String(federation)))) {
+      return res.status(400).json({ message: "Referenced federation does not exist" });
+    }
+    if (icb && !(await refExists(ICB, String(icb)))) {
+      return res.status(400).json({ message: "Referenced ICB does not exist" });
+    }
 
     const payload = normalizeComplianceGroup({
       ...req.body,
@@ -1129,6 +1222,8 @@ export const createPCN = async (req: Request, res: Response) => {
       priority:        priority        || "normal",
       clientFacingData: clientFacingData || {},
     });
+    // §10 pt2 — contract type/dates/documents live in the contracts store, never on the PCN record.
+    stripKeys(payload, MIGRATED_PCN_CONTRACT_FIELDS);
 
     // @ts-ignore
     const pcn = await PCN.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });
@@ -1208,11 +1303,11 @@ export const updatePCN = async (req: Request, res: Response) => {
 
     payload = { ...payload, ...selectiveMerge };
 
-    //   Contract start date kabhi update nahi hoti — sirf creation pe set hoti hai
-    // @ts-ignore
-    delete payload.contractStartDate;
+    // §10 pt2 — contract type/dates/documents are owned by the contracts store; never persist them
+    // on the PCN record (the detail read surfaces the active contract from `contracts`).
+    stripKeys(payload, MIGRATED_PCN_CONTRACT_FIELDS);
 
-    //   NEW — Rate & Contract date change tracking
+    //   Rate change tracking (hourly rate stays on the client until M09; dates moved to contracts)
     // @ts-ignore
     trackFieldChanges(existing, payload, req.user._id);
 
@@ -1269,14 +1364,119 @@ export const deletePCN = async (req: Request, res: Response) => {
   }
 };
 
+/**
+ * CLN 12 (review F4): bridge the M02 "Restricted" tab to Module 03.
+ *
+ * The tab stores a JSON array of USER ids on the PCN/Practice document, but M03 derives
+ * `isRestricted` from RestrictedClinician child rows keyed by CLINICIAN id. Without this
+ * sync the two stores never intersect and an M02 restriction never reaches M03.
+ *
+ * This reconciles RestrictedClinician rows marked source="client-management" for the given
+ * entity: it upserts an active row for each listed user that resolves to a linked clinician,
+ * and deactivates rows for clinicians dropped from the list. It only touches rows it owns
+ * (source="client-management"), so a manual M03 restriction is never lifted here.
+ *
+ * Returns the list of USER ids that could NOT be mapped to a clinician profile (unlinked
+ * users), so the caller can surface that edge — such users cannot be represented in M03.
+ */
+const resolveClinicianIdForUserId = async (userOrClinicianId: string): Promise<string | null> => {
+  const uid = String(userOrClinicianId || "").trim();
+  if (!uid) return null;
+  // 1. A Clinician whose profile is linked to this User id.
+  try {
+    const r = await query(
+      `SELECT id FROM app_records
+         WHERE model = 'Clinician'
+           AND (data->>'user' = $1 OR data->>'userId' = $1)
+         LIMIT 1`,
+      [uid]
+    );
+    if (r.rows[0]?.id) return String(r.rows[0].id);
+  } catch (_) { /* best-effort */ }
+  // 2. The id may already BE a clinician record id (some callers pass clinician ids directly).
+  try {
+    const c = await query(
+      `SELECT id FROM app_records WHERE model = 'Clinician' AND id = $1 LIMIT 1`,
+      [uid]
+    );
+    if (c.rows[0]?.id) return String(c.rows[0].id);
+  } catch (_) { /* best-effort */ }
+  return null;
+};
+
+const syncEntityRestrictionsToM03 = async (
+  req: Request,
+  entityType: "pcn" | "practice",
+  entityId: string,
+  listedIds: string[]
+): Promise<{ linked: string[]; unlinked: string[] }> => {
+  const linked = new Set<string>();
+  const unlinked: string[] = [];
+  for (const raw of listedIds) {
+    const cid = await resolveClinicianIdForUserId(String(raw));
+    if (cid) linked.add(cid);
+    else if (String(raw || "").trim()) unlinked.push(String(raw));
+  }
+
+  // Only rows this sync owns for THIS entity — never the manual M03 restrictions.
+  const ownedRows: any[] = await (RestrictedClinician as any)
+    .find({ entityType, entityId, isActive: true, source: "client-management" })
+    .lean();
+  const ownedByClinician = new Map<string, any>();
+  for (const row of ownedRows) ownedByClinician.set(String(row.clinician), row);
+
+  // Upsert: ensure each listed, resolvable clinician has an active client-management row.
+  for (const cid of linked) {
+    if (ownedByClinician.has(cid)) continue;
+    await (RestrictedClinician as any).create({
+      clinician:  cid,
+      entityType,
+      entityId,
+      reason:     "Restricted via client management",
+      source:     "client-management",
+      addedBy:    (req as any).user?._id || null,
+      addedAt:    new Date().toISOString(),
+      isActive:   true,
+    });
+  }
+
+  // Deactivate: client-management rows for clinicians no longer in the list (lifting reaches M03).
+  for (const [cid, row] of ownedByClinician) {
+    if (linked.has(cid)) continue;
+    await (RestrictedClinician as any).findByIdAndUpdate(
+      row._id,
+      {
+        isActive:     false,
+        removedAt:    new Date().toISOString(),
+        removedBy:    (req as any).user?._id || null,
+        removeReason: "Lifted via client management",
+      },
+      { new: true }
+    );
+  }
+
+  return { linked: [...linked], unlinked };
+};
+
 export const updateRestrictedClinicians = async (req: Request, res: Response) => {
   try {
     const { clinicianIds } = req.body;
     if (!Array.isArray(clinicianIds)) return res.status(400).json({ message: "clinicianIds must be an array" });
+    // AUTH 09 (review F6): capture the restricted list before the change for before/after auditing.
+    const beforePcn = await PCN.findById(req.params.id).select("restrictedClinicians").lean();
+    if (!beforePcn) return res.status(404).json({ message: "PCN not found" });
     const pcn = await PCN.findByIdAndUpdate(req.params.id, { restrictedClinicians: clinicianIds }, { new: true })
       .populate("restrictedClinicians", "name email role");
     if (!pcn) return res.status(404).json({ message: "PCN not found" });
-    res.json({ pcn, message: "Restricted clinicians updated" });
+    // CLN 12 (review F4): propagate the restriction to Module 03.
+    const sync = await syncEntityRestrictionsToM03(req, "pcn", String(req.params.id), clinicianIds.map((x: any) => String(x)));
+    await logAudit(req, "UPDATE_RESTRICTED_CLINICIANS", "PCN", {
+      resourceId: String(req.params.id),
+      detail:     `PCN restricted-clinician list updated (${clinicianIds.length} entries)`,
+      before:     { restrictedClinicians: (beforePcn.restrictedClinicians || []).map((x: any) => String(x)) },
+      after:      { restrictedClinicians: clinicianIds.map((x: any) => String(x)) },
+    });
+    res.json({ pcn, message: "Restricted clinicians updated", restrictionSync: sync });
   } catch (err) {
     res.status(500).json({ message: "Failed to update restricted clinicians" });
   }
@@ -1389,7 +1589,9 @@ export const getPCNRollup = async (req: Request, res: Response) => {
     const avgCompliance = complianceByPractice.length
       // @ts-ignore
       ? Math.round(complianceByPractice.reduce((s, p) => s + p.score, 0) / complianceByPractice.length) : 0;
-    res.json({ pcn, practices, rollup: { practiceCount: practices.length, avgCompliance, complianceByPractice, hourlyRate: pcn.hourlyRate, contractStartDate: pcn.contractStartDate } });
+    // §10 pt2 — contract start date now lives in the contracts store; hourly rate stays on the PCN.
+    const rollupContract = await getActiveContractForClient("PCN", String(pcn._id));
+    res.json({ pcn, practices, rollup: { practiceCount: practices.length, avgCompliance, complianceByPractice, hourlyRate: pcn.hourlyRate, contractStartDate: rollupContract?.startDate ?? null } });
   } catch (err) {
     res.status(500).json({ message: "Failed to generate rollup report" });
   }
@@ -1415,14 +1617,17 @@ export const getPCNRateHistory = async (req: Request, res: Response) => {
       (a, b) => new Date(b.changedAt) - new Date(a.changedAt)
     );
 
+    // §10 pt2 — contract type/dates come from the contracts store; hourly rate + history stay here.
+    const rateContract = await getActiveContractForClient("PCN", String(pcn._id));
+
     res.json({
       entityName: pcn.name,
       current: {
         hourlyRate:          pcn.hourlyRate,
-        contractType:        pcn.contractType,
-        contractStartDate:   pcn.contractStartDate,
-        contractRenewalDate: pcn.contractRenewalDate,
-        contractExpiryDate:  pcn.contractExpiryDate,
+        contractType:        rateContract?.contractType ?? "",
+        contractStartDate:   rateContract?.startDate ?? null,
+        contractRenewalDate: rateContract?.renewalDate ?? null,
+        contractExpiryDate:  rateContract?.endDate ?? null,
       },
       history,
     });
@@ -1449,6 +1654,10 @@ export const getAllPCNRateSummary = async (req: Request, res: Response) => {
       .sort({ name: 1 })
       .lean();
 
+    // §10 pt2 — contract type/dates come from the contracts store (one scan); hourly rate + history
+    // stay on the PCN. Batch-resolve each PCN's active contract.
+    const rateContracts = await getActiveContractsForClients("PCN", pcns.map((p: any) => String(p._id)));
+
     // @ts-ignore
     const summary = pcns.map((pcn) => {
       const history = [...(pcn.hourlyRateHistory || [])].sort(
@@ -1456,16 +1665,17 @@ export const getAllPCNRateSummary = async (req: Request, res: Response) => {
         (a, b) => new Date(b.changedAt) - new Date(a.changedAt)
       );
       const lastChange = history[0] || null;
+      const ctr = rateContracts.get(String(pcn._id));
 
       return {
         _id:                 pcn._id,
         name:                pcn.name,
         icbName:             pcn.icb?.name || null,
-        contractType:        pcn.contractType,
+        contractType:        ctr?.contractType ?? "",
         hourlyRate:          pcn.hourlyRate,
-        contractStartDate:   pcn.contractStartDate,
-        contractRenewalDate: pcn.contractRenewalDate,
-        contractExpiryDate:  pcn.contractExpiryDate,
+        contractStartDate:   ctr?.startDate ?? null,
+        contractRenewalDate: ctr?.renewalDate ?? null,
+        contractExpiryDate:  ctr?.endDate ?? null,
         historyCount:        history.length,
         lastChange,
       };
@@ -1508,6 +1718,10 @@ export const getPractices = async (req: Request, res: Response) => {
       client: p.pcn ?? null,
     }));
 
+    // §10 pt2 — overlay each practice's active contract from the contracts store.
+    const practiceContracts = await getActiveContractsForClients("Practice", normalized.map((p: any) => String(p._id)));
+    for (const p of normalized) overlayClientContractFields(p, practiceContracts.get(String(p._id)));
+
     res.json({ practices: sortOwnFirst(normalized, req) });
   } catch (err) {
     // @ts-ignore
@@ -1549,6 +1763,10 @@ export const getPracticeById = async (req: Request, res: Response) => {
         .slice(0, 3);
     }
 
+    // §10 pt2 — surface the ACTIVE contract (type/dates/documents) from the contracts store, not
+    // from the Practice record (those fields are no longer written on the client).
+    (practice as any).activeContract = await getActiveContractForClient("Practice", String(practice._id));
+
     // @ts-ignore
     recordView(Practice, req.params.id, req.user._id);
     res.json({ practice });
@@ -1583,6 +1801,9 @@ export const createPractice = async (req: Request, res: Response) => {
       if (!parentPcn) return res.status(400).json({ message: "Practice must be linked to an existing PCN" });
     }
     const payload  = normalizeComplianceGroup(req.body);
+    // §10 pt2 — contractType was read above only to decide the Direct→ICB hierarchy; it (and the
+    // other contract fields) are NOT persisted on the Practice — they live in the contracts store.
+    stripKeys(payload, MIGRATED_PRACTICE_CONTRACT_FIELDS);
     // @ts-ignore
     const practice = await Practice.create({ ...payload, name: name.trim(), createdBy: req.user._id, hubspotSyncEnabled: true });
     const populated = await Practice.findById(practice._id)
@@ -1618,6 +1839,8 @@ export const updatePractice = async (req: Request, res: Response) => {
 
     delete req.body.hubspotSyncEnabled;
       const payload = normalizeComplianceGroup(req.body);
+    // §10 pt2 — contract type/dates/documents are owned by the contracts store, not the Practice.
+    stripKeys(payload, MIGRATED_PRACTICE_CONTRACT_FIELDS);
     if (Object.prototype.hasOwnProperty.call(payload, "complianceGroup")) {
       const existingCg = Array.isArray(existing.complianceGroup) ? existing.complianceGroup : (existing.complianceGroup ? [existing.complianceGroup] : []);
       const prev = existingCg.map((g: any) => String(g._id || g)).sort().join(",");
@@ -1690,10 +1913,21 @@ export const updatePracticeRestricted = async (req: Request, res: Response) => {
   try {
     const { clinicianIds } = req.body;
     if (!Array.isArray(clinicianIds)) return res.status(400).json({ message: "clinicianIds must be an array" });
+    // AUTH 09 (review F6): capture the restricted list before the change for before/after auditing.
+    const beforePractice = await Practice.findById(req.params.id).select("restrictedClinicians").lean();
+    if (!beforePractice) return res.status(404).json({ message: "Practice not found" });
     const practice = await Practice.findByIdAndUpdate(req.params.id, { restrictedClinicians: clinicianIds }, { new: true })
       .populate("restrictedClinicians", "name email role");
     if (!practice) return res.status(404).json({ message: "Practice not found" });
-    res.json({ practice, message: "Restricted clinicians updated" });
+    // CLN 12 (review F4): propagate the restriction to Module 03.
+    const sync = await syncEntityRestrictionsToM03(req, "practice", String(req.params.id), clinicianIds.map((x: any) => String(x)));
+    await logAudit(req, "UPDATE_RESTRICTED_CLINICIANS", "Practice", {
+      resourceId: String(req.params.id),
+      detail:     `Practice restricted-clinician list updated (${clinicianIds.length} entries)`,
+      before:     { restrictedClinicians: (beforePractice.restrictedClinicians || []).map((x: any) => String(x)) },
+      after:      { restrictedClinicians: clinicianIds.map((x: any) => String(x)) },
+    });
+    res.json({ practice, message: "Restricted clinicians updated", restrictionSync: sync });
   } catch (err) {
     res.status(500).json({ message: "Failed to update restricted clinicians" });
   }
@@ -2016,6 +2250,8 @@ export const sendMassEmail = async (req: Request, res: Response) => {
     const pixel      = `<img src="${apiBase}/api/clients/track/${trackingId}" width="1" height="1" style="display:none;"/>`;
 
     const recipientResults = [];
+    let sentCount = 0;
+    let failedCount = 0;
     for (const r of valid) {
       // Per-recipient personalization: resolve {{contactName}} with this recipient's
       // name. Other merge fields are already resolved at compose/render time; a
@@ -2033,9 +2269,13 @@ export const sendMassEmail = async (req: Request, res: Response) => {
           subject: safeSubject,
           html:    safeBody + pixel,
         });
-        recipientResults.push({ email: r.email, name: r.name || "", opened: false });
+        // Review F8: record the TRUE per-recipient send status (previously a failure
+        // was indistinguishable from a success).
+        recipientResults.push({ email: r.email, name: r.name || "", status: "sent", opened: false });
+        sentCount++;
       } catch (_) {
-        recipientResults.push({ email: r.email, name: r.name || "", opened: false });
+        recipientResults.push({ email: r.email, name: r.name || "", status: "failed", opened: false });
+        failedCount++;
       }
     }
 
@@ -2049,12 +2289,25 @@ export const sendMassEmail = async (req: Request, res: Response) => {
       time:         new Date().toTimeString().slice(0, 5),
       isMassEmail:  true,
       recipients:   recipientResults,
-      emailTracking: { sent: true, sentAt: new Date(), trackingId },
+      // Review F8: the aggregate must reflect reality — `sent` is true only if at least
+      // one recipient actually received it, and per-recipient granularity is kept via
+      // `recipients[].status` plus explicit sent/failed counts.
+      emailTracking: {
+        sent:           sentCount > 0,
+        sentAt:         sentCount > 0 ? new Date() : null,
+        sentCount,
+        failedCount,
+        recipientCount: recipientResults.length,
+        trackingId,
+      },
       // @ts-ignore
       createdBy:    req.user._id,
     });
 
-    return res.json({ message: `Email sent to ${recipientResults.length} recipient(s)` });
+    const message = failedCount
+      ? `Email sent to ${sentCount} recipient(s), ${failedCount} failed`
+      : `Email sent to ${sentCount} recipient(s)`;
+    return res.json({ message, sentCount, failedCount, recipientCount: recipientResults.length });
   } catch (err) {
     return res.status(500).json({ message: "Failed to send email" });
   }

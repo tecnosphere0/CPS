@@ -77,6 +77,14 @@ export const QK = {
   RESTRICTED_CLINICIANS:        ["restricted-clinicians"] as QueryKeyArray,
   RESTRICTED_AT_CLIENT:         (clientId: string | number) => ["restricted-at-client", clientId] as QueryKeyArray,
 
+  // ── Contracts (Module 4) ────────────────────────────────
+  CONTRACTS:             ["contracts"] as QueryKeyArray,
+  CONTRACT:              (id: string | number) => ["contracts", id] as QueryKeyArray,
+  CONTRACT_DOCUMENTS:    (id: string | number) => ["contracts", id, "documents"] as QueryKeyArray,
+  CONTRACT_ADJUSTMENTS:  (id: string | number) => ["contracts", id, "adjustments"] as QueryKeyArray,
+  CONTRACT_SKILLS:       (id: string | number) => ["contracts", id, "required-skills"] as QueryKeyArray,
+  CONTRACT_SUITABLE:     (id: string | number) => ["contracts", id, "suitable-clinicians"] as QueryKeyArray,
+
   // ── Rota (Module 5) ─────────────────────────────────────
   ROTA_LIST: (params: Record<string, unknown>) => ["rota", "list", params] as QueryKeyArray,
   ROTA:      (id: string | number) => ["rota", "shift", id] as QueryKeyArray,

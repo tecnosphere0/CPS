@@ -641,3 +641,19 @@ model RevokedToken {
   @@index([expiresAt], map: "idx_revoked_tokens_expires_at")
   @@map("revoked_tokens")
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Module 04 — Contract Management (CON 01–11).
+//
+// §10 Q1 (confirmed 16 Dec): the contract record + its adjustments live in the JSON `app_records`
+// runtime (models/Contract, models/ContractAdjustment) — no Prisma parity models for them. The two
+// link tables ARE relational and owned by config/db.ts ensureSchema() (same imperative pattern as
+// shifts/timesheets/rota): contract_required_skills (CON 07) and contract_clinicians (CON 08),
+// standalone (contract_id is a plain UUID, no FK — the contract lives in app_records), queryable
+// BOTH ways via raw SQL (models/ContractRequiredSkill, models/ContractClinician).
+//
+// The earlier parity models (contracts / contract_adjustments) and the old link-table columns
+// (level / experience_years / suitability + their FKs) were created by migration
+// 20261217000000_module04_contracts; ensureSchema drops those FKs and adds the confirmed columns
+// idempotently, so an existing DB converges without a destructive migration.
+// ─────────────────────────────────────────────────────────────────────────────

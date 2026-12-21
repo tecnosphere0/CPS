@@ -7,7 +7,8 @@ import {
   Save, FileText, CheckCircle2, XCircle, Hash, DollarSign, Clock,
   Archive, Eye
 } from "lucide-react";
-import { usePCN, useUpdatePCN, useUpsertMeeting } from "../../../hooks/usePCN";
+import { usePCN, useUpdatePCN, useUpsertMeeting, useUpdateRestrictedClinicians } from "../../../hooks/usePCN";
+import { useClinicians } from "../../../hooks/useClinicians";
 import { useICBs } from "../../../hooks/useICB";
 import { useFederations } from "../../../hooks/useFederation";
 import { useDocumentGroups } from "../../../hooks/useCompliance";
@@ -895,29 +896,41 @@ export default function PCNDetailPage() {
 
   const RestrictedPanel = () => {
     const restricted = pcn.restrictedClinicians || [];
-    const [addModal,  setAddModal]  = useState(false);
-    const [newName,   setNewName]   = useState("");
-    const [newEmail,  setNewEmail]  = useState("");
-    const [newRole,   setNewRole]   = useState("");
-    const [newReason, setNewReason] = useState("");
-    const [saving,    setSaving]    = useState(false);
-    const resetForm = () => { setNewName(""); setNewEmail(""); setNewRole(""); setNewReason(""); };
+    const updateRestricted = useUpdateRestrictedClinicians();
+    const { data: cliniciansRes } = useClinicians({ active: true });
+
+    // Pick from EXISTING clinicians (CLN 12): the restriction endpoint stores the clinician's
+    // linked USER id and syncs the flag to Module 03, so only clinicians with a linked user are
+    // offered. The free-text entry path is gone — it never reached the sync (isRestricted stayed false).
+    const clinicianOptions = (((cliniciansRes as any)?.clinicians as any[]) || [])
+      .filter((c) => c?.user)
+      .map((c) => ({ userId: String(getId(c.user)), name: c.fullName || c.name || "Unnamed clinician", type: c.clinicianType || "" }));
+
+    const currentIds = restricted.map((c: any) => String(typeof c === "object" ? (c._id || c.id) : c));
+
+    const [addModal, setAddModal] = useState(false);
+    const [picked,   setPicked]   = useState("");
+    const [saving,   setSaving]   = useState(false);
+    const resetForm = () => setPicked("");
 
     const handleAdd = async () => {
-      if (!newName.trim()) return;
+      if (!picked || currentIds.includes(picked)) return;
       setSaving(true);
       try {
-        const updated = [...restricted, { _id:`manual-${Date.now()}`, name:newName.trim(), email:newEmail.trim(), role:newRole.trim()||"clinician", reason:newReason.trim() }];
-        await patch({ restrictedClinicians: updated });
+        await updateRestricted.mutateAsync({ id: pcn._id, clinicianIds: [...currentIds, picked] });
+        await refetch();
         setAddModal(false); resetForm();
+        toast.success("Clinician restricted for this Client.");
       } catch (e: any) { toast.error(e.message); }
       finally { setSaving(false); }
     };
 
     const handleRemove = async (cid: string, name: string) => {
       if (!await confirm({ title: "Remove Restriction", description: `Remove restriction for "${name}"? They will no longer be blocked from bookings at this Client.` })) return;
-      const updated = restricted.filter((c: any) => String(typeof c==="object"?(c._id||c.id):c) !== String(cid));
-      await patch({ restrictedClinicians: updated });
+      try {
+        await updateRestricted.mutateAsync({ id: pcn._id, clinicianIds: currentIds.filter((x: string) => x !== String(cid)) });
+        await refetch();
+      } catch (e: any) { toast.error(e.message); }
     };
 
     return (
@@ -964,24 +977,19 @@ export default function PCNDetailPage() {
         )}
         {addModal && (
           <ModalShell title="Add Restricted Clinician" onClose={() => { setAddModal(false); resetForm(); }}
-            footer={<><Btn variant="ghost" cls="flex-1" onClick={() => { setAddModal(false); resetForm(); }}>Cancel</Btn><Btn variant="danger" cls="flex-1" onClick={handleAdd} disabled={saving||!newName.trim()}>{saving?<Spinner/>:<UserX size={14}/>} Flag as Restricted</Btn></>}>
+            footer={<><Btn variant="ghost" cls="flex-1" onClick={() => { setAddModal(false); resetForm(); }}>Cancel</Btn><Btn variant="danger" cls="flex-1" onClick={handleAdd} disabled={saving||!picked}>{saving?<Spinner/>:<UserX size={14}/>} Flag as Restricted</Btn></>}>
             <div>
-              <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Clinician Name *</label>
-              <input value={newName} onChange={e=>setNewName(e.target.value)} placeholder="Dr. John Smith" className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 transition-all" />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Email</label>
-                <input value={newEmail} onChange={e=>setNewEmail(e.target.value)} type="email" className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 transition-all" />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Role</label>
-                <input value={newRole} onChange={e=>setNewRole(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 transition-all" />
-              </div>
-            </div>
-            <div>
-              <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Reason for Restriction</label>
-              <textarea rows={3} value={newReason} onChange={e=>setNewReason(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 resize-none transition-all" />
+              <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Clinician *</label>
+              <select value={picked} onChange={e=>setPicked(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 transition-all">
+                <option value="">Select a clinician…</option>
+                {clinicianOptions.filter((o) => !currentIds.includes(o.userId)).map((o) => (
+                  <option key={o.userId} value={o.userId}>{o.name}{o.type ? ` · ${o.type}` : ""}</option>
+                ))}
+              </select>
+              <p className="text-xs text-slate-400 mt-2 leading-relaxed">Restricting a clinician flags them as unsuitable for this Client, blocks their bookings, and syncs the flag to their clinician record.</p>
+              {clinicianOptions.length === 0 && (
+                <p className="text-xs text-amber-600 mt-1.5">No linked clinicians available to restrict.</p>
+              )}
             </div>
           </ModalShell>
         )}
@@ -1037,6 +1045,7 @@ export default function PCNDetailPage() {
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Btn variant="ghost" size="sm" onClick={() => navigate(`/dashboard/super-admin/clients/pcn/${id}/front-screen`)}><Eye size={13} /> Front Screen</Btn>
+            <Btn variant="ghost" size="sm" onClick={() => navigate(`/dashboard/contracts?client=${id}&clientType=PCN&clientName=${encodeURIComponent(pcn.name || "")}`)}><FileText size={13} /> Contracts</Btn>
             <button onClick={() => refetch()} aria-label="Refresh" title="Refresh" className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"><RefreshCw size={15} /></button>
             <Btn variant="ghost" size="sm" onClick={() => navigate("/dashboard/super-admin/clients/pcn")}><ArrowLeft size={13} /> Back</Btn>
           </div>

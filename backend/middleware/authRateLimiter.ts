@@ -93,7 +93,12 @@ export async function recordFailedAttempt(
 ): Promise<RateLimitResult> {
   const windowMs = authConfig.rateLimiting.windowMs;
   const blockDurationMs = authConfig.rateLimiting.blockDurationMs;
-  const maxAttempts = authConfig.rateLimiting.maxFailedAttempts;
+  // F3: per-IP and per-account lockout thresholds are decoupled — an IP uses the higher
+  // brute-force backstop so one blocked account does not lock out a shared office IP.
+  const maxAttempts =
+    targetType === "ip"
+      ? authConfig.rateLimiting.ipMaxFailedAttempts
+      : authConfig.rateLimiting.maxFailedAttempts;
 
   try {
     const client = await (globalThis.__cpsPgPool as any)?.connect?.();
@@ -233,7 +238,11 @@ export async function recordFailedAttempt(
 
 function recordFailedAttemptMem(key: string): RateLimitResult {
   const now = Date.now();
-  const maxAttempts = authConfig.rateLimiting.maxFailedAttempts;
+  // F3: derive the threshold from the key namespace so IP and account counters stay decoupled
+  // on the in-memory fallback path too (ip:… → IP backstop, account:… → account threshold).
+  const maxAttempts = key.startsWith("ip:")
+    ? authConfig.rateLimiting.ipMaxFailedAttempts
+    : authConfig.rateLimiting.maxFailedAttempts;
   const blockDurationMs = authConfig.rateLimiting.blockDurationMs;
   const windowMs = authConfig.rateLimiting.windowMs;
 

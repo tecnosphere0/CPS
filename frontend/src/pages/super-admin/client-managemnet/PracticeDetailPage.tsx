@@ -28,7 +28,8 @@ import {
   Archive,
   ShieldCheck,
 } from "lucide-react";
-import { usePractice, useUpdatePractice } from "../../../hooks/usePractice";
+import { usePractice, useUpdatePractice, useUpdateRestrictedPractice } from "../../../hooks/usePractice";
+import { useClinicians } from "../../../hooks/useClinicians";
 import { useDocumentGroups } from "../../../hooks/useCompliance";
 import { ModalShell } from "../../../components/ui/ModalShell";
 import ContactHistoryPanel from "./ContactHistoryPanel";
@@ -371,27 +372,26 @@ const AccessModal: React.FC<AccessModalProps> = ({ existing, onClose, onSave }) 
 /* ══════════════════════════════════════════════════════════
    RESTRICTED ADD MODAL
 ══════════════════════════════════════════════════════════ */
+interface RestrictedClinicianOption { userId: string; name: string; type: string; }
 interface RestrictedAddModalProps {
   onClose: () => void;
-  onSave: (payload: any) => Promise<void>;
+  onSave: (userId: string) => Promise<void>;
+  options: RestrictedClinicianOption[];
+  existingIds: string[];
 }
 
-const RestrictedAddModal: React.FC<RestrictedAddModalProps> = ({ onClose, onSave }) => {
-  const [form, setForm] = useState({ name: "", email: "", role: "", reason: "" });
+// CLN 12: pick an EXISTING clinician. The restriction endpoint stores the clinician's linked
+// USER id and syncs the flag to Module 03 — the old free-text entry never reached that sync.
+const RestrictedAddModal: React.FC<RestrictedAddModalProps> = ({ onClose, onSave, options, existingIds }) => {
+  const [picked, setPicked] = useState("");
   const [saving, setSaving] = useState(false);
-  const set = (k: keyof typeof form) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
+  const selectable = options.filter((o) => !existingIds.includes(o.userId));
 
   const handle = async () => {
-    if (!form.name.trim()) return;
+    if (!picked) return;
     setSaving(true);
     try {
-      await onSave({
-        _id: `manual-${Date.now()}`,
-        name: form.name.trim(),
-        email: form.email.trim(),
-        role: form.role.trim() || "clinician",
-        reason: form.reason.trim(),
-      });
+      await onSave(picked);
       onClose();
     } catch (e: any) {
       toast.error(e.message);
@@ -413,29 +413,32 @@ const RestrictedAddModal: React.FC<RestrictedAddModalProps> = ({ onClose, onSave
             variant="danger"
             cls="flex-1"
             onClick={handle}
-            disabled={saving || !form.name.trim()}
+            disabled={saving || !picked}
           >
             {saving ? <Spinner /> : <UserX size={14} />} Flag as Restricted
           </Btn>
         </>
       }
     >
-      <FormField
-        label="Clinician Name *"
-        value={form.name}
-        onChange={set("name")}
-        placeholder="Dr. John Smith"
-      />
-      <div className="grid grid-cols-2 gap-3">
-        <FormField label="Email" type="email" value={form.email} onChange={set("email")} />
-        <FormField label="Role" value={form.role} onChange={set("role")} />
+      <div>
+        <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Clinician *</label>
+        <select
+          value={picked}
+          onChange={(e) => setPicked(e.target.value)}
+          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 transition-all"
+        >
+          <option value="">Select a clinician…</option>
+          {selectable.map((o) => (
+            <option key={o.userId} value={o.userId}>{o.name}{o.type ? ` · ${o.type}` : ""}</option>
+          ))}
+        </select>
+        <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+          Restricting a clinician flags them as unsuitable for this surgery, blocks their bookings, and syncs the flag to their clinician record.
+        </p>
+        {selectable.length === 0 && (
+          <p className="text-xs text-amber-600 mt-1.5">No linked clinicians available to restrict.</p>
+        )}
       </div>
-      <FormField
-        label="Reason for Restriction"
-        value={form.reason}
-        onChange={set("reason")}
-        rows={3}
-      />
     </ModalShell>
   );
 };
@@ -533,22 +536,31 @@ interface RestrictedPanelProps {
   patch: (body: any) => Promise<void>;
 }
 
-const RestrictedPanel: React.FC<RestrictedPanelProps> = ({ practice, patch }) => {
+const RestrictedPanel: React.FC<RestrictedPanelProps> = ({ practice }) => {
     const confirm = useConfirm();
   const restricted = practice.restrictedClinicians || [];
+  const updateRestricted = useUpdateRestrictedPractice();
+  const { data: cliniciansRes } = useClinicians({ active: true });
   const [addModal, setAddModal] = useState(false);
 
-  const handleAdd = async (entry: any) => {
-    await patch({ restrictedClinicians: [...restricted, entry] });
+  const idOf = (c: any): string => String(typeof c === "object" ? (c?._id || c?.id || c?.user) : c);
+  const currentIds = restricted.map((c: any) => idOf(c));
+  const clinicianOptions: RestrictedClinicianOption[] = (((cliniciansRes as any)?.clinicians as any[]) || [])
+    .filter((c) => c?.user)
+    .map((c) => ({
+      userId: String(typeof c.user === "object" ? (c.user._id || c.user.id) : c.user),
+      name: c.fullName || c.name || "Unnamed clinician",
+      type: c.clinicianType || "",
+    }));
+
+  const handleAdd = async (userId: string) => {
+    if (!userId || currentIds.includes(userId)) return;
+    await updateRestricted.mutateAsync({ id: practice._id, clinicianIds: [...currentIds, userId] });
   };
 
   const handleRemove = async (cid: string) => {
     if (!await confirm({ title: "Remove this restriction?" })) return;
-    const updated = restricted.filter((c: any) => {
-      const id = typeof c === "object" ? c._id || c.id : c;
-      return String(id) !== String(cid);
-    });
-    await patch({ restrictedClinicians: updated });
+    await updateRestricted.mutateAsync({ id: practice._id, clinicianIds: currentIds.filter((x: string) => x !== String(cid)) });
   };
 
   return (
@@ -617,6 +629,8 @@ const RestrictedPanel: React.FC<RestrictedPanelProps> = ({ practice, patch }) =>
         <RestrictedAddModal
           onClose={() => setAddModal(false)}
           onSave={handleAdd}
+          options={clinicianOptions}
+          existingIds={currentIds}
         />
       )}
     </div>
@@ -858,6 +872,9 @@ export default function PracticeDetailPage() {
             >
               <RefreshCw size={15} />
             </button>
+            <Btn variant="ghost" size="sm" onClick={() => navigate(`/dashboard/contracts?client=${id}&clientType=Practice&clientName=${encodeURIComponent(practice.name || "")}`)}>
+              <FileCheck size={13} /> Contracts
+            </Btn>
             <Btn variant="ghost" size="sm" onClick={() => navigate(-1)}>
               <ArrowLeft size={13} /> Back
             </Btn>

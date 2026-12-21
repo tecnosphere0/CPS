@@ -749,13 +749,18 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(fifthRes.body.retryAfterSeconds).toBeGreaterThan(0);
       const initialBlockedUntil = fifthRes.body.blockedUntil;
 
-      // GET /api/auth/lock-status returns locked status without modifying it
+      // Decoupling (Fix 3): 5 failures on ONE account from this IP lock the ACCOUNT
+      // (proven by the 5th response above and the 6th 429 below). The per-IP counter
+      // (threshold LOGIN_IP_MAX_FAILED_ATTEMPTS, deliberately higher than the per-account
+      // 5) is NOT tripped — one locked account must not IP-block every other account from
+      // a shared office IP. lock-status is per-IP, so it reports not-locked here.
+      expect(authConfig.rateLimiting.ipMaxFailedAttempts).toBeGreaterThan(5);
       const lockStatusRes = await request(app)
         .get("/api/auth/lock-status")
         .set("X-Forwarded-For", "198.51.100.99"); // Header ignored because trust proxy is 0
       expect(lockStatusRes.status).toBe(200);
-      expect(lockStatusRes.body.locked).toBe(true);
-      expect(lockStatusRes.body.blockedUntil).toBe(initialBlockedUntil);
+      expect(lockStatusRes.body.locked).toBe(false);
+      expect(lockStatusRes.body.blockedUntil).toBeNull();
 
       // 6th attempt is blocked with 429 on real IP
       const sixthRes = await request(app)
@@ -839,18 +844,23 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       resetAllFailedLogins();
       const email = "superadmin@coreprescribing.co.uk";
       const origBlockDuration = authConfig.rateLimiting.blockDurationMs;
+      const origIpMax = authConfig.rateLimiting.ipMaxFailedAttempts;
 
       try {
-        // Configure short testable lockout of 150ms
+        // Configure a short testable lockout of 150ms and a small per-IP threshold
         authConfig.rateLimiting.blockDurationMs = 150;
+        authConfig.rateLimiting.ipMaxFailedAttempts = 5;
 
-        for (let i = 1; i <= 5; i++) {
+        // Spray the per-IP threshold across DISTINCT accounts from the default socket IP,
+        // so the per-IP lock (observable via lock-status) trips without any single account
+        // reaching its own lock first and masking the IP path.
+        for (let i = 1; i <= authConfig.rateLimiting.ipMaxFailedAttempts; i++) {
           await request(app)
             .post("/api/auth/login")
-            .send({ email, password: wrongPassword });
+            .send({ email: `dur-${i}@test.local`, password: wrongPassword });
         }
 
-        // Verify locked immediately after 5th attempt
+        // Verify the IP is locked immediately after reaching the threshold
         const immediateStatus = await request(app).get("/api/auth/lock-status");
         expect(immediateStatus.body.locked).toBe(true);
 
@@ -869,6 +879,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
         expect(loginRes.status).toBe(200);
       } finally {
         authConfig.rateLimiting.blockDurationMs = origBlockDuration;
+        authConfig.rateLimiting.ipMaxFailedAttempts = origIpMax;
         resetAllFailedLogins();
         expect(getActiveLockedIps()).toEqual([]);
       }
@@ -903,8 +914,8 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       const testIp2 = "198.51.100.202";
       resetAllFailedLogins();
 
-      // Attempt 1 to 5 for testIp1 to lock it
-      for (let i = 0; i < 5; i++) {
+      // Reach the per-IP threshold for testIp1 to lock it
+      for (let i = 0; i < authConfig.rateLimiting.ipMaxFailedAttempts; i++) {
         recordFailedLogin(testIp1);
       }
       expect(isIpBlocked(testIp1)).toBe(true);
@@ -922,7 +933,7 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       recordFailedLogin(testIp2); // count = 1
       dateSpy.mockReturnValue(realNow + 16 * 60 * 1000); // 16 mins later
       const afterWindow = recordFailedLogin(testIp2); // hits lines 110-112, resets count
-      expect(afterWindow.attemptsLeft).toBe(4);
+      expect(afterWindow.attemptsLeft).toBe(authConfig.rateLimiting.ipMaxFailedAttempts - 1);
       dateSpy.mockRestore();
 
       // Clean expired attempts with future timestamp

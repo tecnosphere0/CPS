@@ -33,6 +33,7 @@ import uploadRoutes from "./routes/uploadRoutes.js";
 import configRoutes from "./routes/configRoutes.js";
 import emailTemplateRoutes from "./routes/emailTemplateRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
+import contractRoutes from "./routes/contractRoutes.js";
 import { verifyToken } from "./middleware/auth.js";
 import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
@@ -292,6 +293,7 @@ app.use("/api/upload", uploadRoutes);
 app.use("/api/config", configRoutes);
 app.use("/api/email-templates", emailTemplateRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/contracts", contractRoutes);
 
 
 /*   HEALTH CHECK   */

@@ -1246,10 +1246,26 @@ const sqlMonthRange = (month: any, year: any) => {
   return { ...range, endInclusive: endInclusive.toISOString().slice(0, 10) };
 };
 
-const mapRotaShiftRow = (row: any = {}) => ({
+// Review F-TZ: a Postgres DATE column is parsed by node-postgres as a JS Date at the
+// server's LOCAL midnight. Serialising it with toISOString() converts to UTC and can shift
+// the calendar day backwards on a server east of UTC (e.g. UTC+5 turns 1 Dec into 30 Nov).
+// Format DATE values as date-only using local components so the stored calendar date is
+// preserved regardless of server timezone.
+export const toDateOnly = (v: any): any => {
+  if (v == null) return v;
+  if (v instanceof Date) {
+    const y = v.getFullYear();
+    const m = String(v.getMonth() + 1).padStart(2, "0");
+    const d = String(v.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  return String(v).slice(0, 10);
+};
+
+export const mapRotaShiftRow = (row: any = {}) => ({
   ...row,
-  date: row.shift_date?.toISOString?.().slice(0, 10) || row.shift_date,
-  shift_date: row.shift_date?.toISOString?.().slice(0, 10) || row.shift_date,
+  date: toDateOnly(row.shift_date),
+  shift_date: toDateOnly(row.shift_date),
   status: row.shift_type || row.status,
   shift_type: row.shift_type || row.status,
   practice_id: row.surgery_id || row.practice_id,

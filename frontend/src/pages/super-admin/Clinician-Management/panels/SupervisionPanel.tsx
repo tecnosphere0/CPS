@@ -253,7 +253,7 @@ export default function SupervisionPanel({ clinicianId, canManage, users = [] }:
             </>
           }
         >
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* ✅ FIXED: sessionDate in dd/mm/yy display, ISO for input */}
             <FormField
               label="Session date"

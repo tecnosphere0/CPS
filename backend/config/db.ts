@@ -485,6 +485,51 @@ export async function ensureSchema() {
     `);
     await createIndexSafe("idx_revoked_tokens_expires_at", `CREATE INDEX idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);`);
 
+    // ── Module 04 contract link tables (CON 07 / CON 08) ─────────────────────
+    // REAL relational tables, written at runtime via raw SQL (like shifts/timesheets),
+    // queryable BOTH ways (by contract_id and by clinician_id). §10 Q1 confirmed:
+    // the two link tables are relational; the contract + adjustment records stay JSON
+    // (app_records). The tables are STANDALONE — contract_id is a plain UUID with NO FK,
+    // because the contract row lives in app_records, not a relational `contracts` table.
+    await rawQuery(`
+      CREATE TABLE IF NOT EXISTS contract_required_skills (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        contract_id UUID NOT NULL,
+        skill TEXT NOT NULL,
+        min_experience_years INTEGER DEFAULT 0,
+        clinician_type TEXT,
+        created_at TIMESTAMPTZ(6) DEFAULT now(),
+        updated_at TIMESTAMPTZ(6) DEFAULT now()
+      );
+    `);
+    await rawQuery(`
+      CREATE TABLE IF NOT EXISTS contract_clinicians (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        contract_id UUID NOT NULL,
+        clinician_id UUID NOT NULL,
+        name TEXT,
+        note TEXT,
+        assigned_by UUID,
+        assigned_at TIMESTAMPTZ(6) DEFAULT now(),
+        created_at TIMESTAMPTZ(6) DEFAULT now(),
+        updated_at TIMESTAMPTZ(6) DEFAULT now()
+      );
+    `);
+    // Converge DBs created by the earlier parity migration (old column shape + FK to the
+    // unused `contracts` table). Idempotent: drop the FK so runtime inserts aren't gated on
+    // a relational contracts row, and add the §10-confirmed columns if missing.
+    await rawQuery(`ALTER TABLE contract_required_skills DROP CONSTRAINT IF EXISTS contract_required_skills_contract_id_fkey;`);
+    await rawQuery(`ALTER TABLE contract_clinicians DROP CONSTRAINT IF EXISTS contract_clinicians_contract_id_fkey;`);
+    await rawQuery(`ALTER TABLE contract_required_skills ADD COLUMN IF NOT EXISTS min_experience_years INTEGER DEFAULT 0;`);
+    await rawQuery(`ALTER TABLE contract_required_skills ADD COLUMN IF NOT EXISTS clinician_type TEXT;`);
+    await rawQuery(`ALTER TABLE contract_clinicians ADD COLUMN IF NOT EXISTS name TEXT;`);
+    await rawQuery(`ALTER TABLE contract_clinicians ADD COLUMN IF NOT EXISTS note TEXT;`);
+    await rawQuery(`ALTER TABLE contract_clinicians ADD COLUMN IF NOT EXISTS assigned_by UUID;`);
+    await rawQuery(`ALTER TABLE contract_clinicians ADD COLUMN IF NOT EXISTS assigned_at TIMESTAMPTZ(6) DEFAULT now();`);
+    await createIndexSafe("idx_contract_required_skills_contract", `CREATE INDEX idx_contract_required_skills_contract ON contract_required_skills(contract_id);`);
+    await createIndexSafe("idx_contract_clinicians_contract", `CREATE INDEX idx_contract_clinicians_contract ON contract_clinicians(contract_id);`);
+    await createIndexSafe("idx_contract_clinicians_clinician", `CREATE INDEX idx_contract_clinicians_clinician ON contract_clinicians(clinician_id);`);
+
     await ensureProjectMappingsTable();
 
     console.log("[DB] Schema ensured — all tables ready");
