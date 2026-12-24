@@ -13,7 +13,7 @@ const STATUS_CONFIG: Record<string, any> = {
   working:      { bg: "bg-emerald-100", text: "text-emerald-800", border: "border-emerald-200", dot: "bg-emerald-500", label: "Working",      Icon: Briefcase     },
   annual_leave: { bg: "bg-blue-100",    text: "text-blue-800",    border: "border-blue-200",    dot: "bg-blue-500",    label: "Annual Leave", Icon: Umbrella      },
   sick:         { bg: "bg-red-100",     text: "text-red-800",     border: "border-red-200",     dot: "bg-red-500",     label: "Sick",         Icon: Thermometer   },
-  cppe:         { bg: "bg-purple-100",  text: "text-purple-800",  border: "border-purple-200",  dot: "bg-purple-500",  label: "CPPE",         Icon: BookOpen      },
+  cppe_training: { bg: "bg-purple-100",  text: "text-purple-800",  border: "border-purple-200",  dot: "bg-purple-500",  label: "CPPE",         Icon: BookOpen      },
   cover:        { bg: "bg-amber-100",   text: "text-amber-800",   border: "border-amber-200",   dot: "bg-amber-500",   label: "Cover",        Icon: UserPlus      },
   gap:          { bg: "bg-orange-100",  text: "text-orange-800",  border: "border-orange-200",  dot: "bg-orange-500",  label: "Gap",          Icon: AlertTriangle },
   cancelled:    { bg: "bg-slate-100",   text: "text-slate-500",   border: "border-slate-200",   dot: "bg-slate-400",   label: "Cancelled",    Icon: XCircle       },

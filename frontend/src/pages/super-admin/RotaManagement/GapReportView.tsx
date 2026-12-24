@@ -22,7 +22,7 @@ export default function GapReportView() {
       working: { bg: 'bg-blue-50', text: 'text-blue-700', label: 'Working', icon: '📋' },
       annual_leave: { bg: 'bg-green-50', text: 'text-green-700', label: 'Annual Leave', icon: '🏖️' },
       sick: { bg: 'bg-red-50', text: 'text-red-700', label: 'Sick', icon: '🤒' },
-      cppe: { bg: 'bg-purple-50', text: 'text-purple-700', label: 'CPPE', icon: '🎓' },
+      cppe_training: { bg: 'bg-purple-50', text: 'text-purple-700', label: 'CPPE', icon: '🎓' },
       cover: { bg: 'bg-yellow-50', text: 'text-yellow-700', label: 'Cover', icon: '👥' },
       gap: { bg: 'bg-orange-50', text: 'text-orange-700', label: 'Gap', icon: '⚠️' },
       cancelled: { bg: 'bg-slate-50', text: 'text-slate-700', label: 'Cancelled', icon: '❌' }

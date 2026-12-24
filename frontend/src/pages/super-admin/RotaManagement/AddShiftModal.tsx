@@ -23,7 +23,7 @@ const STATUS_OPTIONS = [
   ["working",      "Working"],
   ["annual_leave", "Annual Leave"],
   ["sick",         "Sick"],
-  ["cppe",         "CPPE"],
+  ["cppe_training","CPPE"],
   ["gap",          "Gap"],
   ["cover",        "Cover"],
   ["cancelled",    "Cancelled"],
