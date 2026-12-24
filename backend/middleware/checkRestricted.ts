@@ -8,7 +8,7 @@ export const checkRestricted = async (req: Request, res: Response, next: NextFun
     let surgeryId = req.body?.surgery_id || req.body?.practice_id || req.body?.surgeryId;
 
     if (!surgeryId && req.params?.id) {
-      const cover = (await CoverRequest.findById(req.params.id)) as any;
+      const cover = (await CoverRequest.findById(String(req.params.id))) as any;
       surgeryId = cover?.surgery_id || cover?.practice_id;
     }
 

@@ -3,30 +3,6 @@ import { query } from "../config/db.js";
 const UUID_RE: RegExp =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** SQL fragments — never fall back to raw UUID in name columns */
-export const PRACTICE_NAME_SQL: string = `NULLIF(TRIM(COALESCE(
-  p.name,
-  pr.data->>'name',
-  pr.data->>'practiceName',
-  cl.data->>'name'
-)), '')`;
-
-export const CLINICAL_SYSTEM_SQL: string = `NULLIF(TRIM(COALESCE(
-  s.clinical_system,
-  rs.clinical_system,
-  p.clinical_system,
-  pr.data->>'clinicalSystem',
-  pr.data->>'system',
-  cl.data->>'clinicalSystem',
-  cl.data->>'system'
-)), '')`;
-
-export const PRACTICE_JOIN_SQL: string = `
-  LEFT JOIN practices p ON p.id::text = COALESCE(rs.surgery_id::text, s.practice_id::text)
-  LEFT JOIN app_records pr ON pr.model IN ('practice', 'Practice') AND pr.id::text = COALESCE(rs.surgery_id::text, s.practice_id::text)
-  LEFT JOIN app_records cl ON cl.model IN ('Client', 'client') AND cl.id::text = COALESCE(rs.surgery_id::text, s.practice_id::text)
-`;
-
 export interface PracticeMeta {
   id: string;
   name: string | null;

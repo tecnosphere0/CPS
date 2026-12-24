@@ -99,6 +99,13 @@ export const getActiveContractForClient = async (
   return toActiveContractView(pickActiveContract(all || []));
 };
 
+/** Module 05 §10 pt10 — the ops manager on the client's active contract (a user id), or null. */
+export const getResponsibleOpsManagerForClient = async (clientType: string, clientId: string): Promise<string | null> => {
+  if (!clientType || !clientId) return null;
+  const all = await Contract.find({ client: String(clientId), clientType: String(clientType) }).lean();
+  return normalizeId(pickActiveContract(all || [])?.responsibleOpsManager) || null;
+};
+
 /**
  * §10 pt2 — batch variant for LIST / hierarchy / rate-summary views: ONE scan, then the active
  * contract per client. Returns a Map keyed by client id → active-contract view (absent when a

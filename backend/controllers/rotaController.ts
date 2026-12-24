@@ -7,8 +7,8 @@ import { Request, Response, NextFunction } from "express";
  * ✅ Proper model imports
  * ✅ Complete error handling
  * ✅ FIX: getRotaGrid now resolves clinician + practice names from UUIDs
- * ✅ FIX: createBulkShifts now inserts into rota_shifts (not app_records)
  * ✅ FIX: getClinicianRota now uses SQL fetchRotaShifts instead of Mongoose
+ * ✅ Module 05 §10 pt2: every shift is read from and written to ONE table, `shifts`
  */
 
 import nodemailer from "nodemailer";
@@ -19,20 +19,20 @@ import {
   resolveClinicianIdForUser,
 } from "../lib/clinicianLink.js";
 import { applyCoverShiftDefaults } from "../lib/rotaPracticeEnrich.js";
-import {
-  SQL_PRACTICE_NAME,
-  SQL_CLINICAL_SYSTEM,
-  SQL_ROTA_CLINICAL_SYSTEM,
-  SQL_PRACTICE_JOINS,
-  SQL_ROTA_PRACTICE_JOINS,
-} from "../lib/sqlJoins.js";
-import { v4 as uuidv4 } from "uuid";
+import { SQL_PRACTICE_NAME, SQL_CLINICAL_SYSTEM, SQL_PRACTICE_JOINS } from "../lib/sqlJoins.js";
+import { addDays, londonToday, toDateOnly } from "../lib/dateOnly.js";
+import { clientForPractice, closeGap, handOverCover, recordGap, reopenGap } from "../lib/rotaGaps.js";
+import { hoursBetween } from "../lib/shiftHours.js";
+import { sumShiftsPerDay } from "../lib/timesheetPrefill.js";
+import { isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
 import { readFile } from "fs/promises";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
 import Shift from "../models/Shift.js";
-import RotaDistribution from "../models/RotaDistribution.js";
+import Gap, { UNFILLED_STATUSES } from "../models/Gap.js";
+import CoverRequest from "../models/CoverRequest.js";
+import RotaSend from "../models/RotaSend.js";
 import { prisma } from "../lib/prisma.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
@@ -169,9 +169,8 @@ export function validateCoverEntry(entry: any = {}) {
     }
   }
 
-  const status = String(entry.status || "").toLowerCase();
-  const allowed = ["working", "annual_leave", "sick", "cppe", "cover", "gap", "cancelled"];
-  if (!allowed.includes(status)) {
+  const status = normaliseShiftStatus(entry.status, "");
+  if (!isShiftStatus(status)) {
     const err: any = new Error(`Invalid shift status: "${status}"`);
     err.statusCode = 400;
     throw err;
@@ -272,7 +271,6 @@ const normalizeTime = (t: any) => {
   return s.length === 5 ? `${s}:00` : s;
 };
 
-const ROTA_STATUSES = new Set(["working", "annual_leave", "sick", "cppe", "gap", "cover", "cancelled"]);
 const SERVICE_CODES = new Set(["PCN", "GP", "EA"]);
 
 const calcRotaEntryHours = (shiftStart: any, shiftEnd: any) => {
@@ -283,9 +281,6 @@ const calcRotaEntryHours = (shiftStart: any, shiftEnd: any) => {
   return total > 0 ? Math.round(total * 100) / 100 : null;
 };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ✅ FIXED: createBulkShifts — now inserts into rota_shifts (not app_records)
-// ─────────────────────────────────────────────────────────────────────────────
 export const createBulkShifts = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
@@ -310,9 +305,12 @@ export const createBulkShifts = async (req: Request, res: Response, next: NextFu
       return fail(res, 400, "practice_id, date_from, and date_to are required");
     }
 
-    const finalStatus = String(status || "working").toLowerCase();
-    if (!ROTA_STATUSES.has(finalStatus)) {
+    const finalStatus = normaliseShiftStatus(status);
+    if (!isShiftStatus(finalStatus)) {
       return fail(res, 400, "Invalid rota status");
+    }
+    if (finalStatus !== "gap" && !clinician_id) {
+      return fail(res, 400, "clinician_id is required unless status is gap");
     }
 
     const finalServiceCode = service_code
@@ -347,64 +345,34 @@ export const createBulkShifts = async (req: Request, res: Response, next: NextFu
     const current = new Date(`${date_from}T00:00:00Z`);
     const end = new Date(`${date_to}T00:00:00Z`);
 
-    // Parse month/year from date_from for rota_month / rota_year columns
-    const rotaMonth = current.getUTCMonth() + 1;
-    const rotaYear  = current.getUTCFullYear();
+    const client = await clientForPractice(practice_id);
 
     while (current <= end) {
       const dayOfWeek = current.getUTCDay();
 
       if (selectedDays.has(dayOfWeek)) {
-        const id      = uuidv4();
         const dateStr = current.toISOString().slice(0, 10);
 
-        // ✅ Insert into rota_shifts — only columns that exist in the table
-        await query(
-          `INSERT INTO rota_shifts (
-             id,
-             clinician_id,
-             surgery_id,
-             shift_date,
-             shift_type,
-             start_time,
-             end_time,
-             expected_hours,
-             is_cover,
-             is_filled,
-             rota_month,
-             rota_year,
-             created_by,
-             hourly_rate,
-             clinical_system,
-             created_at,
-             updated_at
-           ) VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8,
-             $9, $10, $11, $12, $13, $14, $15,
-             NOW(), NOW()
-           )`,
-          [
-            id,
-            finalStatus === "gap" ? null : (clinician_id || null),   // clinician_id
-            practice_id,                                               // surgery_id
-            dateStr,                                                   // shift_date
-            finalStatus,                                               // shift_type
-            shift_start,                                               // start_time
-            shift_end,                                                 // end_time
-            total_hours,                                               // expected_hours
-            finalStatus === "cover",                                   // is_cover
-            finalStatus === "working",                                 // is_filled
-            rotaMonth,                                                 // rota_month
-            rotaYear,                                                  // rota_year
-            userId,                                                    // created_by
-            rate,                                                      // hourly_rate
-            clinical_system || null,                                   // clinical_system
-          ]
-        );
+        const shift: any = await Shift.create({
+          ...client,
+          clinician_id:    finalStatus === "gap" ? null : clinician_id,
+          practice_id,
+          date:            dateStr,
+          status:          finalStatus,
+          start_time:      shift_start,
+          end_time:        shift_end,
+          is_cover:        finalStatus === "cover",
+          project_code:    finalStatus === "cover" ? "COVER" : null,
+          service_code:    finalServiceCode,
+          hourly_rate:     rate,
+          clinical_system: clinical_system || null,
+          created_by:      userId,
+        });
+        if (finalStatus === "gap") await recordGap(shift);
 
         created.push({
-          id,
-          clinician_id:   finalStatus === "gap" ? null : (clinician_id || null),
+          id:             shift.id,
+          clinician_id:   shift.clinician_id,
           clinician_name: finalStatus === "gap" ? null : (clinician_name || null),
           practice_id,
           practice_name:  practice_name || null,
@@ -629,8 +597,8 @@ export const getClinicianRota = async (req: Request, res: Response, next: NextFu
 
     if (!clinician) return fail(res, 404, "Clinician not found");
 
-    // ✅ FIX: Fetch shifts from SQL rota_shifts table using fetchRotaShifts helper
-    const shifts = await fetchRotaShifts({ month, year, clinicianId });
+    // ✅ FIX: Fetch shifts from the SQL shifts table using fetchRotaShifts helper
+    const shifts = forCaller(req, await fetchRotaShifts({ month, year, clinicianId }));
 
     return ok(res, {
       clinician,
@@ -687,7 +655,7 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
           ? Number(req.body?.hourly_rate)
           : null,
       clinical_system:     req.body?.clinical_system || null,
-      status:              String(req.body?.status || "working").toLowerCase(),
+      status:              normaliseShiftStatus(req.body?.status),
       is_cover:            req.body?.is_cover === true || req.body?.is_cover === "true",
       project_code:        req.body?.project_code || null,
       service_code:        req.body?.service_code ? String(req.body?.service_code).toUpperCase() : null,
@@ -743,12 +711,8 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
       payload.compliance_checked = true;
     }
 
-    const shift = await Shift.create(payload);
-    try {
-      await mirrorShiftToRotaShifts(shift);
-    } catch (mirrorErr: any) {
-      console.warn("[createShift] rota_shifts mirror:", mirrorErr.message);
-    }
+    const shift: any = await Shift.create(payload);
+    if (shift.status === "gap") await recordGap(shift);
 
     await logAudit(req, "CREATE_SHIFT", "Shift", {
       // @ts-ignore
@@ -771,80 +735,6 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
     const shiftId = toUUID(req.params.id);
     if (!shiftId) return fail(res, 400, "Invalid shift id");
 
-    // 1. Try to find in rota_shifts
-    const rsQuery = await query(`SELECT * FROM rota_shifts WHERE id = $1`, [shiftId]);
-    if (rsQuery.rowCount && rsQuery.rowCount > 0) {
-      const before = rsQuery.rows[0];
-
-      // Build patch for rota_shifts
-      const updates: any = {};
-      const params: any[] = [];
-      let paramIdx = 1;
-
-      if (req.body?.clinician_id !== undefined) {
-        updates.clinician_id = toUUID(req.body.clinician_id) || toMongoId(req.body.clinician_id) || null;
-      }
-      if (req.body?.practice_id !== undefined || req.body?.surgery_id !== undefined) {
-        updates.surgery_id = toPracticeId(req.body.practice_id || req.body.surgery_id);
-      }
-      if (req.body?.date !== undefined) {
-        updates.shift_date = req.body.date;
-      }
-      if (req.body?.status !== undefined || req.body?.shift_type !== undefined) {
-        updates.shift_type = String(req.body.status || req.body.shift_type).toLowerCase();
-      }
-      if (req.body?.start_time !== undefined) {
-        updates.start_time = req.body.start_time;
-      }
-      if (req.body?.end_time !== undefined) {
-        updates.end_time = req.body.end_time;
-      }
-      if (req.body?.hourly_rate !== undefined) {
-        updates.hourly_rate = req.body.hourly_rate != null && req.body.hourly_rate !== "" ? Number(req.body.hourly_rate) : null;
-      }
-      if (req.body?.clinical_system !== undefined) {
-        updates.clinical_system = req.body.clinical_system || null;
-      }
-
-      if (updates.clinician_id) {
-        const restriction = await checkRestrictedClinician(
-          updates.clinician_id,
-          updates.surgery_id || before.surgery_id
-        );
-        if (restriction.blocked) {
-          await logAudit(req, "ROTA_UPDATE_BLOCKED_RESTRICTED", "RotaShift", {
-            resourceId: shiftId,
-            detail:     "Blocked update: restricted clinician",
-            status:     "blocked",
-          });
-          return fail(res, 403, restriction.reason);
-        }
-      }
-
-      const updateKeys = Object.keys(updates);
-      if (updateKeys.length > 0) {
-        let sql = `UPDATE rota_shifts SET updated_at = NOW()`;
-        for (const key of updateKeys) {
-          sql += `, ${key} = $${paramIdx++}`;
-          params.push(updates[key]);
-        }
-        sql += ` WHERE id = $${paramIdx} RETURNING *`;
-        params.push(shiftId);
-
-        const updated = await query(sql, params);
-        
-        await logAudit(req, "UPDATE_SHIFT", "RotaShift", {
-          resourceId: shiftId,
-          detail:     `Updated rota_shift ${shiftId}`,
-          before:     safeJson(before),
-          after:      safeJson(updated.rows[0]),
-        });
-        return ok(res, updated.rows[0], "Shift updated");
-      }
-      return ok(res, before, "No changes");
-    }
-
-    // 2. Fall back to shifts table
     const before = await Shift.findById(shiftId);
     if (!before) return fail(res, 404, "Shift not found");
 
@@ -852,10 +742,14 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       ...(req.body?.clinician_id !== undefined && {
         clinician_id: toUUID(req.body?.clinician_id) || toMongoId(req.body?.clinician_id) || null,
       }),
-      ...(req.body?.practice_id !== undefined && { practice_id: toPracticeId(req.body?.practice_id) }),
+      ...((req.body?.practice_id !== undefined || req.body?.surgery_id !== undefined) && {
+        practice_id: toPracticeId(req.body?.practice_id || req.body?.surgery_id),
+      }),
       ...(req.body?.client_id   !== undefined && { client_id: toUUID(req.body?.client_id) || null }),
       ...(req.body?.date        !== undefined && { date: req.body?.date }),
-      ...(req.body?.status      !== undefined && { status: String(req.body?.status).toLowerCase() }),
+      ...((req.body?.status !== undefined || req.body?.shift_type !== undefined) && {
+        status: normaliseShiftStatus(req.body?.status || req.body?.shift_type),
+      }),
       ...(req.body?.workstreams_notes !== undefined && { workstreams_notes: req.body?.workstreams_notes }),
       ...(req.body?.hourly_rate !== undefined && { 
         hourly_rate: req.body?.hourly_rate != null && req.body?.hourly_rate !== "" ? Number(req.body?.hourly_rate) : null 
@@ -881,7 +775,25 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       }
     }
 
-    const updated = await Shift.findByIdAndUpdate(shiftId, patch);
+    // A cancelled cover shift that is taken up again fills its gap again, if nobody else does by now.
+    const coversAgain = Boolean(before.gap_id) && before.status === "cancelled" && ["cover", "working"].includes(patch.status);
+    if (coversAgain) {
+      const gap: any = await Gap.findById(before.gap_id);
+      if ((await Gap.hasCover(before.gap_id)) || ["working", "cover"].includes(gap?.shift_status)) {
+        return fail(res, 409, "This gap already has cover");
+      }
+    }
+
+    const updated: any = await Shift.findByIdAndUpdate(shiftId, patch);
+    if (coversAgain) await closeGap(before.gap_id, updated.clinician_id);
+    if (updated.status === "gap") {
+      const gap: any = await recordGap(updated);
+      if (before.status !== "gap") await CoverRequest.reopenForGap(gap.id);
+    }
+    if (before.gap_id && before.status !== "cancelled" && updated.status === "cancelled") {
+      await handOverCover(shiftId, before.gap_id);
+      await reopenGap(before.gap_id);
+    }
 
     await logAudit(req, "UPDATE_SHIFT", "Shift", {
       resourceId: shiftId,
@@ -903,27 +815,12 @@ export const deleteShift = async (req: Request, res: Response, next: NextFunctio
     const shiftId = toUUID(req.params.id);
     if (!shiftId) return fail(res, 400, "Invalid shift id");
 
-    // 1. Try to find and delete from rota_shifts first
-    const rsResult = await query(
-      `DELETE FROM rota_shifts WHERE id = $1 RETURNING *`,
-      [shiftId]
-    );
-
-    if (rsResult.rowCount && rsResult.rowCount > 0) {
-      const deletedShift = rsResult.rows[0];
-      await logAudit(req, "DELETE_SHIFT", "RotaShift", {
-        resourceId: shiftId,
-        detail:     `Deleted rota_shift ${shiftId}`,
-        before:     safeJson(deletedShift),
-      });
-      return ok(res, { id: shiftId }, "Shift deleted from rota");
-    }
-
-    // 2. Fall back to legacy shifts table
     const before = await Shift.findById(shiftId);
     if (!before) return fail(res, 404, "Shift not found");
 
+    if (before.gap_id) await handOverCover(shiftId, before.gap_id);
     await Shift.findByIdAndDelete(shiftId);
+    if (before.gap_id && before.status !== "cancelled") await reopenGap(before.gap_id);
 
     await logAudit(req, "DELETE_SHIFT", "Shift", {
       resourceId: shiftId,
@@ -937,24 +834,28 @@ export const deleteShift = async (req: Request, res: Response, next: NextFunctio
   }
 };
 
+/** Open gaps from today, as shift rows: `id` is the shift's id, which is what the screens send back. */
+const openGaps = async (days: number) => {
+  const today = londonToday();
+  const gaps = await Gap.findOpen({ from: today, to: addDays(today, days) });
+  return gaps.map((g: any) => ({
+    ...mapShiftTableRow({ ...g, id: g.shift_id || g.id, status: "gap" }),
+    gap_id: g.id,
+    reason: g.reason,
+    urgency_band: g.urgency_band,
+    responsible_ops_manager: g.responsible_ops_manager,
+    responsible_ops_manager_name: g.responsible_ops_manager_name,
+  }));
+};
+
 /* ─── GET /api/rota/gaps?days=14 ────────────────────────────────────────── */
 export const getGapReport = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const days = parseIntStrict(req.query.days) ?? 14;
-    const gaps = await Shift.findGapsAhead(days);
-
-    const { practiceMap } = await buildLookupMaps();
-
-    const gapsWithUrgency = gaps.map((g: any) => {
-      const raw = typeof g.toObject === "function" ? g.toObject() : { ...g };
-      const gapDate = new Date(`${String(raw.date).slice(0, 10)}T00:00:00Z`).getTime();
-      const urgent  = gapDate - Date.now() <= 48 * 3_600_000;
-
-      const pId = raw.practice_id ? String(raw.practice_id) : null;
-      raw.practice_name = pId ? (practiceMap.get(pId)?.name ?? raw.practice_id) : raw.practice_id;
-
-      return { ...raw, urgent };
-    });
+    const gapsWithUrgency = (await openGaps(days)).map((g: any) => ({
+      ...g,
+      urgent: new Date(`${g.date}T00:00:00Z`).getTime() - Date.now() <= 48 * 3_600_000,
+    }));
 
     return ok(res, {
       days,
@@ -976,9 +877,17 @@ export const assignCover = async (req: Request, res: Response, next: NextFunctio
     if (!gapId)       return fail(res, 400, "gapId is required");
     if (!clinicianId) return fail(res, 400, "clinicianId is required");
 
-    const gap = await Shift.findById(gapId);
-    if (!gap)                  return fail(res, 404, "Gap shift not found");
-    if (gap.status !== "gap")  return fail(res, 409, "Shift is not a gap");
+    // The screens send the id of the gap's shift; a gap without a shift is sent by its own id.
+    let gap: any = await Gap.findByIdOrShiftId(gapId);
+    if (!gap) {
+      const shift: any = await Shift.findById(gapId);
+      if (!shift) return fail(res, 404, "Gap shift not found");
+      if (!UNFILLED_STATUSES.includes(shift.status)) return fail(res, 409, "Shift is not a gap");
+      gap = await recordGap(shift);
+    }
+    if (await Gap.hasCover(gap.id)) return fail(res, 409, "This gap already has cover");
+    // Approved leave and sickness are gaps too (§10 pt4).
+    if (gap.shift_status && !UNFILLED_STATUSES.includes(gap.shift_status)) return fail(res, 409, "Shift is not a gap");
 
     const restriction = await checkRestrictedClinician(clinicianId, gap.practice_id);
     if (restriction.blocked) {
@@ -998,10 +907,15 @@ export const assignCover = async (req: Request, res: Response, next: NextFunctio
       }
     }
 
+    // A cover shift whose clinician dropped out is a gap too. New cover then fills the slot it was for.
+    const ownShift: any = gap.shift_status === "gap" ? await Shift.findById(gap.shift_id) : null;
+    const slotGapId = ownShift?.gap_id || gap.id;
+
     const coverPayload: any = {
       clinician_id:  clinicianId,
       practice_id:   gap.practice_id,
       client_id:     gap.client_id || null,
+      client_type:   gap.client_type || null,
       date:          gap.date,
       day_of_week:   gap.day_of_week,
       start_time:    req.body?.start_time || gap.start_time,
@@ -1014,14 +928,16 @@ export const assignCover = async (req: Request, res: Response, next: NextFunctio
       is_cover:    true,
       project_code: "COVER",
       service_code: String(req.body?.service_code || gap.service_code || "PCN").toUpperCase(),
-      original_gap_id:   gapId,
+      original_gap_id:   gap.shift_id || null,
+      gap_id:            slotGapId,
       compliance_checked: true,
       source:    "manual",
       created_by: toUUID((req as any).user?._id || (req as any).user?.id) || null,
     };
 
     const coverShift = await Shift.create(coverPayload);
-    await Shift.findByIdAndUpdate(gapId, { status: "cancelled" });
+    await closeGap(gap.id, clinicianId);
+    if (slotGapId !== gap.id) await closeGap(slotGapId, clinicianId);
 
     await logAudit(req, "ASSIGN_COVER", "Shift", {
       // @ts-ignore
@@ -1044,15 +960,12 @@ export const getCoverRequests = async (req: Request, res: Response, next: NextFu
     const status      = String(req.query.status || "open").toLowerCase();
     const finalStatus = ["open", "filled", "cancelled"].includes(status) ? status : "open";
 
-    const result = await query(
-      `SELECT * FROM cover_requests WHERE status = $1 ORDER BY date ASC`,
-      [finalStatus]
-    );
+    const requests = await CoverRequest.find({ status: finalStatus });
 
     return ok(res, {
       status:   finalStatus,
-      requests: result.rows,
-      total:    result.rows.length,
+      requests,
+      total:    requests.length,
     });
   } catch (err: any) {
     next(err);
@@ -1088,16 +1001,17 @@ export const sendRotaToClient = async (req: Request, res: Response, next: NextFu
       html,
     });
 
-    const distribution = await RotaDistribution.create({
+    const distribution = await RotaSend.record({
       client_id:        clientId,
+      client_type:      shifts.find((s: any) => s.client_type)?.client_type || null,
       client_name:      req.body?.client_name || "",
-      month,
-      year,
+      month:            month as number,
+      year:             year as number,
       sent_by:          toUUID((req as any).user?._id || (req as any).user?.id) || null,
       recipient_emails: recipients,
     });
 
-    await logAudit(req, "SEND_ROTA_TO_CLIENT", "RotaDistribution", {
+    await logAudit(req, "SEND_ROTA_TO_CLIENT", "RotaSend", {
       // @ts-ignore
       resourceId: distribution.id,
       detail:     `Sent rota to client ${clientId} for ${String(month).padStart(2, "0")}/${year}`,
@@ -1139,20 +1053,25 @@ export const seedShiftsFromJson = async (req: Request, res: Response, next: Next
         .map((c: any) => [String(c.email).toLowerCase(), String(c._id || c.id)])
     );
 
+    const practices = await query(
+      `SELECT id, data->>'odsCode' AS ods FROM app_records WHERE model IN ('practice', 'Practice') AND data->>'odsCode' <> ''`
+    );
+    const odsToId = new Map(practices.rows.map((p: any) => [String(p.ods).toUpperCase(), p.id]));
+
     let inserted = 0, skipped = 0, failed = 0;
 
     for (const raw of rows) {
       const realKeys = Object.keys(raw || {}).filter((k) => k !== "_comment");
       if (!realKeys.length) continue;
 
-      const practice_id = toPracticeId(raw._practiceOdsCode);
+      const practice_id = odsToId.get(String(raw._practiceOdsCode || "").trim().toUpperCase()) || null;
       if (!practice_id || !raw.date) { skipped++; continue; }
 
       const clinician_id = raw._clinicianEmail
         ? (emailToId.get(String(raw._clinicianEmail).toLowerCase()) ?? null)
         : null;
 
-      const status     = String(raw.status || "working").toLowerCase();
+      const status     = normaliseShiftStatus(raw.status);
       const start_time = normalizeTime(raw.start_time);
 
       const existing = await query(
@@ -1193,7 +1112,8 @@ export const seedShiftsFromJson = async (req: Request, res: Response, next: Next
 
       try {
         validateCoverEntry(payload);
-        await Shift.create(payload);
+        const shift: any = await Shift.create(payload);
+        if (shift.status === "gap") await recordGap(shift);
         inserted++;
       } catch (e) {
         failed++;
@@ -1246,21 +1166,11 @@ const sqlMonthRange = (month: any, year: any) => {
   return { ...range, endInclusive: endInclusive.toISOString().slice(0, 10) };
 };
 
-// Review F-TZ: a Postgres DATE column is parsed by node-postgres as a JS Date at the
-// server's LOCAL midnight. Serialising it with toISOString() converts to UTC and can shift
-// the calendar day backwards on a server east of UTC (e.g. UTC+5 turns 1 Dec into 30 Nov).
-// Format DATE values as date-only using local components so the stored calendar date is
-// preserved regardless of server timezone.
-export const toDateOnly = (v: any): any => {
-  if (v == null) return v;
-  if (v instanceof Date) {
-    const y = v.getFullYear();
-    const m = String(v.getMonth() + 1).padStart(2, "0");
-    const d = String(v.getDate()).padStart(2, "0");
-    return `${y}-${m}-${d}`;
-  }
-  return String(v).slice(0, 10);
-};
+export { toDateOnly };
+
+/** The notes on a shift are for staff; a clinician does not get them. */
+const forCaller = (req: any, shifts: any[]) =>
+  req.user?.role === "clinician" ? shifts.map(({ workstreams_notes, ...shift }: any) => shift) : shifts;
 
 export const mapRotaShiftRow = (row: any = {}) => ({
   ...row,
@@ -1286,21 +1196,28 @@ export const mapRotaShiftRow = (row: any = {}) => ({
 });
 
 const mapShiftTableRow = (row: any = {}) => {
-  const shiftDate = row.date?.toISOString?.().slice(0, 10) || row.date;
-  const status = String(row.status || "working").toLowerCase();
+  const status = normaliseShiftStatus(row.status);
   const hours = row.hours != null ? Number(row.hours) : null;
   return mapRotaShiftRow({
     id: row.id,
     clinician_id: row.clinician_id,
     surgery_id: row.practice_id,
-    shift_date: shiftDate,
-    shift_type: status === "cppe" ? "cppe_training" : status,
+    client_id: row.client_id,
+    client_type: row.client_type,
+    shift_date: row.date,
+    shift_type: status,
     status,
+    booking_status: row.booking_status,
     start_time: row.start_time,
     end_time: row.end_time,
     expected_hours: hours,
     hours,
     is_cover: row.is_cover,
+    project_code: row.project_code,
+    service_code: row.service_code,
+    hourly_rate: row.hourly_rate,
+    clinical_system: row.clinical_system,
+    workstreams_notes: row.workstreams_notes,
     is_filled: status === "working" && !!row.clinician_id,
     clinician_name: row.clinician_name,
     surgery_name: row.practice_name,
@@ -1310,253 +1227,41 @@ const mapShiftTableRow = (row: any = {}) => {
   });
 };
 
-const shiftDedupeKey = (shift: any) =>
-  [
-    String(shift.shift_date || shift.date || "").slice(0, 10),
-    String(shift.clinician_id || ""),
-    String(shift.surgery_id || shift.practice_id || ""),
-    String(shift.shift_type || shift.status || ""),
-  ].join("|");
-
-const mergeShiftLists = (primary: any[], secondary: any[]) => {
-  const seen = new Set(primary.map(shiftDedupeKey));
-  const merged = [...primary];
-  for (const shift of secondary) {
-    const key = shiftDedupeKey(shift);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(shift);
-  }
-  return merged.sort((a: any, b: any) =>
-    String(a.shift_date || "").localeCompare(String(b.shift_date || ""))
-  );
-};
-
-const fetchRotaShiftsFromRotaTable = async ({ month, year, clinicianId, range }: any) => {
-  const params = [month, year, range.startDate, range.endInclusive];
-  let clinicianFilter = "";
-  if (clinicianId) {
-    params.push(clinicianId);
-    clinicianFilter = ` AND TRIM(rs.clinician_id::text) = TRIM($${params.length}::text)`;
-  }
-  const result = await query(
-    `SELECT rs.*,
-            COALESCE(c.full_name, cr.data->>'fullName', cr.data->>'name', c.email) AS clinician_name,
-            NULLIF(TRIM(COALESCE(p.name, pr.data->>'name', pr.data->>'practiceName', cl.data->>'name')), '') AS surgery_name,
-            NULLIF(TRIM(COALESCE(pr.data->>'clinicalSystem', pr.data->>'system', cl.data->>'clinicalSystem', cl.data->>'system')), '') AS clinical_system,
-            pc.name AS pcn_name
-       FROM rota_shifts rs
-       LEFT JOIN clinicians c ON c.id::text = rs.clinician_id::text
-       LEFT JOIN app_records cr ON cr.model = 'Clinician' AND cr.id = rs.clinician_id::text
-       LEFT JOIN practices p ON p.id::text = rs.surgery_id::text
-       LEFT JOIN app_records pr ON pr.model IN ('practice', 'Practice') AND pr.id::text = rs.surgery_id::text
-       LEFT JOIN app_records cl ON cl.model IN ('Client', 'client') AND cl.id::text = rs.surgery_id::text
-       LEFT JOIN pcns pc ON pc.id = p.pcn_id
-      WHERE (
-              (rs.rota_month = $1 AND rs.rota_year = $2)
-           OR (rs.shift_date >= $3::date AND rs.shift_date <= $4::date)
-            )${clinicianFilter}
-      ORDER BY rs.shift_date ASC, clinician_name ASC`,
-    params
-  );
-  return result.rows.map(mapRotaShiftRow);
-};
-
-const fetchRotaShiftsFromShiftsTable = async ({ clinicianId, range }: any) => {
-  const params = [range.startDate, range.endDate];
-  let clinicianFilter = "";
-  if (clinicianId) {
-    params.push(clinicianId);
-    clinicianFilter = ` AND TRIM(COALESCE(s.clinician_id::text, '')) = TRIM($${params.length}::text)`;
-  } else {
-    clinicianFilter = ` AND COALESCE(s.clinician_id::text, '') <> ''`;
-  }
-
+/** Assigned shifts with their names, for a date range and/or one clinician. `end` is not included. */
+const fetchShiftRows = async ({ start = null, end = null, clinicianId = null }: any) => {
   const result = await query(
     `SELECT s.*,
-            COALESCE(c.full_name, cr.data->>'fullName', cr.data->>'name') AS clinician_name,
-            NULLIF(TRIM(COALESCE(p.name, pr.data->>'name', pr.data->>'practiceName', cl.data->>'name')), '') AS practice_name,
-            NULLIF(TRIM(COALESCE(s.clinical_system, pr.data->>'clinicalSystem', pr.data->>'system', cl.data->>'clinicalSystem')), '') AS clinical_system,
+            COALESCE(c.full_name, cr.data->>'fullName', cr.data->>'name', c.email) AS clinician_name,
+            ${SQL_PRACTICE_NAME} AS practice_name,
+            ${SQL_CLINICAL_SYSTEM("s")} AS clinical_system,
             pc.name AS pcn_name
        FROM shifts s
-       LEFT JOIN clinicians c ON c.id::text = s.clinician_id::text
-       LEFT JOIN app_records cr ON cr.model = 'Clinician' AND cr.id = s.clinician_id::text
-       LEFT JOIN practices p ON p.id::text = s.practice_id::text
-       LEFT JOIN app_records pr ON pr.model IN ('practice', 'Practice') AND pr.id = s.practice_id::text
-       LEFT JOIN app_records cl ON cl.model IN ('Client', 'client') AND cl.id = s.practice_id::text
+       LEFT JOIN clinicians c ON c.id::text = s.clinician_id
+       LEFT JOIN app_records cr ON cr.model = 'Clinician' AND cr.id = s.clinician_id
+       ${SQL_PRACTICE_JOINS("s.practice_id")}
        LEFT JOIN pcns pc ON pc.id = p.pcn_id
-      WHERE s.date >= $1::date
-        AND s.date < $2::date
-        AND s.status <> 'cancelled'${clinicianFilter}
-      ORDER BY s.date ASC`,
-    params
+      WHERE ($1::date IS NULL OR s.date >= $1::date)
+        AND ($2::date IS NULL OR s.date <  $2::date)
+        AND COALESCE(TRIM(s.clinician_id), '') <> ''
+        AND ($3::text IS NULL OR TRIM(s.clinician_id) = TRIM($3::text))
+      ORDER BY s.date ASC, clinician_name ASC, s.start_time ASC`,
+    [start, end, clinicianId]
   );
-  return result.rows.map(mapShiftTableRow);
+  // A practice stored under two model names joins twice.
+  return Array.from(new Map(result.rows.map((r: any) => [r.id, mapShiftTableRow(r)])).values()) as any[];
 };
 
-/** Admin rota grid uses `shifts`; clinician portal used only `rota_shifts` — merge both. */
 const fetchRotaShifts = async ({ month, year, clinicianId = null }: any) => {
-  const range = sqlMonthRange(month, year);
+  const range = monthRange(month, year);
   if (!range) return [];
-
-  const fromRota = await fetchRotaShiftsFromRotaTable({ month, year, clinicianId, range });
-  const fromShifts = await fetchRotaShiftsFromShiftsTable({ clinicianId, range });
-  return mergeShiftLists(fromRota, fromShifts);
-};
-
-const fetchAllRotaShiftsFromRotaTable = async (clinicianId: any) => {
-  const params: any[] = [];
-  let clinicianFilter = "";
-  if (clinicianId) {
-    params.push(clinicianId);
-    clinicianFilter = ` AND TRIM(rs.clinician_id::text) = TRIM($${params.length}::text)`;
-  }
-  const result = await query(
-    `SELECT rs.*,
-            COALESCE(c.full_name, cr.data->>'fullName', cr.data->>'name', c.email) AS clinician_name,
-            ${SQL_PRACTICE_NAME} AS surgery_name,
-            ${SQL_ROTA_CLINICAL_SYSTEM} AS clinical_system,
-            pc.name AS pcn_name
-       FROM rota_shifts rs
-       LEFT JOIN clinicians c ON c.id::text = rs.clinician_id::text
-       LEFT JOIN app_records cr ON cr.model = 'Clinician' AND cr.id = rs.clinician_id::text
-       ${SQL_ROTA_PRACTICE_JOINS("rs.surgery_id")}
-       LEFT JOIN pcns pc ON pc.id = p.pcn_id
-      WHERE 1=1${clinicianFilter}
-      ORDER BY rs.shift_date ASC`,
-    params
-  );
-  return result.rows.map(mapRotaShiftRow);
-};
-
-const fetchAllRotaShiftsFromShiftsTable = async (clinicianId: any) => {
-  const params: any[] = [];
-  let clinicianFilter = "";
-  if (clinicianId) {
-    params.push(clinicianId);
-    clinicianFilter = ` AND TRIM(COALESCE(s.clinician_id::text, '')) = TRIM($${params.length}::text)`;
-  } else {
-    clinicianFilter = ` AND COALESCE(s.clinician_id::text, '') <> ''`;
-  }
-  const result = await query(
-    `SELECT s.*,
-            COALESCE(c.full_name, cr.data->>'fullName', cr.data->>'name') AS clinician_name,
-            NULLIF(TRIM(COALESCE(p.name, pr.data->>'name', pr.data->>'practiceName', cl.data->>'name')), '') AS practice_name,
-            NULLIF(TRIM(COALESCE(s.clinical_system, pr.data->>'clinicalSystem', pr.data->>'clinicalSystem')), '') AS clinical_system,
-            pc.name AS pcn_name
-       FROM shifts s
-       LEFT JOIN clinicians c ON c.id::text = s.clinician_id::text
-       LEFT JOIN app_records cr ON cr.model = 'Clinician' AND cr.id = s.clinician_id::text
-       LEFT JOIN practices p ON p.id::text = s.practice_id::text
-       LEFT JOIN app_records pr ON pr.model IN ('practice', 'Practice') AND pr.id = s.practice_id::text
-       LEFT JOIN app_records cl ON cl.model IN ('Client', 'client') AND cl.id = s.practice_id::text
-       LEFT JOIN pcns pc ON pc.id = p.pcn_id
-      WHERE s.status <> 'cancelled'${clinicianFilter}
-      ORDER BY s.date ASC`,
-    params
-  );
-  return result.rows.map(mapShiftTableRow);
+  return fetchShiftRows({ start: range.startDate, end: range.endDate, clinicianId });
 };
 
 /** All assigned shifts for a clinician (no month/year cap). */
 const fetchAllRotaShiftsForClinician = async (clinicianId: any) => {
   const id = normalizeClinicianId(clinicianId);
-  if (!id) return [];
-  const fromRota = await fetchAllRotaShiftsFromRotaTable(id);
-  const fromShifts = await fetchAllRotaShiftsFromShiftsTable(id);
-  return mergeShiftLists(fromRota, fromShifts);
+  return id ? fetchShiftRows({ clinicianId: id }) : [];
 };
-
-/** Mirror a `shifts` row into `rota_shifts` so clinician portal always sees admin bookings. */
-async function mirrorShiftToRotaShifts(shift: any) {
-  if (!shift?.date || !shift?.practice_id) return;
-  const clinicianId = shift.clinician_id || null;
-  const dateStr = String(shift.date).slice(0, 10);
-  const [y, m] = dateStr.split("-").map(Number);
-  const shiftType = String(shift.status || "working").toLowerCase();
-  const mappedType = shiftType === "cppe" ? "cppe_training" : shiftType;
-  const hours = shift.hours ?? computeHours(shift.start_time, shift.end_time);
-
-  const hourlyRate = shift.hourly_rate ?? null;
-  const clinicalSystem = shift.clinical_system ?? null;
-
-  try {
-    await query(
-      `INSERT INTO rota_shifts (
-         id, clinician_id, surgery_id, shift_date, shift_type,
-         start_time, end_time, expected_hours, is_cover, is_filled,
-         rota_month, rota_year, created_by, hourly_rate, clinical_system, created_at, updated_at
-       ) VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW()
-       )
-       ON CONFLICT (id) DO UPDATE SET
-         clinician_id = EXCLUDED.clinician_id,
-         surgery_id = EXCLUDED.surgery_id,
-         shift_date = EXCLUDED.shift_date,
-         shift_type = EXCLUDED.shift_type,
-         start_time = EXCLUDED.start_time,
-         end_time = EXCLUDED.end_time,
-         expected_hours = EXCLUDED.expected_hours,
-         is_cover = EXCLUDED.is_cover,
-         is_filled = EXCLUDED.is_filled,
-         rota_month = EXCLUDED.rota_month,
-         rota_year = EXCLUDED.rota_year,
-         hourly_rate = EXCLUDED.hourly_rate,
-         clinical_system = EXCLUDED.clinical_system,
-         updated_at = NOW()`,
-      [
-        shift.id,
-        clinicianId,
-        shift.practice_id,
-        dateStr,
-        mappedType,
-        shift.start_time || null,
-        shift.end_time || null,
-        hours,
-        !!shift.is_cover || shiftType === "cover",
-        shiftType === "working" && !!clinicianId,
-        m,
-        y,
-        shift.created_by || null,
-        hourlyRate,
-        clinicalSystem
-      ]
-    );
-  } catch (err: any) {
-    await query(
-      `INSERT INTO rota_shifts (
-         id, clinician_id, surgery_id, shift_date, shift_type,
-         start_time, end_time, expected_hours, is_cover, is_filled,
-         rota_month, rota_year, created_by, hourly_rate, clinical_system, created_at, updated_at
-       )
-       SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW()
-       WHERE NOT EXISTS (
-         SELECT 1 FROM rota_shifts rs
-          WHERE TRIM(COALESCE(rs.clinician_id::text, '')) = TRIM(COALESCE($2::text, ''))
-            AND rs.shift_date = $4::date
-            AND TRIM(COALESCE(rs.surgery_id::text, '')) = TRIM(COALESCE($3::text, ''))
-            AND rs.shift_type = $5
-       )`,
-      [
-        shift.id,
-        clinicianId,
-        shift.practice_id,
-        dateStr,
-        mappedType,
-        shift.start_time || null,
-        shift.end_time || null,
-        hours,
-        !!shift.is_cover || shiftType === "cover",
-        shiftType === "working" && !!clinicianId,
-        m,
-        y,
-        shift.created_by || null,
-        hourlyRate,
-        clinicalSystem
-      ]
-    );
-  }
-}
 
 const getTimesheetEntries = async (timesheetId: any) => {
   const result = await query(
@@ -1603,12 +1308,7 @@ const ensureTimesheetEntries = async (timesheet: any, month: any, year: any) => 
     return st === "working" || st === "cover";
   });
 
-  for (const shift of working) {
-    const surgeryId = shift.surgery_id || shift.practice_id || null;
-    const shiftDate = shift.shift_date || shift.date;
-    const expectedHours = shift.expected_hours ?? shift.hours ?? null;
-    const isCover = !!shift.is_cover || String(shift.shift_type || shift.status) === "cover";
-
+  for (const day of sumShiftsPerDay(working)) {
     await query(
       `INSERT INTO timesheet_entries (
          timesheet_id, clinician_id, surgery_id, shift_date, expected_hours,
@@ -1627,10 +1327,10 @@ const ensureTimesheetEntries = async (timesheet: any, month: any, year: any) => 
       [
         timesheet.id,
         clinicianId,
-        surgeryId,
-        shiftDate,
-        expectedHours,
-        isCover,
+        day.practice_id,
+        day.date,
+        day.hours,
+        day.is_cover,
       ]
     );
   }
@@ -1643,7 +1343,7 @@ export const getMonthlyRota = async (req: Request, res: Response, next: NextFunc
     if (!monthRange(month, year)) return fail(res, 400, "month and year are required");
     const clinicianId =
       (req as any).user?.role === "clinician" ? await resolveRequestClinicianId(req) : null;
-    const shifts = await fetchRotaShifts({ month, year, clinicianId });
+    const shifts = forCaller(req, await fetchRotaShifts({ month, year, clinicianId }));
     const clinicians = new Map();
     for (const shift of shifts) {
       const key = String(shift.clinician_id);
@@ -1653,7 +1353,10 @@ export const getMonthlyRota = async (req: Request, res: Response, next: NextFunc
           shifts: {},
         });
       }
-      clinicians.get(key).shifts[shift.shift_date] = shift;
+      // The grid shows one shift per day: a cancelled one never hides another.
+      const days = clinicians.get(key).shifts;
+      const shown = days[shift.shift_date];
+      if (!shown || shown.status === "cancelled" || shift.status !== "cancelled") days[shift.shift_date] = shift;
     }
     return ok(res, { month, year, shifts, clinicians: Array.from(clinicians.values()) });
   } catch (err: any) {
@@ -1679,11 +1382,15 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
     let skipped = 0;
     const userId = toUUID((req as any).user?._id || (req as any).user?.id);
     for (const pattern of patterns.rows) {
+      const client = await clientForPractice(pattern.surgery_id);
+      const from = toDateOnly(pattern.effective_from);
+      const to = toDateOnly(pattern.effective_to);
+      const hours = hoursBetween(pattern.start_time, pattern.end_time) ?? pattern.expected_hours; // §10 pt11
       const cursor = new Date(`${range.startDate}T00:00:00Z`);
       const end = new Date(`${range.endInclusive}T00:00:00Z`);
       while (cursor <= end) {
         const date = cursor.toISOString().slice(0, 10);
-        if (cursor.getUTCDay() === Number(pattern.day_of_week)) {
+        if (cursor.getUTCDay() === Number(pattern.day_of_week) && date >= from && (!to || date <= to)) {
           const leave = await query(
             `SELECT id FROM clinician_leave_entries
               WHERE clinician_id = $1 AND approved = true
@@ -1695,16 +1402,34 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
           if (leave.rows[0] || restriction.blocked) {
             skipped++;
           } else {
+            // Only fills what is missing (§10 pt3): one shift per pattern and day. A shift for the same
+            // clinician, practice and day is in the way, unless it comes from another pattern that is
+            // still in use on that day and is at another time (a morning and an afternoon). A cancelled
+            // shift is only in the way of its own pattern, through the unique index.
             const inserted = await query(
-              `INSERT INTO rota_shifts (
-                 clinician_id, surgery_id, shift_date, shift_type,
-                 start_time, end_time, expected_hours, is_filled,
-                 rota_month, rota_year, created_by
+              `INSERT INTO shifts (
+                 clinician_id, practice_id, date, status, start_time, end_time, hours,
+                 source, created_by, client_id, client_type, base_pattern_id, day_of_week
                )
-               VALUES ($1,$2,$3,'working',$4,$5,$6,true,$7,$8,$9)
-               ON CONFLICT (clinician_id, surgery_id, shift_date, shift_type) DO NOTHING
+               SELECT $1::text, $2::text, $3::date, 'working', $4::time, $5::time, $6::numeric,
+                      'base_pattern', $7::text, $8::text, $9::text, $10::uuid, to_char($3::date, 'Dy')
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM shifts s
+                   WHERE s.clinician_id = $1::text AND s.practice_id = $2::text AND s.date = $3::date
+                     AND s.status <> 'cancelled'
+                     AND (s.base_pattern_id IS NULL
+                          OR (s.base_pattern_id <> $10::uuid
+                              AND (COALESCE((s.start_time, s.end_time) OVERLAPS ($4::time, $5::time), true)
+                                   OR NOT EXISTS (
+                                     SELECT 1 FROM base_patterns bp
+                                      WHERE bp.id = s.base_pattern_id AND bp.is_active
+                                        AND bp.effective_from <= $3::date
+                                        AND (bp.effective_to IS NULL OR bp.effective_to >= $3::date)))))
+                )
+               ON CONFLICT (base_pattern_id, date) WHERE base_pattern_id IS NOT NULL DO NOTHING
                RETURNING id`,
-              [pattern.clinician_id, pattern.surgery_id, date, pattern.start_time, pattern.end_time, pattern.expected_hours, month, year, userId]
+              [pattern.clinician_id, pattern.surgery_id, date, pattern.start_time, pattern.end_time, hours,
+               userId, client.client_id, client.client_type, pattern.id]
             );
             if (inserted.rows[0]) created++;
             else skipped++;
@@ -1722,21 +1447,7 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
 
 export const getRotaGaps = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const result = await query(
-      `SELECT rs.*,
-              COALESCE(c.full_name, c.email, rs.clinician_id::text) AS clinician_name,
-              COALESCE(p.name, rs.surgery_id::text) AS surgery_name
-         FROM rota_shifts rs
-         LEFT JOIN clinicians c ON c.id = rs.clinician_id
-         LEFT JOIN practices p ON p.id = rs.surgery_id
-        WHERE rs.is_filled = false
-          AND rs.shift_type = 'working'
-          AND rs.shift_date >= CURRENT_DATE
-          AND rs.shift_date <= CURRENT_DATE + INTERVAL '14 days'
-        ORDER BY rs.shift_date ASC`
-    );
-    const gaps = result.rows.map((row: any) => {
-      const shift = mapRotaShiftRow(row);
+    const gaps = (await openGaps(14)).map((shift: any) => {
       const startsAt = new Date(`${shift.shift_date}T${shift.start_time || "00:00:00"}Z`).getTime();
       const hoursUntil = (startsAt - Date.now()) / 3600000;
       return { ...shift, urgency: hoursUntil <= 24 ? "critical" : hoursUntil <= 48 ? "urgent" : "normal", isCritical: hoursUntil <= 24, isUrgent: hoursUntil <= 48 };
@@ -1752,7 +1463,9 @@ export const sendRotaToClients = async (req: Request, res: Response, next: NextF
     const month = parseIntStrict(req.body?.month || req.query?.month);
     const year = parseIntStrict(req.body?.year || req.query?.year);
     if (!monthRange(month, year)) return fail(res, 400, "month and year are required");
-    await query(`UPDATE rota_shifts SET sent_to_client = true, updated_at = NOW() WHERE rota_month = $1 AND rota_year = $2`, [month, year]);
+    // This only marks the shifts. It sends nothing, so it writes no rota_sends row.
+    const range = monthRange(month, year)!;
+    await query(`UPDATE shifts SET sent_to_client = true, updated_at = NOW() WHERE date >= $1::date AND date < $2::date`, [range.startDate, range.endDate]);
     return ok(res, { month, year }, "Rota marked as sent to clients");
   } catch (err: any) {
     next(err);
@@ -1770,18 +1483,18 @@ export const getMyRota = async (req: Request, res: Response, next: NextFunction)
     if (!clinicianId) return fail(res, 403, "Clinician profile is not linked to this user");
 
     if (isAllScope(req)) {
-      const shifts = await fetchAllRotaShiftsForClinician(clinicianId);
+      const shifts = forCaller(req, await fetchAllRotaShiftsForClinician(clinicianId));
       return ok(res, { scope: "all", clinicianId, shifts, total: shifts.length });
     }
 
     const month = parseIntStrict(req.query.month);
     const year = parseIntStrict(req.query.year);
     if (!monthRange(month, year)) {
-      const shifts = await fetchAllRotaShiftsForClinician(clinicianId);
+      const shifts = forCaller(req, await fetchAllRotaShiftsForClinician(clinicianId));
       return ok(res, { scope: "all", clinicianId, shifts, total: shifts.length });
     }
 
-    const shifts = await fetchRotaShifts({ month, year, clinicianId });
+    const shifts = forCaller(req, await fetchRotaShifts({ month, year, clinicianId }));
     return ok(res, { scope: "month", month, year, clinicianId, shifts, total: shifts.length });
   } catch (err: any) {
     next(err);
@@ -1794,7 +1507,7 @@ export const getTimesheetForMonth = async (req: Request, res: Response, next: Ne
     if (!clinicianId) return fail(res, 403, "Clinician profile is not linked to this user");
 
     if (isAllScope(req)) {
-      const shifts = await fetchAllRotaShiftsForClinician(clinicianId);
+      const shifts = forCaller(req, await fetchAllRotaShiftsForClinician(clinicianId));
       const timesheetsResult = await query(
         `SELECT ts.*,
                 COUNT(te.id)::int AS entry_count
@@ -1839,7 +1552,7 @@ export const getTimesheetForMonth = async (req: Request, res: Response, next: Ne
     await ensureTimesheetEntries(result.rows[0], month, year);
     const timesheet = await refreshTimesheetTotal(result.rows[0].id);
     const entries = await getTimesheetEntries(timesheet.id);
-    const shifts = await fetchRotaShifts({ month, year, clinicianId });
+    const shifts = forCaller(req, await fetchRotaShifts({ month, year, clinicianId }));
     return ok(res, { scope: "month", month, year, timesheet, entries, shifts });
   } catch (err: any) {
     next(err);
@@ -1855,34 +1568,14 @@ export const upsertTimesheetEntryForShift = async (req: Request, res: Response, 
     const shiftId = toUUID(req.params.shiftId);
     if (!shiftId) return fail(res, 400, "Invalid shift id");
 
-    let shiftRow: any = null;
-    const fromShifts = await query(`SELECT * FROM shifts WHERE id = $1 LIMIT 1`, [shiftId]);
-    if (fromShifts.rows[0]) {
-      const s = fromShifts.rows[0];
-      shiftRow = {
-        clinician_id: s.clinician_id,
-        surgery_id: s.practice_id,
-        shift_date: s.date?.toISOString?.().slice(0, 10) || s.date,
-        expected_hours: s.hours,
-        is_cover: s.is_cover,
-        start_time: s.start_time,
-        end_time: s.end_time,
-      };
-    } else {
-      const fromRota = await query(`SELECT * FROM rota_shifts WHERE id = $1 LIMIT 1`, [shiftId]);
-      const r = fromRota.rows[0];
-      if (r) {
-        shiftRow = {
-          clinician_id: r.clinician_id,
-          surgery_id: r.surgery_id,
-          shift_date: r.shift_date?.toISOString?.().slice(0, 10) || r.shift_date,
-          expected_hours: r.expected_hours,
-          is_cover: r.is_cover,
-          start_time: r.start_time,
-          end_time: r.end_time,
-        };
-      }
-    }
+    const s: any = await Shift.findById(shiftId);
+    const shiftRow: any = s && {
+      clinician_id: s.clinician_id,
+      surgery_id: toUUID(s.practice_id),
+      shift_date: s.date,
+      start_time: s.start_time,
+      end_time: s.end_time,
+    };
 
     if (!shiftRow) return fail(res, 404, "Shift not found");
     if (String(shiftRow.clinician_id) !== String(clinicianId)) {
@@ -1904,8 +1597,13 @@ export const upsertTimesheetEntryForShift = async (req: Request, res: Response, 
     );
     const timesheet = tsResult.rows[0];
 
+    // Timesheet entries are per practice and day until Module 09, so two shifts there share one.
+    const sameDay = (await Shift.find({ clinician_id: s.clinician_id, practice_id: s.practice_id, date: dateStr }))
+      .filter((other: any) => ["working", "cover"].includes(other.status) || other.id === s.id);
+    const [day] = sumShiftsPerDay(sameDay);
+
     const existingEntry = await query(
-      `SELECT id FROM timesheet_entries
+      `SELECT id, actual_hours FROM timesheet_entries
         WHERE timesheet_id = $1
           AND TRIM(clinician_id::text) = TRIM($2::text)
           AND shift_date = $3::date
@@ -1915,6 +1613,9 @@ export const upsertTimesheetEntryForShift = async (req: Request, res: Response, 
     );
 
     let entryId = existingEntry.rows[0]?.id;
+    if (entryId && existingEntry.rows[0].actual_hours != null && sameDay.length > 1) {
+      return fail(res, 409, "There is more than one shift at this practice on this day and its hours are already saved. Change the day's entry on the timesheet instead.");
+    }
     if (!entryId) {
       const inserted = await query(
         `INSERT INTO timesheet_entries (
@@ -1927,9 +1628,9 @@ export const upsertTimesheetEntryForShift = async (req: Request, res: Response, 
           clinicianId,
           shiftRow.surgery_id || null,
           dateStr,
-          shiftRow.expected_hours,
-          !!shiftRow.is_cover,
-          shiftRow.is_cover ? "COVER" : null,
+          day.hours,
+          day.is_cover,
+          day.is_cover ? "COVER" : null,
           null,
           shiftRow.start_time || null,
           shiftRow.end_time || null,

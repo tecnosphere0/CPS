@@ -125,12 +125,6 @@ export const syncLeaveToRota = async ({ clinicianId, leaveType, startDate, endDa
       [rotaStatus, `${leaveType}_log`, sourceLeaveId || null, cid, date]
     );
     await query(
-      `UPDATE rota_shifts
-       SET shift_type = $1, expected_hours = 0, is_filled = false, updated_at = NOW()
-       WHERE TRIM(clinician_id::text) = TRIM($2) AND shift_date = $3::date`,
-      [rotaStatus, cid, date]
-    );
-    await query(
       `UPDATE timesheet_entries te
           SET expected_hours = 0,
               actual_hours = 0,
