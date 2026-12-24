@@ -1614,7 +1614,7 @@ const ensureTimesheetEntries = async (timesheet: any, month: any, year: any) => 
          timesheet_id, clinician_id, surgery_id, shift_date, expected_hours,
          is_cover, project_code, service_code
        )
-       SELECT $1, $2, $3, $4, $5, $6,
+       SELECT $1::uuid, $2::uuid, $3::uuid, $4::date, $5::numeric, $6::boolean,
               CASE WHEN $6 THEN 'COVER' ELSE NULL END,
               NULL
        WHERE NOT EXISTS (
