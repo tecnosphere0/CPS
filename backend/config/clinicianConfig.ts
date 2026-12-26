@@ -74,6 +74,8 @@ export const COMPLIANCE_DOC_TYPES = [
 // §10 pt15 — allowed file types + max size (ASSUMPTION TO CONFIRM).
 export const COMPLIANCE_ALLOWED_FILE_TYPES = ["pdf", "jpg", "jpeg", "png", "doc", "docx"] as const;
 export const COMPLIANCE_MAX_FILE_MB = 25;
+/** How long a link to a compliance file works. Section 10 pt9 says "short-lived" and gives no figure. */
+export const COMPLIANCE_FILE_LINK_SECONDS = 120;
 // §10 pt15 — how long expired docs are kept, and who may delete (ASSUMPTION TO CONFIRM).
 export const COMPLIANCE_EXPIRED_RETENTION_DAYS = 365 * 7; // aligned to the 7-year policy
 export const COMPLIANCE_DELETE_ROLES = ["super_admin"] as const;

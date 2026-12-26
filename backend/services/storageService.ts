@@ -8,7 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Base directory for local disk storage (backend/uploads)
-const UPLOADS_DIR = path.resolve(__dirname, "../uploads");
+export const UPLOADS_DIR = path.resolve(__dirname, "../uploads");
 
 // Ensure directory exists
 if (!fs.existsSync(UPLOADS_DIR)) {
@@ -27,6 +27,8 @@ export interface UploadOptions {
   buffer: Buffer;
   contentType?: string;
   fileName: string;
+  /** Folder under the storage root. */
+  subfolder?: string;
 }
 
 export interface UploadResult {
@@ -42,6 +44,8 @@ export interface UploadResult {
 export interface IStorageService {
   uploadBuffer(buffer: Buffer, originalName: string, mimeType?: string, subfolder?: string): Promise<StorageUploadResult>;
   deleteFile(storedPath: string): Promise<void>;
+  /** The stored bytes, or null when there is no such file. */
+  readFile(storedPath: string): Promise<Buffer | null>;
   getPublicUrl(storedPath: string): string;
   /** Derive the stored key/path from a previously-returned public URL ("" if not derivable). */
   storedPathFromUrl(fileUrl: string): string;
@@ -120,6 +124,17 @@ class LocalDiskStorageService implements IStorageService {
     }
   }
 
+  async readFile(storedPath: string): Promise<Buffer | null> {
+    const fullPath = path.resolve(this.baseDir, storedPath);
+    if (!storedPath || !fullPath.startsWith(this.baseDir + path.sep)) return null;
+    try {
+      return await fs.promises.readFile(fullPath);
+    } catch (err: any) {
+      if (err.code === "ENOENT" || err.code === "EISDIR") return null;
+      throw err;
+    }
+  }
+
   getPublicUrl(storedPath: string): string {
     return `${this.baseUrl}/${storedPath.replace(/\\/g, "/")}`;
   }
@@ -174,6 +189,13 @@ class ObjectStoreStorageService implements IStorageService {
     const { del } = await import("@vercel/blob");
     await del(storedPath);
   }
+  async readFile(storedPath: string): Promise<Buffer | null> {
+    if (!isInternallyStoredUrl(storedPath)) return null; // only ever fetch from our own store
+    const res = await fetch(storedPath);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Object store answered ${res.status}`);
+    return Buffer.from(await res.arrayBuffer());
+  }
   getPublicUrl(storedPath: string): string { return storedPath; } // blob urls are absolute
   storedPathFromUrl(fileUrl: string): string { return fileUrl || ""; }
   async deleteByUrl(fileUrl: string): Promise<void> { if (fileUrl) await this.deleteFile(fileUrl); }
@@ -200,6 +222,7 @@ export async function uploadBufferToStorage(
   let buf: Buffer;
   let name: string;
   let type: string;
+  let subfolder = "";
 
   if (Buffer.isBuffer(optionsOrBuffer)) {
     buf = optionsOrBuffer;
@@ -209,9 +232,10 @@ export async function uploadBufferToStorage(
     buf = optionsOrBuffer.buffer;
     name = optionsOrBuffer.fileName || "upload.bin";
     type = optionsOrBuffer.contentType || "application/octet-stream";
+    subfolder = optionsOrBuffer.subfolder || "";
   }
 
-  const result = await storageService.uploadBuffer(buf, name, type);
+  const result = await storageService.uploadBuffer(buf, name, type, subfolder);
   return {
     bucket: "uploads",
     path: result.storedPath,
