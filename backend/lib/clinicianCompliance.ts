@@ -7,6 +7,8 @@
  */
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
+import ComplianceDocument from "../models/ComplianceDocument.js";
+import { idsOfClinician } from "./clinicianRestriction.js";
 import {
   COMPLIANCE_EXPIRED_COUNTS_AS_MISSING,
   COMPLIANCE_EMPTY_IS_FULL,
@@ -125,11 +127,31 @@ export async function complianceReminders(now = Date.now()): Promise<Array<{ doc
   return out;
 }
 
-/** Pre-start checklist: are all mandatory docs approved (before the clinician's start date)? */
-export async function preStartComplete(clinicianId: string, now = Date.now()): Promise<{ complete: boolean; missing: string[]; startDate: any }> {
-  const clinician: any = await (Clinician as any).findById(String(clinicianId)).lean();
-  const docs: any[] = await (ClinicianComplianceDoc as any).find({ clinician: clinicianId }).lean();
-  const mandatory = (docs || []).filter((d) => d.mandatory !== false);
-  const missing = mandatory.filter((d) => !isEffectivelyApproved(d, now)).map((d) => d.docName || d.docKey || "document");
-  return { complete: mandatory.length > 0 && missing.length === 0, missing, startDate: clinician?.startDate ?? null };
+/**
+ * Pre-start checklist (Module 05 ROT 06, Module 06 §10 pt3): the active documents that the catalogue marks
+ * `preStartRequired` for this clinician. Each needs an approved document of the clinician that has not expired.
+ *
+ * The catalogue says who a document is for in `applicableTo`: "Clinician", "All", or a clinician type.
+ * Until Module 06 marks its 10 documents pre-start required the list is empty, and an empty list is complete.
+ */
+export async function preStartComplete(
+  clinicianId: string, now = Date.now()
+): Promise<{ complete: boolean; required: string[]; missing: string[]; startDate: any }> {
+  // A shift can hold the id of the user account; the documents belong to the clinician record.
+  const ids = await idsOfClinician(String(clinicianId));
+  const clinicians: any[] = (await Promise.all(ids.map((id) => (Clinician as any).findById(id).lean()))).filter(Boolean);
+  const docs: any[] = (await Promise.all(ids.map((id) => (ClinicianComplianceDoc as any).find({ clinician: id }).lean()))).flat();
+
+  const audience = new Set(["", "clinician", "all", ...clinicians.map((c) => normType(c.clinicianType))]);
+  const catalogue: any[] = await (ComplianceDocument as any).find({ active: true }).sort({ displayOrder: 1, name: 1 }).lean();
+  const required = catalogue.filter((d) => d.preStartRequired === true
+    && (Array.isArray(d.applicableTo) && d.applicableTo.length ? d.applicableTo : [d.applicableTo]).some((a: any) => audience.has(normType(a))));
+
+  // A clinician's document is for the catalogue document in its key or, without one, the one it is named after.
+  const names = new Map(catalogue.map((d) => [normType(d.name), String(d._id)]));
+  const known = new Set(names.values());
+  const approved = new Set(docs.filter((d) => isEffectivelyApproved(d, now)).map((d) =>
+    known.has(String(d.docKey)) ? String(d.docKey) : names.get(normType(d.docName)) ?? names.get(normType(d.docKey))));
+  const missing = required.filter((d) => !approved.has(String(d._id))).map((d) => d.name);
+  return { complete: missing.length === 0, required: required.map((d) => d.name), missing, startDate: clinicians[0]?.startDate ?? null };
 }

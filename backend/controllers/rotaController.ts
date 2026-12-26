@@ -11,13 +11,18 @@ import { Request, Response, NextFunction } from "express";
  */
 
 import nodemailer from "nodemailer";
-import { query } from "../config/db.js";
 import { logAudit, maskEmail } from "../middleware/auditLogger.js";
 import {
   normalizeClinicianId,
   resolveClinicianIdForUser,
 } from "../lib/clinicianLink.js";
-import { applyCoverShiftDefaults } from "../lib/rotaPracticeEnrich.js";
+import { coverCoding } from "../lib/rotaPracticeEnrich.js";
+import { inTransaction, query } from "../config/db.js";
+import { isBooking, lockBookings, refuseConfirming, refuseRestricted, savedMessage, saveWhenFree } from "../lib/bookingRules.js";
+import { preStartComplete } from "../lib/clinicianCompliance.js";
+import { restrictionAtPractice } from "../lib/clinicianRestriction.js";
+import { bankHolidaysOf } from "../lib/bankHolidays.js";
+import { generateRota } from "../lib/rotaGeneration.js";
 import { SQL_PRACTICE_NAME, SQL_CLINICAL_SYSTEM, SQL_PRACTICE_JOINS } from "../lib/sqlJoins.js";
 import { addDays, londonToday, toDateOnly } from "../lib/dateOnly.js";
 import { clientForPractice, closeGap, handOverCover, recordGap, reopenGap } from "../lib/rotaGaps.js";
@@ -25,7 +30,7 @@ import { hoursBetween } from "../lib/shiftHours.js";
 import { sumShiftsPerDay } from "../lib/timesheetPrefill.js";
 import { logBlockedBooking } from "../lib/blockedBooking.js";
 import { auditGapChange } from "../lib/gapAudit.js";
-import { editableClients, editablePractices, findRotaClient, refuseClient, refusePractice, userIdOf } from "../lib/rotaAccess.js";
+import { editableClients, findRotaClient, refuseClient, refusePractice, userIdOf } from "../lib/rotaAccess.js";
 import { LEAVE_STATUSES, isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
 import { readFile } from "fs/promises";
 import { join, dirname } from "path";
@@ -37,7 +42,6 @@ import CoverRequest from "../models/CoverRequest.js";
 import RotaConfirmation from "../models/RotaConfirmation.js";
 import RotaSend from "../models/RotaSend.js";
 import Clinician from "../models/Clinician.js";
-import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ContactHistory from "../models/ContactHistory.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -88,98 +92,6 @@ const computeHours = (startTime, endTime) => {
   return Math.round(diff * 100) / 100;
 };
 
-const isExpired = (doc: any) => {
-  if (!doc?.expiryDate) return false;
-  return new Date(doc.expiryDate).getTime() < Date.now();
-};
-
-const REQUIRED_COMPLIANCE = [
-  { label: "DPA", match: /data\s*protection|dpa/i },
-  { label: "NDA", match: /non[-\s]*disclosure|nda/i },
-  { label: "Indemnity", match: /indemnity/i },
-  { label: "DBS", match: /dbs/i },
-  { label: "GPhC", match: /gphc/i },
-  { label: "Mandatory Training", match: /mandatory\s*training/i },
-];
-
-export async function checkRestrictedClinician(clinicianId: any, practiceId: any) {
-  const clinician = toUUID(clinicianId);
-  const practice = toUUID(practiceId);
-
-  if (!clinician || !practice) return { blocked: false, reason: "" };
-
-  const result = await query(
-    `SELECT *
-       FROM restricted_clinicians
-      WHERE clinician_id = $1
-        AND entity_type IN ('practice', 'surgery')
-        AND entity_id = $2
-        AND is_active = true
-      LIMIT 1`,
-    [clinician, practice]
-  );
-  const record = result.rows[0];
-
-  if (record) {
-    return {
-      blocked: true,
-      reason: record.reason || "Clinician is restricted at this surgery",
-      record,
-    };
-  }
-  return { blocked: false, reason: "" };
-}
-
-export async function checkMandatoryCompliance(clinicianId: any) {
-  const id = toMongoId(clinicianId);
-  if (!id) {
-    const err: any = new Error("Invalid clinician id");
-    err.statusCode = 400;
-    throw err;
-  }
-
-  const docs = await ClinicianComplianceDoc.find({ clinician: id }).lean();
-  const approved = docs.filter((d: any) => d.status === "approved" && !isExpired(d));
-
-  const missing: string[] = [];
-  for (const req of REQUIRED_COMPLIANCE) {
-    const found = approved.some((d: any) => {
-      const key = String(d.docKey || "");
-      const name = String(d.docName || "");
-      return req.match.test(key) || req.match.test(name);
-    });
-    if (!found) missing.push(req.label);
-  }
-
-  return { passed: missing.length === 0, missing };
-}
-
-/** A shift with one of these statuses books its clinician; leave, a gap and a cancelled shift do not. */
-const isBooking = (status: string) => ["working", "cover"].includes(status);
-
-const mayOverrideCompliance = (req: Request) => ["super_admin", "ops_manager"].includes(String((req as any).user?.role || ""));
-
-/**
- * The checks before a clinician is booked, for every way to book one. Returns the refusal, after it is
- * written to the audit log, or null when the booking may go ahead.
- */
-async function refuseBooking(
-  req: Request,
-  slot: { clinician_id: string; practice_id: string; date?: string | null; shift_id?: string | null; gap_id?: string | null },
-  { compliance = true } = {}
-): Promise<{ status: number; message: string; data: any } | null> {
-  const restriction = await checkRestrictedClinician(slot.clinician_id, slot.practice_id);
-  if (restriction.blocked) {
-    await logBlockedBooking(req, "RESTRICTED", restriction.reason, slot);
-    return { status: 403, message: restriction.reason, data: null };
-  }
-  if (!compliance || mayOverrideCompliance(req)) return null;
-  const { passed, missing } = await checkMandatoryCompliance(slot.clinician_id);
-  if (passed) return null;
-  await logBlockedBooking(req, "COMPLIANCE", `Missing mandatory compliance: ${missing.join(", ")}`, { ...slot, missing });
-  return { status: 409, message: "Clinician missing mandatory compliance", data: { missing } };
-}
-
 export function validateCoverEntry(entry: any = {}) {
   const isCover = entry.is_cover === true || entry.is_cover === "true";
 
@@ -217,27 +129,21 @@ export function validateCoverEntry(entry: any = {}) {
   }
 }
 
+/** GET /api/v1/rota/checks/restricted — for the person who makes a booking. The clinician is never shown the reason (§10 pt8). */
 export const checkRestrictedClinicianEntry = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const clinicianId = toUUID(req.query.clinicianId);
-    const practiceId = toUUID(req.query.practiceId);
-    if (!clinicianId || !practiceId)
-      return fail(res, 400, "clinicianId and practiceId are required");
-    const result = await checkRestrictedClinician(clinicianId, practiceId);
-    return ok(res, result, "Restricted clinician check");
+    return ok(res, await restrictionAtPractice(String(req.query.clinicianId), String(req.query.practiceId)), "Restricted clinician check");
   } catch (err: any) {
     next(err);
   }
 };
 
+/** GET /api/v1/rota/checks/compliance — the pre-start checklist of the catalogue, which a confirmed booking needs. */
 export const checkMandatoryComplianceEntry = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const clinicianId = toMongoId(req.query.clinicianId);
-    if (!clinicianId) return fail(res, 400, "clinicianId is required");
-    const result = await checkMandatoryCompliance(clinicianId);
-    return ok(res, result, "Compliance check");
+    const { complete, required, missing } = await preStartComplete(String(req.query.clinicianId));
+    return ok(res, { passed: complete, required, missing }, "Pre-start checklist");
   } catch (err: any) {
-    if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
   }
 };
@@ -289,6 +195,19 @@ const normalizeTime = (t: any) => {
 /** Every shift but a gap and a cancelled one needs somebody: such a shift would show on no rota and in no gap list. */
 const needsClinician = (status: string) => !["gap", "cancelled"].includes(status);
 const NO_CLINICIAN = "Choose a clinician, or set the status to Gap";
+/** COVER is the project code of cover shifts only (ROT 04). */
+const ownProjectCode = (code: any) => (String(code || "").trim().toUpperCase() === "COVER" ? null : code || null);
+const conflict = (message: string) => Object.assign(new Error(message), { statusCode: 409 });
+const COVERED_SHIFT = "Someone covers this shift. Cancel the cover before you move it";
+
+/** In a transaction: keeps others from the shift, and stops when it is not the one that was read and checked before. */
+async function lockUnchanged(before: any): Promise<void> {
+  await query(`SELECT 1 FROM shifts WHERE id = $1 FOR UPDATE`, [before.id]);
+  if (JSON.stringify(await Shift.findById(before.id)) !== JSON.stringify(before)) {
+    throw conflict("This shift was changed a moment ago. Open it again and repeat your change");
+  }
+}
+const NOT_A_BOOKING = "Only a working or cover shift with a clinician can be confirmed";
 
 /** pt20 — a past shift is a record: only a super_admin removes it, or moves it to another day. Sends the refusal. */
 async function refusePastChange(req: Request, res: Response, shift: any, message: string): Promise<boolean> {
@@ -317,34 +236,44 @@ export const createBulkShifts = async (req: Request, res: Response, next: NextFu
     if (dates.length === 0) return fail(res, 400, "None of the chosen days of the week is in this date range");
 
     if (await refusePractice(req, res, practice_id)) return;
-    if (isBooking(status)) {
-      const refused = await refuseBooking(req, { clinician_id, practice_id, date: dates[0] });
+    const books = isBooking(status);
+    const confirmed = req.body.booking_status === "confirmed";
+    if (confirmed && !books) return fail(res, 400, NOT_A_BOOKING);
+    const coding = status === "cover" ? await coverCoding(practice_id, req.body) : null;
+    const slots = dates.map((date) => ({ clinician_id, practice_id, date, start_time: shift_start, end_time: shift_end }));
+    if (books) {
+      const refused = (await refuseRestricted(req, slots[0])) || (confirmed && (await refuseConfirming(req, slots[0])));
       if (refused) return fail(res, refused.status, refused.message, refused.data);
     }
 
     const client = await clientForPractice(practice_id);
-    const shifts: any[] = [];
-    for (const date of dates) {
-      const shift: any = await Shift.create({
-        ...client,
-        clinician_id:       status === "gap" ? null : clinician_id,
-        practice_id,
-        date,
-        status,
-        start_time:         shift_start,
-        end_time:           shift_end,
-        is_cover:           status === "cover",
-        project_code:       status === "cover" ? "COVER" : null,
-        service_code:       service_code || null,
-        hourly_rate:        rate,
-        clinical_system:    clinical_system || null,
-        workstreams_notes:  notes || null,
-        compliance_checked: isBooking(status),
-        created_by:         userIdOf(req),
-      });
-      if (status === "gap") await recordGap(shift);
-      shifts.push(shift);
-    }
+    const save = async () => {
+      const made: any[] = [];
+      for (const date of dates) {
+        const shift: any = await Shift.create({
+          ...client,
+          clinician_id:       status === "gap" ? null : clinician_id,
+          practice_id,
+          date,
+          status,
+          booking_status:     confirmed ? "confirmed" : "provisional",
+          start_time:         shift_start,
+          end_time:           shift_end,
+          is_cover:           Boolean(coding),
+          project_code:       coding ? coding.project_code : ownProjectCode(req.body.project_code),
+          service_code:       coding ? coding.service_code : service_code || null,
+          hourly_rate:        rate,
+          clinical_system:    clinical_system || coding?.clinical_system || null,
+          workstreams_notes:  notes || null,
+          compliance_checked: confirmed,
+          created_by:         userIdOf(req),
+        });
+        if (status === "gap") await recordGap(shift);
+        made.push(shift);
+      }
+      return made;
+    };
+    const shifts = books ? await saveWhenFree(req, slots, save) : await inTransaction(save);
 
     await logAudit(req, "CREATE_SHIFTS", "Shift", {
       clinician_id: status === "gap" ? null : clinician_id,
@@ -356,9 +285,10 @@ export const createBulkShifts = async (req: Request, res: Response, next: NextFu
       id: s.id, clinician_id: s.clinician_id, clinician_name: s.clinician_id ? clinician_name || null : null,
       practice_id, practice_name: practice_name || null, pcn_id: pcn_id || null, date: s.date,
       shift_start, shift_end, total_hours, hourly_rate: rate, total_cost, status: s.status,
+      booking_status: s.booking_status, project_code: s.project_code,
       clinical_system: s.clinical_system, service_code: s.service_code, is_cover: s.is_cover, notes: s.workstreams_notes,
     }));
-    return ok(res, { created_count: entries.length, entries }, `${entries.length} shifts created successfully`, 201);
+    return ok(res, { created_count: entries.length, entries }, await savedMessage(`${entries.length} shifts created`, shifts[0]), 201);
   } catch (err: any) {
     if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
@@ -462,9 +392,7 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
       hours_covered:
         req.body?.hours_covered != null && req.body?.hours_covered !== ""
           ? Number(req.body?.hours_covered) : null,
-      compliance_checked:         req.body?.compliance_checked === true || req.body?.compliance_checked === "true",
-      compliance_override_by:     toUUID(req.body?.compliance_override_by) || null,
-      compliance_override_reason: req.body?.compliance_override_reason || null,
+      booking_status: req.body?.booking_status || "provisional",
       source:         req.body?.source || "manual",
       source_leave_id: toUUID(req.body?.source_leave_id) || null,
       created_by:     toUUID((req as any).user?._id || (req as any).user?.id) || toMongoId((req as any).user?._id || (req as any).user?.id) || null,
@@ -472,20 +400,29 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
 
     if (await refusePractice(req, res, practiceId)) return;
 
-    const withCover = await applyCoverShiftDefaults(payload, practiceId);
-    Object.assign(payload, withCover);
+    if (payload.is_cover || payload.status === "cover") {
+      const { clinical_system, ...coding } = await coverCoding(practiceId, payload);
+      Object.assign(payload, coding, { status: "cover", clinical_system: payload.clinical_system || clinical_system });
+    } else payload.project_code = ownProjectCode(payload.project_code);
     validateCoverEntry(payload);
 
     if (!payload.clinician_id && needsClinician(payload.status)) return fail(res, 400, NO_CLINICIAN);
+    const books = Boolean(payload.clinician_id) && isBooking(payload.status);
+    const confirmed = payload.booking_status === "confirmed";
+    if (confirmed && !books) return fail(res, 400, NOT_A_BOOKING);
 
-    if (payload.clinician_id && isBooking(payload.status)) {
-      const refused = await refuseBooking(req, payload);
+    if (books) {
+      const refused = (await refuseRestricted(req, payload)) || (confirmed && (await refuseConfirming(req, payload)));
       if (refused) return fail(res, refused.status, refused.message, refused.data);
-      payload.compliance_checked = true;
+      payload.compliance_checked = confirmed;
     }
 
-    const shift: any = await Shift.create(payload);
-    if (shift.status === "gap") await recordGap(shift);
+    const save = async () => {
+      const created: any = await Shift.create(payload);
+      if (created.status === "gap") await recordGap(created);
+      return created;
+    };
+    const shift: any = books ? await saveWhenFree(req, [payload], save) : await inTransaction(save);
 
     await logAudit(req, "CREATE_SHIFT", "Shift", {
       // @ts-ignore
@@ -496,7 +433,7 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
       after:      { shift: safeJson(shift) },
     });
 
-    return ok(res, shift, "Shift created", 201);
+    return ok(res, shift, await savedMessage("Shift created", shift), 201);
   } catch (err: any) {
     if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
@@ -531,6 +468,8 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       ...(req.body?.end_time !== undefined && { end_time: req.body?.end_time }),
       ...(req.body?.clinical_system !== undefined && { clinical_system: req.body?.clinical_system }),
       ...(req.body?.service_code !== undefined && { service_code: req.body?.service_code }),
+      ...(req.body?.project_code !== undefined && { project_code: req.body?.project_code }),
+      ...(req.body?.booking_status !== undefined && { booking_status: req.body?.booking_status }),
     };
 
     for (const practiceId of new Set([before.practice_id, patch.practice_id || before.practice_id])) {
@@ -548,33 +487,64 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       patch.clinician_id = null;
     }
 
-    // Checked when the edit books someone: another clinician or practice, or a shift that was no booking.
-    const now = { clinician_id: before.clinician_id, practice_id: before.practice_id, status: before.status, date: before.date, ...patch };
+    const now = {
+      clinician_id: before.clinician_id, practice_id: before.practice_id, status: before.status, date: before.date,
+      start_time: before.start_time, end_time: before.end_time, ...patch,
+    };
     const statusChanged = now.status !== before.status;
     if (!now.clinician_id && needsClinician(now.status) && (statusChanged || patch.clinician_id !== undefined)) {
       return fail(res, 400, NO_CLINICIAN);
     }
-    const newBooking = now.clinician_id !== before.clinician_id || now.practice_id !== before.practice_id || !isBooking(before.status);
-    if (now.clinician_id && isBooking(now.status) && (newBooking || patch.clinician_id)) {
-      const refused = await refuseBooking(
-        req,
-        { clinician_id: now.clinician_id, practice_id: now.practice_id, date: now.date, shift_id: shiftId, gap_id: before.gap_id },
-        { compliance: newBooking }
-      );
+    const moved = now.date !== before.date || now.practice_id !== before.practice_id;
+    const books = Boolean(now.clinician_id) && isBooking(now.status);
+    const wasConfirmed = isBooking(before.status) && before.booking_status === "confirmed";
+    if (patch.booking_status === "confirmed" && !books) return fail(res, 400, NOT_A_BOOKING);
+    // Another clinician, day or practice, or a shift that was no booking: somebody is booked anew.
+    const newBooking = moved || now.clinician_id !== before.clinician_id || !isBooking(before.status);
+    const slot = { clinician_id: now.clinician_id, practice_id: now.practice_id, date: now.date, start_time: now.start_time, end_time: now.end_time,
+      shift_id: shiftId, gap_id: before.gap_id };
+    if (books) {
+      // Any edit that leaves a restricted clinician booked is refused; a past shift that was worked can still be corrected.
+      const refused = newBooking || now.date >= londonToday() ? await refuseRestricted(req, slot) : null;
       if (refused) return fail(res, refused.status, refused.message, refused.data);
+      // A confirmed booking stays confirmed, also when a document has expired since. A new one is checked: it is
+      // refused when it was asked to be confirmed, and goes back to provisional when it only was before.
+      const confirming = patch.booking_status === "confirmed" && (newBooking || !wasConfirmed);
+      if (confirming) {
+        const incomplete = await refuseConfirming(req, slot);
+        if (incomplete) return fail(res, incomplete.status, incomplete.message, incomplete.data);
+        patch.compliance_checked = true;
+      } else if (newBooking) {
+        const keeps = wasConfirmed && patch.booking_status === undefined && (await preStartComplete(now.clinician_id)).complete;
+        patch.booking_status = keeps ? "confirmed" : "provisional";
+        patch.compliance_checked = keeps;
+      } else if (patch.booking_status === "provisional") patch.compliance_checked = false;
+    } else if (before.booking_status === "confirmed") {
+      Object.assign(patch, { booking_status: "provisional", compliance_checked: false }); // only a booking is confirmed
     }
 
-    // Cover has the project code COVER (ROT 04), and a shift that is no cover any more loses it. A cancelled one keeps what it was.
-    if (statusChanged && now.status !== "cancelled") {
-      patch.is_cover = now.status === "cover";
-      if (patch.is_cover) patch.project_code = "COVER";
-      else if (before.is_cover || before.status === "cover") patch.project_code = null;
+    // Cover has the project code COVER and the practice's service code (ROT 04), and a shift that is no cover any more
+    // loses the project code. A cancelled one keeps what it was.
+    if (now.status === "cover") {
+      const recode = statusChanged || now.practice_id !== before.practice_id || patch.service_code !== undefined || patch.project_code !== undefined;
+      if (recode) {
+        const { is_cover, project_code, service_code } =
+          await coverCoding(now.practice_id, patch, now.practice_id === before.practice_id ? before.service_code : null);
+        Object.assign(patch, { is_cover, project_code, service_code });
+      }
+    } else if (now.status !== "cancelled") {
+      if (statusChanged) {
+        patch.is_cover = false;
+        if (before.is_cover || before.status === "cover") patch.project_code ??= null;
+      }
+      if (patch.project_code !== undefined) patch.project_code = ownProjectCode(patch.project_code);
+    } else if (patch.project_code !== undefined) {
+      patch.project_code = before.is_cover ? before.project_code : ownProjectCode(patch.project_code);
     }
 
     const ownGap: any = await Gap.findByIdOrShiftId(shiftId);
-    const moved = now.date !== before.date || now.practice_id !== before.practice_id;
     if (moved && ownGap && (await Gap.hasCover(ownGap.id))) {
-      return fail(res, 409, "Someone covers this shift. Cancel the cover before you move it");
+      return fail(res, 409, COVERED_SHIFT);
     }
     // Cover that is moved to another day or practice, or a cancelled one that becomes leave, does not fill its gap any more.
     const leavesGap = Boolean(before.gap_id) && (moved || (before.status === "cancelled" && (LEAVE_STATUSES as readonly string[]).includes(now.status)));
@@ -598,7 +568,15 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       }
     }
 
-    const updated: any = await auditGapChange(req, [before.gap_id, ownGap?.id, backTo?.id], shiftId, async () => {
+    const fills = backTo?.id ?? (coversAgain ? before.gap_id : null);
+    const save = async () => {
+      if (fills) {
+        await lockBookings([fills]);
+        const gap: any = await Gap.findById(fills);
+        if ((await Gap.hasCover(fills)) || ["working", "cover"].includes(gap?.shift_status)) throw conflict("This gap already has cover");
+      }
+      await lockUnchanged(before);
+      if (moved && ownGap && (await Gap.hasCover(ownGap.id))) throw conflict(COVERED_SHIFT);
       const shift: any = await Shift.findByIdAndUpdate(shiftId, patch);
       if (coversAgain) await closeGap(before.gap_id, shift.clinician_id);
       if (backTo) await closeGap(backTo.id, shift.clinician_id);
@@ -616,7 +594,11 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
         await reopenGap(before.gap_id);
       }
       return shift;
-    });
+    };
+    const clock = (t: any) => String(t || "").slice(0, 5);
+    const newTimes = clock(now.start_time) !== clock(before.start_time) || clock(now.end_time) !== clock(before.end_time);
+    const updated: any = await auditGapChange(req, [before.gap_id, ownGap?.id, backTo?.id], shiftId, () =>
+      books && (newBooking || newTimes) ? saveWhenFree(req, [slot], save) : inTransaction(save));
 
     await logAudit(req, "UPDATE_SHIFT", "Shift", {
       resourceId: shiftId,
@@ -626,7 +608,7 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       after:      { shift: safeJson(updated) },
     });
 
-    return ok(res, updated, "Shift updated");
+    return ok(res, updated, updated.booking_status === before.booking_status && !newBooking ? "Shift updated" : await savedMessage("Shift updated", updated));
   } catch (err: any) {
     // One shift per base pattern and day: the unique index of the generated shifts.
     if (err.code === "23505") return fail(res, 409, "This clinician's pattern already has a shift on that day");
@@ -648,11 +630,12 @@ export const deleteShift = async (req: Request, res: Response, next: NextFunctio
     if (await refusePastChange(req, res, before, "Only a super admin can delete a past shift")) return;
 
     const ownGap: any = await Gap.findByIdOrShiftId(shiftId);
-    await auditGapChange(req, [before.gap_id, ownGap?.id], shiftId, async () => {
+    await auditGapChange(req, [before.gap_id, ownGap?.id], shiftId, () => inTransaction(async () => {
+      await lockUnchanged(before);
       if (before.gap_id) await handOverCover(shiftId, before.gap_id);
       await Shift.findByIdAndDelete(shiftId);
       if (before.gap_id && before.status !== "cancelled") await reopenGap(before.gap_id);
-    });
+    }));
 
     await logAudit(req, "DELETE_SHIFT", "Shift", {
       resourceId: shiftId,
@@ -663,6 +646,7 @@ export const deleteShift = async (req: Request, res: Response, next: NextFunctio
 
     return ok(res, { id: shiftId }, "Shift deleted");
   } catch (err: any) {
+    if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
   }
 };
@@ -695,8 +679,8 @@ export const assignCover = async (req: Request, res: Response, next: NextFunctio
 export async function bookCover(
   req: Request,
   res: Response,
-  input: { gap_id: string; clinician_id: string; start_time?: string | null; end_time?: string | null; service_code?: string | null;
-    cover_reason?: string | null; workstreams_notes?: string | null; access_request_needed?: boolean }
+  input: { gap_id: string; clinician_id: string; start_time?: string | null; end_time?: string | null; service_code?: string | null; project_code?: string | null;
+    booking_status?: string | null; cover_reason?: string | null; workstreams_notes?: string | null; access_request_needed?: boolean }
 ) {
   const { gap_id: gapId, clinician_id: clinicianId } = input;
 
@@ -715,7 +699,8 @@ export async function bookCover(
     }
     gap = await recordGap(shift);
   }
-  const slot = { clinician_id: clinicianId, practice_id: gap.practice_id, date: gap.date, shift_id: gap.shift_id, gap_id: gap.id };
+  const start_time = input.start_time || gap.start_time, end_time = input.end_time || gap.end_time;
+  const slot = { clinician_id: clinicianId, practice_id: gap.practice_id, date: gap.date, start_time, end_time, shift_id: gap.shift_id, gap_id: gap.id };
   if (await Gap.hasCover(gap.id)) {
     await logBlockedBooking(req, "GAP_COVERED", "This gap already has cover", slot);
     return fail(res, 409, "This gap already has cover");
@@ -723,14 +708,25 @@ export async function bookCover(
   // Approved leave and sickness are gaps too (§10 pt4).
   if (gap.shift_status && !UNFILLED_STATUSES.includes(gap.shift_status)) return refuseStaffed(slot);
 
-  const refused = await refuseBooking(req, slot);
+  const coding = await coverCoding(gap.practice_id, input, gap.service_code);
+  const confirmed = input.booking_status === "confirmed";
+  const refused = (await refuseRestricted(req, slot)) || (confirmed && (await refuseConfirming(req, slot)));
   if (refused) return fail(res, refused.status, refused.message, refused.data);
 
   // A cover shift whose clinician dropped out is a gap too. New cover then fills the slot it was for.
   const ownShift: any = gap.shift_status === "gap" ? await Shift.findById(gap.shift_id) : null;
   const slotGapId = ownShift?.gap_id || gap.id;
 
-  const coverShift: any = await auditGapChange(req, [gap.id, slotGapId], null, async () => {
+  const coverShift: any = await auditGapChange(req, [gap.id, slotGapId], null, () => saveWhenFree(req, [{ ...slot, shift_id: null }], async () => {
+    await lockBookings([gap.id]);
+    // Covered, or staffed, a moment ago.
+    if (await Gap.hasCover(gap.id)) throw conflict("This gap already has cover");
+    await query(`SELECT 1 FROM shifts WHERE id = $1 FOR UPDATE`, [gap.shift_id]);
+    const latest: any = await Gap.findById(gap.id);
+    if (latest?.shift_status && !UNFILLED_STATUSES.includes(latest.shift_status)) throw conflict("Shift is not a gap");
+    if (["shift_id", "shift_status", "date", "practice_id", "start_time", "end_time"].some((k) => latest?.[k] !== gap[k])) {
+      throw conflict("This gap was changed a moment ago. Open it again");
+    }
     const created = await Shift.create({
       clinician_id:  clinicianId,
       practice_id:   gap.practice_id,
@@ -738,26 +734,27 @@ export async function bookCover(
       client_type:   gap.client_type || null,
       date:          gap.date,
       day_of_week:   gap.day_of_week,
-      start_time:    input.start_time || gap.start_time,
-      end_time:      input.end_time || gap.end_time,
+      start_time,
+      end_time,
       hours:         gap.hours,
       status:        "cover",
-      is_cover:      true,
-      project_code:  "COVER",
-      service_code:  String(input.service_code || gap.service_code || "PCN").toUpperCase(),
+      booking_status: confirmed ? "confirmed" : "provisional",
+      is_cover:      coding.is_cover,
+      project_code:  coding.project_code,
+      service_code:  coding.service_code,
       cover_reason:  input.cover_reason || null,
       workstreams_notes:     input.workstreams_notes || null,
       access_request_needed: Boolean(input.access_request_needed),
       original_gap_id:    gap.shift_id || null,
       gap_id:             slotGapId,
-      compliance_checked: true,
+      compliance_checked: confirmed,
       source:     "manual",
       created_by: toUUID(userIdOf(req)),
     });
     await closeGap(gap.id, clinicianId);
     if (slotGapId !== gap.id) await closeGap(slotGapId, clinicianId);
     return created;
-  });
+  }));
 
   await logAudit(req, "ASSIGN_COVER", "Shift", {
     resourceId:   coverShift.id,
@@ -766,7 +763,7 @@ export async function bookCover(
     before:       { gap: safeJson(gap) },
     after:        { shift: safeJson(coverShift) },
   });
-  return ok(res, { gapId, coverShift }, "Cover assigned", 201);
+  return ok(res, { gapId, coverShift }, await savedMessage("Cover assigned", coverShift), 201);
 }
 
 /* ─── GET /api/v1/rota/cover-requests ──────────────────────────────────────── */
@@ -1182,97 +1179,26 @@ export const getMonthlyRota = async (req: Request, res: Response, next: NextFunc
   }
 };
 
+/** POST /api/v1/rota/generate — ROT 01, see lib/rotaGeneration. */
 export const generateMonthlyRotaFromPatterns = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const month = parseIntStrict(req.body?.month || req.query?.month || req.params?.month);
-    const year = parseIntStrict(req.body?.year || req.query?.year || req.params?.year);
-    const range = sqlMonthRange(month, year);
-    if (!range) return fail(res, 400, "month and year are required");
-    const patterns = await query(
-      `SELECT * FROM base_patterns
-        WHERE is_active = true
-          AND effective_from <= $1
-          AND (effective_to IS NULL OR effective_to >= $2)
-        ORDER BY clinician_id, day_of_week`,
-      [range.endInclusive, range.startDate]
-    );
-    const createdIds: string[] = [];
-    let skipped = 0;
-    const userId = toUUID(userIdOf(req));
-    const editable = await editablePractices(req, patterns.rows.map((p: any) => p.surgery_id));
-    for (const pattern of patterns.rows) {
-      if (!editable.has(String(pattern.surgery_id))) continue; // another ops manager's client (§10 pt12)
-      const restriction = await checkRestrictedClinician(pattern.clinician_id, pattern.surgery_id);
-      let blockedOn: string | null = null;
-      const client = await clientForPractice(pattern.surgery_id);
-      const from = toDateOnly(pattern.effective_from);
-      const to = toDateOnly(pattern.effective_to);
-      const hours = hoursBetween(pattern.start_time, pattern.end_time) ?? pattern.expected_hours; // §10 pt11
-      const cursor = new Date(`${range.startDate}T00:00:00Z`);
-      const end = new Date(`${range.endInclusive}T00:00:00Z`);
-      while (cursor <= end) {
-        const date = cursor.toISOString().slice(0, 10);
-        if (cursor.getUTCDay() === Number(pattern.day_of_week) && date >= from && (!to || date <= to)) {
-          const leave = await query(
-            `SELECT id FROM clinician_leave_entries
-              WHERE clinician_id = $1 AND approved = true
-                AND start_date <= $2 AND end_date >= $2
-              LIMIT 1`,
-            [pattern.clinician_id, date]
-          );
-          if (leave.rows[0] || restriction.blocked) {
-            if (restriction.blocked) blockedOn ??= date;
-            skipped++;
-          } else {
-            // Only fills what is missing (§10 pt3): one shift per pattern and day. A shift for the same
-            // clinician, practice and day is in the way, unless it comes from another pattern that is
-            // still in use on that day and is at another time (a morning and an afternoon). A cancelled
-            // shift is only in the way of its own pattern, through the unique index.
-            const inserted = await query(
-              `INSERT INTO shifts (
-                 clinician_id, practice_id, date, status, start_time, end_time, hours,
-                 source, created_by, client_id, client_type, base_pattern_id, day_of_week
-               )
-               SELECT $1::text, $2::text, $3::date, 'working', $4::time, $5::time, $6::numeric,
-                      'base_pattern', $7::text, $8::text, $9::text, $10::uuid, to_char($3::date, 'Dy')
-                WHERE NOT EXISTS (
-                  SELECT 1 FROM shifts s
-                   WHERE s.clinician_id = $1::text AND s.practice_id = $2::text AND s.date = $3::date
-                     AND s.status <> 'cancelled'
-                     AND (s.base_pattern_id IS NULL
-                          OR (s.base_pattern_id <> $10::uuid
-                              AND (COALESCE((s.start_time, s.end_time) OVERLAPS ($4::time, $5::time), true)
-                                   OR NOT EXISTS (
-                                     SELECT 1 FROM base_patterns bp
-                                      WHERE bp.id = s.base_pattern_id AND bp.is_active
-                                        AND bp.effective_from <= $3::date
-                                        AND (bp.effective_to IS NULL OR bp.effective_to >= $3::date)))))
-                )
-               ON CONFLICT (base_pattern_id, date) WHERE base_pattern_id IS NOT NULL DO NOTHING
-               RETURNING id`,
-              [pattern.clinician_id, pattern.surgery_id, date, pattern.start_time, pattern.end_time, hours,
-               userId, client.client_id, client.client_type, pattern.id]
-            );
-            if (inserted.rows[0]) createdIds.push(inserted.rows[0].id);
-            else skipped++;
-          }
-        }
-        cursor.setUTCDate(cursor.getUTCDate() + 1);
-      }
-      // One entry for the pattern, not one for each of its days.
-      if (blockedOn) {
-        await logBlockedBooking(req, "RESTRICTED", restriction.reason, {
-          clinician_id: pattern.clinician_id, practice_id: pattern.surgery_id, date: blockedOn,
-        });
-      }
-    }
-    const created = createdIds.length;
+    const { month, year } = req.body;
+    const range = sqlMonthRange(month, year)!;
+    const { shiftIds, onLeave, skipped } = await generateRota(req, year, range.startDate, range.endInclusive);
+    const result = {
+      created: shiftIds.length,
+      on_leave: onLeave,
+      skipped: Object.values(skipped).reduce((sum, n) => sum + n, 0),
+      skipped_by_reason: skipped,
+      bank_holidays: [...bankHolidaysOf(year)].map(([date, name]) => ({ date, name }))
+        .filter((h) => h.date >= range.startDate && h.date <= range.endInclusive),
+    };
     await logAudit(req, "GENERATE_ROTA", "Shift", {
-      detail: `Generated the rota for ${month}/${year}: ${created} shifts created, ${skipped} skipped`,
+      detail: `Generated the rota for ${month}/${year}: ${result.created} shifts created, ${result.skipped} skipped`,
       before: null,
-      after:  { month, year, created, skipped, shift_ids: createdIds },
+      after:  { month, year, ...result, shift_ids: shiftIds },
     });
-    return ok(res, { created, skipped }, "Monthly rota generated", 201);
+    return ok(res, result, "Monthly rota generated", 201);
   } catch (err: any) {
     if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);

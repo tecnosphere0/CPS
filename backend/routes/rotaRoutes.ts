@@ -482,7 +482,7 @@ router.get("/sends", ...viewer, validateQuery(rotaRecordsQuerySchema), getRotaSe
  *           type: string
  *           format: uuid
  *       - in: query
- *         name: clientId
+ *         name: practiceId
  *         schema:
  *           type: string
  *           format: uuid
@@ -494,12 +494,13 @@ router.get("/sends", ...viewer, validateQuery(rotaRecordsQuerySchema), getRotaSe
  *             schema:
  *               type: object
  *               properties:
- *                 isRestricted:
+ *                 blocked:
  *                   type: boolean
- *                 restrictions:
- *                   type: array
- *                   items:
- *                     type: object
+ *                 level:
+ *                   type: string
+ *                   description: practice or pcn, where the restriction is
+ *                 reason:
+ *                   type: string
  *       401:
  *         description: Unauthorized
  */
@@ -516,8 +517,8 @@ router.get(
  *   get:
  *     tags:
  *       - Compliance Checks
- *     summary: Check mandatory compliance
- *     description: Verify clinician has all mandatory compliance documents
+ *     summary: Check the pre-start checklist
+ *     description: The catalogue documents marked pre-start required; a booking is only confirmed when none is missing
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -534,9 +535,13 @@ router.get(
  *             schema:
  *               type: object
  *               properties:
- *                 isCompliant:
+ *                 passed:
  *                   type: boolean
- *                 missingDocuments:
+ *                 required:
+ *                   type: array
+ *                   items:
+ *                     type: string
+ *                 missing:
  *                   type: array
  *                   items:
  *                     type: string
@@ -747,7 +752,9 @@ router.get(
  *     tags:
  *       - Rota Management
  *     summary: Generate monthly rota from patterns
- *     description: Auto-generate rota for a month based on clinician patterns and availability
+ *     description: >
+ *       Makes the missing shifts of a month from the base patterns. It never changes a shift that is there, makes none
+ *       on bank holidays, for restricted clinicians or at overlapping times, and all are provisional.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -766,14 +773,6 @@ router.get(
  *                 maximum: 12
  *               year:
  *                 type: integer
- *               clientIds:
- *                 type: array
- *                 items:
- *                   type: string
- *                   format: uuid
- *               overwrite:
- *                 type: boolean
- *                 default: false
  *     responses:
  *       201:
  *         description: Rota generated
@@ -782,12 +781,23 @@ router.get(
  *             schema:
  *               type: object
  *               properties:
- *                 shiftsCreated:
+ *                 created:
  *                   type: integer
- *                 gaps:
+ *                 on_leave:
  *                   type: integer
+ *                   description: Of the created shifts, those with the status of approved leave
+ *                 skipped:
+ *                   type: integer
+ *                 skipped_by_reason:
+ *                   type: object
+ *                 bank_holidays:
+ *                   type: array
+ *                   items:
+ *                     type: object
  *       400:
- *         description: Invalid month/year or patterns incomplete
+ *         description: Invalid month or year
+ *       409:
+ *         description: The bank holidays of that year are not in the calendar
  *       403:
  *         description: Insufficient permissions
  */

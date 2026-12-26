@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "async_hooks";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -51,6 +52,8 @@ if (!globalThis.__cpsPgPool) {
     idleTimeoutMillis: 20000,
     connectionTimeoutMillis: 10000,
   });
+  // A connection that is lost while it is idle; the pool replaces it.
+  globalThis.__cpsPgPool.on("error", (err: Error) => console.error("[DB POOL ERROR]", err.message));
 }
 
 pool = globalThis.__cpsPgPool;
@@ -60,9 +63,36 @@ async function rawQuery(text: string, params: any[] = []) {
   return pool.query(text, params);
 }
 
+const transaction = new AsyncLocalStorage<pkg.PoolClient>();
+
+/**
+ * Runs `work` in one database transaction: every query() inside it, however deep, is part of it. When `work`
+ * throws, nothing of it is kept. Prisma, and so the audit log, has its own connection and stays outside.
+ */
+export async function inTransaction<T>(work: () => Promise<T>): Promise<T> {
+  if (transaction.getStore()) return work();
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  // Without a listener, a connection that is lost during the transaction would end the whole process.
+  const onError = (err: Error) => { broken = err; };
+  client.on("error", onError);
+  try {
+    await client.query("BEGIN");
+    const result = await transaction.run(client, work);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch((e: Error) => { broken = e; });
+    throw err;
+  } finally {
+    client.release(broken);
+    client.removeListener("error", onError);
+  }
+}
+
 export async function query(text: string, params: any[] = []) {
   try {
-    return await pool.query(text, params);
+    return await (transaction.getStore() ?? pool).query(text, params);
   } catch (err: any) {
     console.error("[DB QUERY ERROR]", err.message);
     throw err;

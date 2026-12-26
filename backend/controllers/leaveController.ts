@@ -15,7 +15,9 @@ import { logAudit }        from "../middleware/auditLogger.js";
 import { normalizeId }     from "../lib/ids.js";
 import { calcAllBalances, calcOtherLeave, dayCount } from "../lib/leaveCalc.js";
 import { validateAnnualLeaveBalance } from "../lib/leaveValidation.js";
-import { query } from "../config/db.js";
+import { inTransaction, query } from "../config/db.js";
+import { lockBookings } from "../lib/bookingRules.js";
+import { idsOfClinician } from "../lib/clinicianRestriction.js";
 import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
 import { resolveClinicianIdForUser } from "../lib/clinicianLink.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
@@ -117,27 +119,31 @@ export const syncLeaveToRota = async ({ clinicianId, leaveType, startDate, endDa
   if (!rotaStatus) return;
   const dates = eachDateISO(startDate, endDate);
   const cid = String(clinicianId);
-  for (const date of dates) {
-    await query(
-      `UPDATE shifts
-       SET status = $1, hours = 0, source = $2, source_leave_id = $3, updated_at = NOW()
-       WHERE TRIM(clinician_id::text) = TRIM($4) AND date = $5::date`,
-      [rotaStatus, `${leaveType}_log`, sourceLeaveId || null, cid, date]
-    );
-    await query(
-      `UPDATE timesheet_entries te
-          SET expected_hours = 0,
-              actual_hours = 0,
-              notes = COALESCE(NULLIF(TRIM(te.notes), ''), '') || CASE WHEN TRIM(COALESCE(te.notes, '')) = '' THEN $1 ELSE ' | ' || $1 END,
-              updated_at = NOW()
-        FROM timesheets ts
-       WHERE te.timesheet_id = ts.id
-         AND TRIM(te.clinician_id::text) = TRIM($2)
-         AND te.shift_date = $3::date
-         AND ts.status IN ('draft', 'rejected')`,
-      [`On ${leaveType} leave`, cid, date]
-    );
-  }
+  // After a rota that is being generated for this clinician: its shifts get the leave too.
+  await inTransaction(async () => {
+    await lockBookings(await idsOfClinician(cid));
+    for (const date of dates) {
+      await query(
+        `UPDATE shifts
+         SET status = $1, hours = 0, source = $2, source_leave_id = $3, updated_at = NOW()
+         WHERE TRIM(clinician_id::text) = TRIM($4) AND date = $5::date`,
+        [rotaStatus, `${leaveType}_log`, sourceLeaveId || null, cid, date]
+      );
+      await query(
+        `UPDATE timesheet_entries te
+            SET expected_hours = 0,
+                actual_hours = 0,
+                notes = COALESCE(NULLIF(TRIM(te.notes), ''), '') || CASE WHEN TRIM(COALESCE(te.notes, '')) = '' THEN $1 ELSE ' | ' || $1 END,
+                updated_at = NOW()
+          FROM timesheets ts
+         WHERE te.timesheet_id = ts.id
+           AND TRIM(te.clinician_id::text) = TRIM($2)
+           AND te.shift_date = $3::date
+           AND ts.status IN ('draft', 'rejected')`,
+        [`On ${leaveType} leave`, cid, date]
+      );
+    }
+  });
   if (leaveType === "annual") {
     const supervision = await ClinicianSupervisionLog.find({ clinician: clinicianId }).lean();
     const supervisionDates = new Set((supervision || []).map((s: any) => String(s.sessionDate || "").slice(0, 10)));

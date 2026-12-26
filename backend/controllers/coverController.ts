@@ -62,7 +62,8 @@ export const createCoverRequest = replyHandler(async (req: Request, res: Respons
 export const assignCoverRequest = replyHandler(async (req: Request, res: Response) => {
   const request: any = await CoverRequest.findById(String(req.params.id));
   if (!request) return fail(res, 404, "Cover request not found");
-  return bookCover(req, res, { gap_id: request.gap_id, clinician_id: req.body.clinician_id || req.body.assigned_to });
+  const { clinician_id, assigned_to, service_code, booking_status } = req.body;
+  return bookCover(req, res, { gap_id: request.gap_id, clinician_id: clinician_id || assigned_to, service_code, booking_status });
 });
 
 export const updateCoverStatus = replyHandler(async (req: Request, res: Response) => {

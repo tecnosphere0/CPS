@@ -69,7 +69,7 @@ export const getDailyBreakdown = replyHandler(async (req: Request, res: Response
 export const getRotaPractices = replyHandler(async (_req: Request, res: Response) => {
   const practices = await (Practice as any).find({ isActive: true }).sort({ name: 1 }).lean();
   return ok(res, practices.map((p: any) => ({
-    _id: String(p._id), name: p.name || "", odsCode: p.odsCode || "", clinicalSystem: p.clinicalSystem || "", pcn: p.pcn?._id || p.pcn || null,
+    _id: String(p._id), name: p.name || "", odsCode: p.odsCode || "", clinicalSystem: p.clinicalSystem || "", practiceType: p.practiceType || null, pcn: p.pcn?._id || p.pcn || null,
   })));
 });
 
