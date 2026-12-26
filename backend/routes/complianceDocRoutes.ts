@@ -2,7 +2,7 @@ import { z } from "zod";
 /**
  * routes/complianceDocRoutes.js — Compliance Document & Group Management
  *
- * Mount in server.js: app.use("/api/compliance", complianceDocRoutes);
+ * Mount in server.js: app.use("/api/v1/compliance", complianceDocRoutes, complianceRoutes);
  *
  * Endpoints organized: GET → POST → PUT → DELETE (by resource group)
  * Full Swagger annotations included for all routes
@@ -11,12 +11,14 @@ import { z } from "zod";
 import { Router, Request, Response, NextFunction } from "express";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
+import { COMPLIANCE_MANAGERS, COMPLIANCE_STAFF } from "../lib/complianceAccess.js";
 import {
   validateBody,
   validateParams,
   validateQuery,
   idParamSchema,
-  genericListQuerySchema,
+  catalogueQuerySchema,
+  documentGroupQuerySchema,
   createComplianceDocSchema,
   updateComplianceDocSchema,
   createDocumentGroupSchema,
@@ -45,14 +47,14 @@ const router = Router();
 /* ROLE-BASED MIDDLEWARE GROUPS                                */
 /* ─────────────────────────────────────────────────────────── */
 
+// Module 06 section 4: the catalogue is edited by super_admin and compliance_training, read by the
+// staff roles with access to compliance, and closed to finance and clinicians. Only super_admin deletes.
 const superOnly = [verifyToken, allowRoles("super_admin")];
-
-const admin = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];
-
-const anyAuth = [
-  verifyToken,
-  allowRoles("super_admin", "director", "ops_manager", "finance"),
-];
+const catalogueEditors = [verifyToken, allowRoles(...COMPLIANCE_MANAGERS)];
+const readers = [verifyToken, allowRoles(...COMPLIANCE_STAFF)];
+// The groups are also how Module 02 sets up the documents of PCNs and practices, so the roles that
+// did that before still can. They do not take part in the compliance percentage.
+const groupEditors = [verifyToken, allowRoles(...COMPLIANCE_MANAGERS, "ops_manager", "director")];
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COMPLIANCE DOCUMENTS — GET                            */
@@ -60,7 +62,7 @@ const anyAuth = [
 
 /**
  * @swagger
- * /api/compliance/documents:
+ * /api/v1/compliance/catalogue:
  *   get:
  *     tags:
  *       - Compliance Documents
@@ -113,11 +115,11 @@ const anyAuth = [
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/documents", ...anyAuth, validateQuery(genericListQuerySchema), getComplianceDocs);
+router.get("/catalogue", ...readers, validateQuery(catalogueQuerySchema), getComplianceDocs);
 
 /**
  * @swagger
- * /api/compliance/documents/stats:
+ * /api/v1/compliance/catalogue/stats:
  *   get:
  *     tags:
  *       - Compliance Documents
@@ -150,11 +152,11 @@ router.get("/documents", ...anyAuth, validateQuery(genericListQuerySchema), getC
  *       401:
  *         description: Unauthorized
  */
-router.get("/documents/stats", ...anyAuth, validateQuery(genericListQuerySchema), getComplianceDocStats);
+router.get("/catalogue/stats", ...readers, getComplianceDocStats);
 
 /**
  * @swagger
- * /api/compliance/documents/{id}:
+ * /api/v1/compliance/catalogue/{id}:
  *   get:
  *     tags:
  *       - Compliance Documents
@@ -181,11 +183,11 @@ router.get("/documents/stats", ...anyAuth, validateQuery(genericListQuerySchema)
  *       401:
  *         description: Unauthorized
  */
-router.get("/documents/:id", ...anyAuth, validateParams(idParamSchema), getComplianceDocById);
+router.get("/catalogue/:id", ...readers, validateParams(idParamSchema), getComplianceDocById);
 
 /**
  * @swagger
- * /api/compliance/groups:
+ * /api/v1/compliance/groups:
  *   get:
  *     tags:
  *       - Compliance Groups
@@ -232,11 +234,11 @@ router.get("/documents/:id", ...anyAuth, validateParams(idParamSchema), getCompl
  *       401:
  *         description: Unauthorized
  */
-router.get("/groups", ...anyAuth, validateQuery(genericListQuerySchema), getDocumentGroups);
+router.get("/groups", ...readers, validateQuery(documentGroupQuerySchema), getDocumentGroups);
 
 /**
  * @swagger
- * /api/compliance/groups/for-entity/{entityType}:
+ * /api/v1/compliance/groups/for-entity/{entityType}:
  *   get:
  *     tags:
  *       - Compliance Groups
@@ -265,11 +267,11 @@ router.get("/groups", ...anyAuth, validateQuery(genericListQuerySchema), getDocu
  *       401:
  *         description: Unauthorized
  */
-router.get("/groups/for-entity/:entityType", ...anyAuth, validateParams(z.object({ entityType: z.string().trim().min(1).max(50) })), getGroupsForEntity);
+router.get("/groups/for-entity/:entityType", ...readers, validateParams(z.object({ entityType: z.string().trim().min(1).max(50) })), getGroupsForEntity);
 
 /**
  * @swagger
- * /api/compliance/groups/{id}:
+ * /api/v1/compliance/groups/{id}:
  *   get:
  *     tags:
  *       - Compliance Groups
@@ -296,7 +298,7 @@ router.get("/groups/for-entity/:entityType", ...anyAuth, validateParams(z.object
  *       401:
  *         description: Unauthorized
  */
-router.get("/groups/:id", ...anyAuth, validateParams(idParamSchema), getDocumentGroupById);
+router.get("/groups/:id", ...readers, validateParams(idParamSchema), getDocumentGroupById);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COMPLIANCE DOCUMENTS — POST                           */
@@ -304,7 +306,7 @@ router.get("/groups/:id", ...anyAuth, validateParams(idParamSchema), getDocument
 
 /**
  * @swagger
- * /api/compliance/documents:
+ * /api/v1/compliance/catalogue:
  *   post:
  *     tags:
  *       - Compliance Documents
@@ -348,11 +350,11 @@ router.get("/groups/:id", ...anyAuth, validateParams(idParamSchema), getDocument
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/documents", ...admin, validateBody(createComplianceDocSchema), createComplianceDoc);
+router.post("/catalogue", ...catalogueEditors, validateBody(createComplianceDocSchema), createComplianceDoc);
 
 /**
  * @swagger
- * /api/compliance/groups:
+ * /api/v1/compliance/groups:
  *   post:
  *     tags:
  *       - Compliance Groups
@@ -398,11 +400,11 @@ router.post("/documents", ...admin, validateBody(createComplianceDocSchema), cre
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/groups", ...admin, validateBody(createDocumentGroupSchema), createDocumentGroup);
+router.post("/groups", ...groupEditors, validateBody(createDocumentGroupSchema), createDocumentGroup);
 
 /**
  * @swagger
- * /api/compliance/groups/{id}/duplicate:
+ * /api/v1/compliance/groups/{id}/duplicate:
  *   post:
  *     tags:
  *       - Compliance Groups
@@ -439,7 +441,7 @@ router.post("/groups", ...admin, validateBody(createDocumentGroupSchema), create
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/groups/:id/duplicate", ...admin, validateParams(idParamSchema), validateBody(duplicateDocumentGroupSchema), duplicateDocumentGroup);
+router.post("/groups/:id/duplicate", ...groupEditors, validateParams(idParamSchema), validateBody(duplicateDocumentGroupSchema), duplicateDocumentGroup);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COMPLIANCE DOCUMENTS — PUT                            */
@@ -447,7 +449,7 @@ router.post("/groups/:id/duplicate", ...admin, validateParams(idParamSchema), va
 
 /**
  * @swagger
- * /api/compliance/documents/{id}:
+ * /api/v1/compliance/catalogue/{id}:
  *   put:
  *     tags:
  *       - Compliance Documents
@@ -497,11 +499,11 @@ router.post("/groups/:id/duplicate", ...admin, validateParams(idParamSchema), va
  *       403:
  *         description: Insufficient permissions
  */
-router.put("/documents/:id", ...admin, validateParams(idParamSchema), validateBody(updateComplianceDocSchema), updateComplianceDoc);
+router.put("/catalogue/:id", ...catalogueEditors, validateParams(idParamSchema), validateBody(updateComplianceDocSchema), updateComplianceDoc);
 
 /**
  * @swagger
- * /api/compliance/groups/{id}:
+ * /api/v1/compliance/groups/{id}:
  *   put:
  *     tags:
  *       - Compliance Groups
@@ -549,7 +551,7 @@ router.put("/documents/:id", ...admin, validateParams(idParamSchema), validateBo
  *       403:
  *         description: Insufficient permissions
  */
-router.put("/groups/:id", ...admin, validateParams(idParamSchema), validateBody(updateDocumentGroupSchema), updateDocumentGroup);
+router.put("/groups/:id", ...groupEditors, validateParams(idParamSchema), validateBody(updateDocumentGroupSchema), updateDocumentGroup);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COMPLIANCE DOCUMENTS — DELETE                         */
@@ -557,7 +559,7 @@ router.put("/groups/:id", ...admin, validateParams(idParamSchema), validateBody(
 
 /**
  * @swagger
- * /api/compliance/documents/{id}:
+ * /api/v1/compliance/catalogue/{id}:
  *   delete:
  *     tags:
  *       - Compliance Documents
@@ -582,11 +584,11 @@ router.put("/groups/:id", ...admin, validateParams(idParamSchema), validateBody(
  *       409:
  *         description: Cannot delete - document is assigned to active groups
  */
-router.delete("/documents/:id", ...superOnly, validateParams(idParamSchema), deleteComplianceDoc);
+router.delete("/catalogue/:id", ...superOnly, validateParams(idParamSchema), deleteComplianceDoc);
 
 /**
  * @swagger
- * /api/compliance/groups/{id}:
+ * /api/v1/compliance/groups/{id}:
  *   delete:
  *     tags:
  *       - Compliance Groups

@@ -29,6 +29,14 @@ function isEffectivelyApproved(doc: any, now: number): boolean {
   return true;
 }
 
+export interface ComplianceResult {
+  percentage: number;
+  required: number;
+  valid: number;
+  /** Each required document that does not count, with the state it is in. */
+  shortfalls: Array<{ document: string; status: string; expiryDate: string | null }>;
+}
+
 /** Normalize a doc type / name / key for matching against the required set. */
 function normType(s: any): string {
   return String(s ?? "").trim().toLowerCase();
@@ -43,21 +51,15 @@ function normType(s: any): string {
  * so a single approved doc can never read as 100%. (The old "status !== 'rejected'" exclusion
  * and the "existing rows = denominator" behaviour are removed.)
  */
-export async function computeCompliancePercentage(clinicianId: string, now = Date.now()): Promise<number> {
-  const docs: any[] = await (ClinicianComplianceDoc as any).find({ clinician: clinicianId }).lean();
-
+export function evaluateCompliance(docs: any[], now = Date.now()): ComplianceResult {
   const required = COMPLIANCE_DOC_TYPES as readonly string[];
-  const total = required.length;
-  if (total === 0) return COMPLIANCE_EMPTY_IS_FULL ? 100 : 0;
+  if (required.length === 0) return { percentage: COMPLIANCE_EMPTY_IS_FULL ? 100 : 0, required: 0, valid: 0, shortfalls: [] };
 
-  // Index existing docs by normalized type, preferring an approved+valid match per type.
+  // Index existing docs by normalized type.
   const byType = new Map<string, any[]>();
   for (const d of docs || []) {
     for (const key of [normType(d.docName), normType(d.docKey)]) {
-      if (!key) continue;
-      const arr = byType.get(key) || [];
-      arr.push(d);
-      byType.set(key, arr);
+      if (key) byType.set(key, [...(byType.get(key) || []), d]);
     }
   }
 
@@ -66,18 +68,30 @@ export async function computeCompliancePercentage(clinicianId: string, now = Dat
   // another is counted once, not twice.
   const usedDocIds = new Set<string>();
   const docId = (d: any) => String(d?._id ?? d?.id ?? "");
-  let satisfied = 0;
+  const shortfalls: ComplianceResult["shortfalls"] = [];
   for (const type of required) {
-    const matches = byType.get(normType(type)) || [];
+    const matches = (byType.get(normType(type)) || []).filter((d) => !usedDocIds.has(docId(d)));
     // A required type is satisfied iff some matching doc is effectively approved (approved +
     // not expired) AND has not already been credited to another required type.
-    const match = matches.find((d) => isEffectivelyApproved(d, now) && !usedDocIds.has(docId(d)));
+    const match = matches.find((d) => isEffectivelyApproved(d, now));
     if (match) {
       usedDocIds.add(docId(match));
-      satisfied++;
+      continue;
     }
+    // What there is instead: the latest one, or nothing.
+    const latest = matches.reduce((a, d) => (!a || String(d.uploadedAt ?? "") >= String(a.uploadedAt ?? "") ? d : a), null);
+    shortfalls.push({
+      document: type,
+      status: !latest ? "missing" : latest.status === "approved" ? "expired" : latest.status,
+      expiryDate: latest?.expiryDate ?? null,
+    });
   }
-  return Math.round((satisfied / total) * 100);
+  const valid = required.length - shortfalls.length;
+  return { percentage: Math.round((valid / required.length) * 100), required: required.length, valid, shortfalls };
+}
+
+export async function computeCompliancePercentage(clinicianId: string, now = Date.now()): Promise<number> {
+  return evaluateCompliance(await (ClinicianComplianceDoc as any).find({ clinician: clinicianId }).lean(), now).percentage;
 }
 
 /** Recompute and persist the clinician's compliancePercentage. Returns the new value. */
@@ -93,7 +107,7 @@ export async function recalcCompliancePercentage(clinicianId: string, now = Date
 
 /**
  * Mark approved/uploaded docs whose expiry has passed as "expired".
- * Returns the affected docs (with clinician ids) so callers can recalc + alert.
+ * Returns the affected docs (with clinician ids and the status each had) so callers can recalc + alert.
  */
 export async function markExpiredComplianceDocs(now = Date.now()): Promise<any[]> {
   const docs: any[] = await (ClinicianComplianceDoc as any).find({}).lean();
@@ -101,7 +115,7 @@ export async function markExpiredComplianceDocs(now = Date.now()): Promise<any[]
   for (const d of docs || []) {
     if ((d.status === "approved" || d.status === "uploaded") && isExpired(d, now)) {
       await (ClinicianComplianceDoc as any).findByIdAndUpdate(String(d._id ?? d.id), { status: "expired" });
-      affected.push({ ...d, status: "expired" });
+      affected.push({ ...d, status: "expired", previousStatus: d.status });
     }
   }
   return affected;

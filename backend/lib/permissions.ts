@@ -120,7 +120,7 @@ export function defineAbilityFor(user?: AuthUser): AppAbility {
       can("manage", "Clinician");
       can("manage", "Shift");
       can("read", "Rota");
-      can("manage", "Compliance");
+      can("read", "Compliance");
       can("manage", "Leave");
       can("read", "LeaveBalance");     // Authorized management user
       cannot("read", "FinanceDashboard");

@@ -16,33 +16,32 @@ import {
 } from "../lib/clinicianCompliance.js";
 import { basicInfoReminders, gphcExpiryAlerts } from "../lib/clinicianBasicInfo.js";
 import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
-import { isInternallyStoredUrl } from "../services/storageService.js";
+import { fileUrlRefusal } from "../lib/complianceFiles.js";
+import { userIdOf } from "../lib/complianceAccess.js";
 import { toDateColumn } from "../lib/tableStore.js";
 
 /** Bulk upload by compliance_training: JSON documents[] each linked to its clinician. */
 export const bulkUploadCompliance = async (req: Request, res: Response) => {
   try {
-    const items: any[] = Array.isArray((req.body as any)?.documents) ? (req.body as any).documents : [];
-    if (!items.length) return res.status(400).json({ message: "documents[] is required" });
+    const items: any[] = req.body.documents;
+    const uploadedBy = userIdOf((req as any).user);
 
     const results: any[] = [];
     const touched = new Set<string>();
     for (const it of items) {
-      const clinicianId = String(it.clinicianId || "");
-      if (!clinicianId || !it.docName) { results.push({ ok: false, reason: "clinicianId and docName required", item: it }); continue; }
-      const clinician = await (Clinician as any).findById(clinicianId).lean();
-      if (!clinician) { results.push({ ok: false, reason: "clinician not found", clinicianId }); continue; }
-
-      // Review (F3): a supplied fileUrl must reference an internally-stored file; never record
-      // an arbitrary external URL as an uploaded document.
-      if (it.fileUrl && !isInternallyStoredUrl(it.fileUrl)) {
-        results.push({ ok: false, reason: "fileUrl must reference an internally-stored file", clinicianId, docName: it.docName });
-        continue;
-      }
+      const { clinicianId, docName } = it;
+      const refuse = (reason: string) => results.push({ ok: false, reason, clinicianId, docName });
 
       let expiryDate: string | null;
       try { expiryDate = toDateColumn(it.expiryDate, "expiryDate"); }
-      catch (e: any) { results.push({ ok: false, reason: e.message, clinicianId, docName: it.docName }); continue; }
+      catch (e: any) { refuse(e.message); continue; }
+
+      const clinician = await (Clinician as any).findById(clinicianId).lean();
+      if (!clinician) { refuse("clinician not found"); continue; }
+
+      // Review (F3): never record an arbitrary external URL as an uploaded document.
+      const refused = it.fileUrl ? await fileUrlRefusal(it.fileUrl, clinicianId, false) : null;
+      if (refused) { refuse(refused); continue; }
 
       const doc = await (ClinicianComplianceDoc as any).create({
         clinician:  clinicianId,
@@ -53,7 +52,7 @@ export const bulkUploadCompliance = async (req: Request, res: Response) => {
         expiryDate,
         mandatory:  it.mandatory !== false,
         status:     it.fileUrl ? "uploaded" : "missing",
-        uploadedBy: "ops",
+        uploadedBy,
         uploadedAt: new Date().toISOString(),
       });
       results.push({ ok: true, clinicianId, docId: String(doc._id ?? doc.id), docName: it.docName });
@@ -65,11 +64,13 @@ export const bulkUploadCompliance = async (req: Request, res: Response) => {
     const saved = results.filter((r) => r.ok).length;
     await logAudit(req, "BULK_UPLOAD_COMPLIANCE", "ClinicianComplianceDoc", {
       detail: `Bulk compliance upload: ${saved}/${items.length} saved across ${touched.size} clinicians`,
-      after:  { saved, clinicians: touched.size },
+      before: null,
+      after:  { saved, clinicians: touched.size, documents: results.filter((r) => r.ok).map(({ clinicianId, docId, docName }) => ({ clinicianId, docId, docName })) },
     });
     return res.status(201).json({ results, saved, clinicians: touched.size });
   } catch (err: any) {
-    return res.status(500).json({ message: "Bulk upload failed", error: err?.message });
+    console.error("bulkUploadCompliance ERROR:", err?.message);
+    return res.status(500).json({ message: "Bulk upload failed" });
   }
 };
 
@@ -79,7 +80,8 @@ export const getPreStartChecklist = async (req: Request, res: Response) => {
     const result = await preStartComplete(String(req.params.id));
     return res.json(result);
   } catch (err: any) {
-    return res.status(500).json({ message: "Failed to compute pre-start checklist", error: err?.message });
+    console.error("getPreStartChecklist ERROR:", err?.message);
+    return res.status(500).json({ message: "Failed to compute pre-start checklist" });
   }
 };
 
@@ -100,7 +102,7 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
         resourceId: String(d._id ?? d.id),
         clinician_id: String(d.clinician),
         detail: `System expiry: "${d.docName || d.docKey || "document"}" marked expired for clinician ${d.clinician}`,
-        before: { status: "approved" },
+        before: { status: d.previousStatus },
         after:  { status: "expired" },
       });
     }

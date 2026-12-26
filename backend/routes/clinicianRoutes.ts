@@ -6,23 +6,22 @@
  * Endpoints organized: GET → POST → PUT → PATCH → DELETE (by resource group)
  * Swagger annotations included for all routes
  *
+ * A clinician's compliance documents and groups are under /api/v1/compliance (complianceRoutes.ts).
+ *
  * UPDATED:
- *   + GET  /:id/compliance-groups        — fetch assigned compliance groups with doc status
- *   + PUT  /:id/compliance-groups        — assign compliance groups to clinician
  *   + PUT  /:id/project-mappings/:mappingId — edit existing project mapping
  */
 
 import { Router, Request, Response, NextFunction } from "express";
 import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
 import { z } from "zod";
-import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
+import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { requireClinicianSelf } from "../middleware/clinicianSelfAccess.js";
-import { bulkUploadCompliance, getPreStartChecklist, complianceExpiryCron, basicInfoReminderCron } from "../controllers/clinicianComplianceExtra.js";
-import { bulkComplianceSchema, setAvailabilitySchema } from "../lib/validation.js";
+import { complianceExpiryCron, basicInfoReminderCron } from "../controllers/clinicianComplianceExtra.js";
+import { setAvailabilitySchema } from "../lib/validation.js";
 import { setAvailability, coverSearchHandler, getEntityAccess, getCombinedLeaveBalance } from "../controllers/clinicianCoverController.js";
-import { upload, handleMulterError } from "../middleware/upload.js";
 import { leaveBalanceRedactionMiddleware } from "../lib/leaveSerializer.js";
 
 import {
@@ -41,16 +40,6 @@ import {
   updateClinicianUserLogin,
   resetClinicianUserPassword,
 } from "../controllers/clinicianController.js";
-
-import {
-  getCompliance,
-  upsertDoc,
-  approveDoc,
-  rejectDoc,
-  getClinicianComplianceGroups,
-  assignComplianceGroups,
-  blobUploadToken,
-} from "../controllers/clinicianComplianceController.js";
 
 import {
   getLeave,
@@ -108,7 +97,6 @@ const combinedLeaveReader = [
 ];
 
 const writer = [verifyToken, allowRoles("super_admin", "director", "ops_manager")];
-const complianceUploadAuth = [verifyToken, allowRoles("super_admin", "director", "ops_manager", "clinician")];
 
 const admin = [verifyToken, allowRoles("super_admin", "ops_manager")];
 
@@ -131,8 +119,6 @@ const clinicianLeaveWriter = [
   verifyToken,
   allowRoles("clinician", "super_admin", "director", "ops_manager"),
 ];
-
-const complianceBulk = [verifyToken, allowRoles("super_admin", "compliance_training", "training")];
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN CRUD                                       */
@@ -216,17 +202,13 @@ router.get("/", ...profileListReader, validateQuery(genericListQuerySchema), get
  *       401:
  *         description: Unauthorized
  */
-// CLN 04 — bulk compliance upload (compliance_training) + scheduled expiry (CRON_SECRET).
-router.post("/compliance/bulk", ...complianceBulk, validateBody(bulkComplianceSchema), bulkUploadCompliance);
+// CLN 04: scheduled expiry (CRON_SECRET).
 router.get("/cron/compliance-expiry", complianceExpiryCron);
 router.post("/cron/compliance-expiry", complianceExpiryCron);
 // CLN 02 — daily missing Basic-Info reminder (CRON_SECRET).
 router.get("/cron/basic-info-reminders", basicInfoReminderCron);
 router.post("/cron/basic-info-reminders", basicInfoReminderCron);
 
-// CLN 04 — direct-to-Blob client-upload token (large files > serverless body limit).
-// Only active when STORAGE_DRIVER=blob; otherwise 409 → client uses the multipart path below.
-router.post("/:id/compliance/blob-upload-token", ...complianceUploadAuth, requireClinicianSelf("id"), validateParams(idParamSchema), blobUploadToken);
 
 // CLN 11/05/06 — cover search, entity access + take-off, combined leave (management only).
 // Registered before "/:id" so these literal paths are not captured by the id param.
@@ -235,7 +217,6 @@ router.get("/access/:entityType/:entityId", ...reader, getEntityAccess);
 router.get("/leave-balance/combined/:entityType/:entityId", ...combinedLeaveReader, getCombinedLeaveBalance);
 
 router.get("/:id", ...profileReader, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), getClinicianById);
-router.get("/:id/compliance/pre-start", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getPreStartChecklist);
 
 /**
  * @swagger
@@ -261,72 +242,7 @@ router.get("/:id/compliance/pre-start", ...leaveReader, requireClinicianSelf("id
  */
 router.get("/me/leave", ...clinicianSelf, leaveBalanceRedactionMiddleware, getMyLeave);
 
-/**
- * @swagger
- * /api/clinicians/{id}/compliance:
- *   get:
- *     tags:
- *       - Compliance Management
- *     summary: Get clinician compliance documents
- *     description: Retrieve all compliance documents for a clinician with approval status
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *       - in: query
- *         name: status
- *         schema:
- *           type: string
- *           enum: [pending, approved, rejected]
- *     responses:
- *       200:
- *         description: Compliance documents retrieved
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/ComplianceDoc'
- *       404:
- *         description: Clinician not found
- */
-router.get("/:id/compliance", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getCompliance);
 
-/**
- * @swagger
- * /api/clinicians/{id}/compliance-groups:
- *   get:
- *     tags:
- *       - Compliance Management
- *     summary: Get clinician compliance groups
- *     description: Fetch assigned compliance groups and documentation status for clinician
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     responses:
- *       200:
- *         description: Compliance groups retrieved with doc status
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/ComplianceGroup'
- *       404:
- *         description: Clinician not found
- */
-router.get("/:id/compliance-groups", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getClinicianComplianceGroups);
 
 /**
  * @swagger
@@ -777,101 +693,7 @@ router.post("/:id/project-mappings", ...writer, validateParams(idParamSchema), v
  */
 router.post("/:id/supervision", ...writer, validateParams(idParamSchema), validateBody(addSupervisionLogSchema), addSupervisionLog);
 
-/**
- * @swagger
- * /api/clinicians/{id}/compliance/{docId}/approve:
- *   post:
- *     tags:
- *       - Compliance Management
- *     summary: Approve compliance document
- *     description: Approve a submitted compliance document
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *       - in: path
- *         name: docId
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     requestBody:
- *       required: false
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               approvedNotes:
- *                 type: string
- *     responses:
- *       200:
- *         description: Document approved
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/ComplianceDoc'
- *       404:
- *         description: Document or clinician not found
- *       403:
- *         description: Insufficient permissions
- */
-router.post("/:id/compliance/:docId/approve", ...admin, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), approveDoc);
 
-/**
- * @swagger
- * /api/clinicians/{id}/compliance/{docId}/reject:
- *   post:
- *     tags:
- *       - Compliance Management
- *     summary: Reject compliance document
- *     description: Reject a submitted compliance document with feedback
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *       - in: path
- *         name: docId
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - rejectionReason
- *             properties:
- *               rejectionReason:
- *                 type: string
- *               feedback:
- *                 type: string
- *     responses:
- *       200:
- *         description: Document rejected
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/ComplianceDoc'
- *       400:
- *         description: Rejection reason required
- *       404:
- *         description: Document or clinician not found
- */
-router.post("/:id/compliance/:docId/reject", ...admin, validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), validateBody(rejectComplianceDocSchema), rejectDoc);
 
 /**
  * @swagger
@@ -1190,103 +1012,7 @@ router.put("/:id/project-mappings/:mappingId", ...writer, validateParams(z.objec
  */
 router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, requireClinicianSelf("id"), validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), validateBody(addSupervisionLogSchema), updateSupervisionLog);
 
-/**
- * @swagger
- * /api/clinicians/{id}/compliance/{docId}:
- *   patch:
- *     tags:
- *       - Compliance Management
- *     summary: Upload/update compliance document
- *     description: Upload or update a compliance document with file attachment
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *       - in: path
- *         name: docId
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     requestBody:
- *       required: true
- *       content:
- *         multipart/form-data:
- *           schema:
- *             type: object
- *             properties:
- *               file:
- *                 type: string
- *                 format: binary
- *               notes:
- *                 type: string
- *     responses:
- *       200:
- *         description: Compliance document uploaded/updated
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/ComplianceDoc'
- *       400:
- *         description: No file provided or invalid format
- *       404:
- *         description: Document or clinician not found
- */
-router.patch("/:id/compliance/:docId", ...complianceUploadAuth, requireClinicianSelf("id"), validateParams(z.object({ id: z.string().trim().min(1).max(100), docId: z.string().trim().min(1).max(100) })), upload.single("file"), handleMulterError, upsertDoc);
 
-/**
- * @swagger
- * /api/clinicians/{id}/compliance-groups:
- *   put:
- *     tags:
- *       - Compliance Management
- *     summary: Assign compliance groups
- *     description: Assign one or more compliance groups to a clinician
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - groupIds
- *             properties:
- *               groupIds:
- *                 type: array
- *                 items:
- *                   type: string
- *                   format: uuid
- *     responses:
- *       200:
- *         description: Compliance groups assigned
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/ComplianceGroup'
- *       400:
- *         description: Invalid group IDs
- *       404:
- *         description: Clinician not found
- *       403:
- *         description: Insufficient permissions
- */
-router.put("/:id/compliance-groups", ...admin, validateParams(idParamSchema), validateBody(assignComplianceGroupsSchema), assignComplianceGroups);
 
 /**
  * @swagger

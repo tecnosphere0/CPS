@@ -1,31 +1,22 @@
 /**
- * controllers/clinicianComplianceController.ts — Module 3
+ * controllers/clinicianComplianceController.ts
  *
- * Per-clinician compliance documents (DBS, indemnity, GPhC, ID, RTW, etc.)
- *
- * UPDATED:
- *   + getClinicianComplianceGroups — GET /:id/compliance-groups
- *   + assignComplianceGroups       — PUT /:id/compliance-groups (FIXED: string ID mismatch)
- *
- * Endpoints (mounted under /api/clinicians):
- *   GET    /:id/compliance                       → list docs + progress
- *   PATCH  /:id/compliance/:docId                → upsert (with optional file upload)
- *   POST   /:id/compliance/:docId/approve        → admin approves
- *   POST   /:id/compliance/:docId/reject         → admin rejects with reason
- *   GET    /:id/compliance-groups                → groups with doc status
- *   PUT    /:id/compliance-groups                → assign groups
+ * One clinician's compliance documents (DBS, indemnity, GPhC, ID, RTW, etc.) and the document groups
+ * assigned to them. Mounted under /api/v1/compliance/clinicians/:id; the routes check the role and
+ * requireComplianceRecord checks the record before anything here runs.
  */
 
 import { Request, Response, NextFunction } from "express";
-import { z } from "zod";
 import ClinicianComplianceDoc    from "../models/ClinicianComplianceDoc.js";
 import Clinician                 from "../models/Clinician.js";
 import DocumentGroup             from "../models/DocumentGroup.js";
 import { logAudit }              from "../middleware/auditLogger.js";
-import { recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
+import { evaluateCompliance, recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
 import { normalizeId }           from "../lib/ids.js";
-import { assertClinicianAccess } from "../lib/clinicianAccess.js";
-import { uploadBufferToStorage, isInternallyStoredUrl } from "../services/storageService.js";
+import { uploadBufferToStorage, storageService } from "../services/storageService.js";
+import { COMPLIANCE_FILE_ROLES, complianceRole, complianceView, isComplianceManager, userIdOf } from "../lib/complianceAccess.js";
+import { COMPLIANCE_FOLDER, fileInUse, fileUrlRefusal, storedPathOf } from "../lib/complianceFiles.js";
+import ComplianceCertificate from "../models/ComplianceCertificate.js";
 
 /* ─── helpers */
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
@@ -44,35 +35,56 @@ const computeStatusForRead = (doc: any) => {
   return doc;
 };
 
-const calcProgress = (docs: any[]) => {
-  const mandatory = docs.filter((d) => d.mandatory !== false);
-  if (mandatory.length === 0) return 100;
-  const ok = mandatory.filter((d) => d.status === "approved" && !isExpired(d)).length;
-  return Math.round((ok / mandatory.length) * 100);
-};
+/** The stored file for an upload, or the refusal to answer with. Shared by documents and certificates. */
+export async function storeComplianceFile(req: Request, clinicianId: string): Promise<{ file: any } | { refused: string }> {
+  const file = (req as any).file;
+  const uploadedAt = new Date().toISOString();
+  if (file?.buffer) {
+    try {
+      const stored = await uploadBufferToStorage({
+        buffer: file.buffer, contentType: file.mimetype, fileName: file.originalname, subfolder: COMPLIANCE_FOLDER,
+      });
+      return { file: { fileUrl: stored.publicUrl, fileName: file.originalname, storagePath: stored.path, bucket: stored.bucket, uploadedAt } };
+    } catch (err: any) {
+      if (err?.name === "FileValidationError") return { refused: err.message };
+      throw err;
+    }
+  }
+  // Direct-to-Blob: the browser sent the file straight to the object store and records its address here.
+  const fileUrl = String(req.body.fileUrl || "").trim();
+  if (!fileUrl) return { file: null };
+  const refused = await fileUrlRefusal(fileUrl, clinicianId, complianceRole((req as any).user) === "clinician");
+  if (refused) return { refused };
+  return { file: { fileUrl, fileName: String(req.body.fileName || "").trim() || "document", storagePath: fileUrl, bucket: "blob", uploadedAt } };
+}
+
+/** A new file starts a new review: the last decision was about the file it replaces. */
+export const NOT_REVIEWED = { approvedBy: null, approvedAt: null, rejectedBy: null, rejectedAt: null, rejectReason: "" };
+
+/** The clinician's document in the URL; answers 404 / 403 itself and returns null when it is not theirs. */
+export async function documentOf(req: Request, res: Response): Promise<any | null> {
+  const doc = await ClinicianComplianceDoc.findById(String(req.params.docId)).lean();
+  if (!doc) { res.status(404).json({ message: "Doc not found" }); return null; }
+  if (String((doc as any).clinician) !== String(req.params.id)) {
+    res.status(403).json({ message: "Doc does not belong to this clinician" });
+    return null;
+  }
+  return doc;
+}
 
 /* ─── LIST */
 export const getCompliance = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    // @ts-ignore
-    const id = await assertClinicianAccess(req, req.params.id);
-
-    const clinician = await Clinician.findById(id).lean();
-    if (!clinician) return res.status(404).json({ message: "Clinician not found" });
-
-    const rows = await ClinicianComplianceDoc.find({ clinician: id }).lean();
+    const rows = await ClinicianComplianceDoc.find({ clinician: String(req.params.id) }).lean();
     const docs = rows.map(computeStatusForRead);
+    docs.sort((a: any, b: any) => String(a.docName || "").localeCompare(String(b.docName || "")));
 
-    // @ts-ignore
-    docs.sort((a, b) => String(a.docName || "").localeCompare(String(b.docName || "")));
-
+    const { percentage } = evaluateCompliance(rows);
     res.json({
-      docs,
-      progress:     calcProgress(docs),
-      progressPct:  calcProgress(docs),
+      docs:         docs.map((d: any) => complianceView(d, (req as any).user)),
+      percentage,
       total:        docs.length,
-      // @ts-ignore
-      expiringSoon: docs.filter((d) => {
+      expiringSoon: docs.filter((d: any) => {
         if (!d.expiryDate) return false;
         const ms = new Date(d.expiryDate).getTime() - Date.now();
         return ms > 0 && ms < 30 * 24 * 60 * 60 * 1000;
@@ -83,94 +95,38 @@ export const getCompliance = async (req: Request, res: Response, next: NextFunct
   }
 };
 
-/* ─── UPSERT (with optional file upload)
-   Review #1 (AUTH 14) — a clinician may upload ONLY their own file + docName/docKey.
-   Client-supplied status / mandatory / expiryDate / uploadedBy are IGNORED for the
-   (non-authorizing) clinician role; the status is forced to "uploaded" and uploadedBy
-   to self. No caller (any role) may set "approved"/"rejected" here — approval/rejection
-   is ONLY via the approve/reject endpoints (management). Body is Zod-validated. */
-const upsertBodySchema = z
-  .object({
-    docName:    z.string().trim().max(200).optional(),
-    docKey:     z.string().trim().max(200).optional(),
-    notes:      z.string().max(2000).optional(),
-    mandatory:  z.union([z.boolean(), z.enum(["true", "false"])]).optional(),
-    expiryDate: z.union([z.string(), z.null()]).optional(),
-    uploadedBy: z.string().max(200).optional(),
-    status:     z.string().max(40).optional(),
-    fileUrl:    z.string().max(2048).optional(),
-    fileName:   z.string().max(400).optional(),
-  })
-  .passthrough();
+/* ─── PERCENTAGE (CMP 05) */
+export const getPercentage = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    res.json(evaluateCompliance(await ClinicianComplianceDoc.find({ clinician: String(req.params.id) }).lean()));
+  } catch (err) {
+    next(err);
+  }
+};
 
+/* ─── UPSERT (with optional file upload)
+   Review #1 (AUTH 14): the status is never taken from the request, so nobody can approve or reject
+   here. A clinician sets only the file, docName, docKey and notes; `mandatory` and `expiryDate` from a
+   clinician are ignored. */
 export const upsertDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const id    = toId(req.params.id);
+    const id    = String(req.params.id);
     const docId = req.params.docId;
-    if (!id) return res.status(400).json({ message: "Invalid clinician id" });
-
-    // Strict ownership check for clinician role (AUTH 14)
-    await assertClinicianAccess(req as any, id);
-
-    const parsed = upsertBodySchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return res.status(400).json({ message: "Invalid compliance document payload", errors: parsed.error.flatten() });
-    }
-
-    const role = String((req as any).user?.role || "");
-    const isClinician = role === "clinician";          // the only non-authorizing role on this route
-    const selfUploader = String((req as any).user?._id || (req as any).user?.id || "clinician");
-
-    const clinician = await Clinician.findById(id).lean();
-    if (!clinician) return res.status(404).json({ message: "Clinician not found" });
+    const body  = req.body;
+    const isClinician = !isComplianceManager((req as any).user);
+    const self = userIdOf((req as any).user);
 
     let existing: any = null;
-    if (docId && docId !== "new") {
+    if (docId !== "new") {
       existing = await ClinicianComplianceDoc.findById(docId).lean();
-      if (existing && String(existing.clinician) !== String(id)) {
+      if (existing && String(existing.clinician) !== id) {
         return res.status(403).json({ message: "Doc does not belong to this clinician" });
       }
     }
 
-    // Optional file upload (multer.single("file"))
-    let fileMeta: any = null;
-    const reqWithFile = req as any;
-    if (reqWithFile.file?.buffer) {
-      try {
-        fileMeta = await uploadBufferToStorage({
-          buffer:      reqWithFile.file.buffer,
-          contentType: reqWithFile.file.mimetype,
-          fileName:    reqWithFile.file.originalname,
-        });
-      } catch (uploadErr: any) {
-        return res.status(500).json({
-          message: "File upload failed",
-          error:   uploadErr.message,
-        });
-      }
-    }
+    const stored = await storeComplianceFile(req, id);
+    if ("refused" in stored) return res.status(400).json({ message: stored.refused });
 
-    const body = { ...req.body };
-
-    // Direct-to-Blob metadata-record path (CLN 04 large-file flow): the client uploaded the file
-    // straight to object storage (above the ~4.5MB serverless body limit) and now records the
-    // returned URL here. Review (F3): only accept a fileUrl that points at a file WE stored
-    // (the object-store host under the blob driver, or our own /uploads mount) — an arbitrary
-    // external URL is rejected, so a document reference can never point off our storage. The
-    // local/dev multipart path is unchanged (body.fileUrl is never sent there).
-    let blobMeta: { fileUrl: string; fileName: string } | null = null;
-    if (!fileMeta && typeof body.fileUrl === "string" && body.fileUrl.trim()) {
-      const candidate = body.fileUrl.trim();
-      if (!isInternallyStoredUrl(candidate)) {
-        return res.status(400).json({ message: "fileUrl must reference an internally-stored file" });
-      }
-      blobMeta = { fileUrl: candidate, fileName: String(body.fileName || "").trim() || "document" };
-    }
-
-    // Review #1: a clinician may set only docName/docKey/notes on their own doc; the
-    // management-only attributes (mandatory, expiryDate, uploadedBy) are IGNORED from a
-    // clinician and taken from the existing record instead. body.status is NEVER honoured
-    // for ANY role (status is derived below), so a clinician cannot self-approve.
     const docData: any = {
       clinician:  id,
       docName:    body.docName ?? existing?.docName ?? "",
@@ -184,26 +140,11 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       expiryDate: isClinician
         ? (existing?.expiryDate ?? null)
         : (body.expiryDate ?? existing?.expiryDate ?? null),
-      uploadedBy: isClinician
-        ? selfUploader
-        : (body.uploadedBy ?? existing?.uploadedBy ?? selfUploader),
+      uploadedBy: stored.file || !existing ? self : existing.uploadedBy,
     };
 
-    if (fileMeta) {
-      docData.fileUrl     = fileMeta.publicUrl;
-      docData.fileName    = reqWithFile.file.originalname;
-      docData.storagePath = fileMeta.path;
-      docData.bucket      = fileMeta.bucket;
-      docData.uploadedAt  = new Date().toISOString();
-      docData.status      = "uploaded";
-    } else if (blobMeta) {
-      // File already stored directly in object storage (direct-to-blob client upload)
-      docData.fileUrl     = blobMeta.fileUrl;
-      docData.fileName    = blobMeta.fileName;
-      docData.storagePath = blobMeta.fileUrl; // for blob, the public URL is the key
-      docData.bucket      = "blob";
-      docData.uploadedAt  = new Date().toISOString();
-      docData.status      = "uploaded";
+    if (stored.file) {
+      Object.assign(docData, stored.file, NOT_REVIEWED, { status: "uploaded" });
     } else if (existing) {
       docData.fileUrl     = existing.fileUrl;
       docData.fileName    = existing.fileName;
@@ -245,111 +186,106 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
 
     await logAudit(req, existing ? "UPDATE_CLINICIAN_COMPLIANCE_DOC" : "CREATE_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
       resourceId: saved._id,
-      detail: `${existing ? "Updated" : "Added"} compliance doc "${saved.docName}" for clinician ${id}${fileMeta ? " (file uploaded)" : ""}`,
+      detail: `${existing ? "Updated" : "Added"} compliance doc "${saved.docName}" for clinician ${id}${stored.file ? " (file uploaded)" : ""}`,
       before: safeJson(existing),
       after:  safeJson(saved),
     });
 
     await recalcCompliancePercentage(id); // CLN 04 — live % recalc on every upload
-    res.json({ doc: saved });
+    res.json({ doc: complianceView(saved, (req as any).user) });
   } catch (err) {
     next(err);
   }
 };
 
-/* ─── APPROVE */
-export const approveDoc = async (req: Request, res: Response, next: NextFunction) => {
+/** The reviewed part of a document or certificate, for the audit entry. */
+export const reviewState = (r: any) => ({
+  status: r.status, expiryDate: r.expiryDate, approvedBy: r.approvedBy, approvedAt: r.approvedAt,
+  rejectedBy: r.rejectedBy, rejectedAt: r.rejectedAt, rejectReason: r.rejectReason,
+});
+
+/** What a decision changes on a document or certificate. */
+export const decision = (req: Request, status: "approved" | "rejected") => {
+  const by = userIdOf((req as any).user);
+  const at = new Date().toISOString();
+  return status === "approved"
+    ? { ...NOT_REVIEWED, status, approvedBy: by, approvedAt: at }
+    : { ...NOT_REVIEWED, status, rejectedBy: by, rejectedAt: at, rejectReason: req.body.reason };
+};
+
+/* ─── APPROVE / REJECT */
+const reviewDoc = (status: "approved" | "rejected") => async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const id    = toId(req.params.id);
-    const docId = toId(req.params.docId);
-    if (!id || !docId) return res.status(400).json({ message: "Invalid id" });
+    const id = String(req.params.id);
+    const existing = await documentOf(req, res);
+    if (!existing) return;
 
-    const existing = await ClinicianComplianceDoc.findById(docId).lean();
-    if (!existing) return res.status(404).json({ message: "Doc not found" });
-    if (String(existing.clinician) !== String(id))
-      return res.status(403).json({ message: "Doc does not belong to this clinician" });
+    const updated: any = await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, decision(req, status), { new: true });
 
-    const reqUser = (req as any).user;
-    const updated = await ClinicianComplianceDoc.findByIdAndUpdate(
-      docId,
-      {
-        status:       "approved",
-        approvedBy:   reqUser?._id || null,
-        approvedAt:   new Date().toISOString(),
-        rejectedBy:   null,
-        rejectedAt:   null,
-        rejectReason: "",
-      },
-      { new: true }
-    );
-
-    await logAudit(req, "APPROVE_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
-      resourceId: docId,
-      detail: `Approved "${existing.docName}" for clinician ${id}`,
-      before: { status: existing.status },
-      after:  { status: "approved" },
+    const approved = status === "approved";
+    await logAudit(req, approved ? "APPROVE_CLINICIAN_COMPLIANCE_DOC" : "REJECT_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
+      resourceId: existing._id,
+      clinician_id: id,
+      detail: `${approved ? "Approved" : "Rejected"} "${existing.docName}" for clinician ${id}${approved ? "" : ` — reason: ${req.body.reason}`}`,
+      before: reviewState(existing),
+      after:  reviewState(updated),
     });
 
-    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on approve
-    res.json({ doc: updated });
+    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on every decision
+    res.json({ doc: complianceView(updated, (req as any).user) });
   } catch (err) {
     next(err);
   }
 };
+export const approveDoc = reviewDoc("approved");
+export const rejectDoc  = reviewDoc("rejected");
 
-/* ─── REJECT */
-export const rejectDoc = async (req: Request, res: Response, next: NextFunction) => {
+/* ─── DELETE (super_admin only, section 10 pt15). Its certificates and their files go with it. */
+export const deleteDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const id    = toId(req.params.id);
-    const docId = toId(req.params.docId);
-    if (!id || !docId) return res.status(400).json({ message: "Invalid id" });
+    const id = String(req.params.id);
+    const existing = await documentOf(req, res);
+    if (!existing) return;
+    const certificates = await ComplianceCertificate.find({ document: existing._id }).lean();
 
-    const existing = await ClinicianComplianceDoc.findById(docId).lean();
-    if (!existing) return res.status(404).json({ message: "Doc not found" });
-    if (String(existing.clinician) !== String(id))
-      return res.status(403).json({ message: "Doc does not belong to this clinician" });
-
-    const reason = String(req.body?.reason || "").trim();
-
-    const reqUser = (req as any).user;
-    const updated = await ClinicianComplianceDoc.findByIdAndUpdate(
-      docId,
-      {
-        status:       "rejected",
-        rejectedBy:   reqUser?._id || null,
-        rejectedAt:   new Date().toISOString(),
-        rejectReason: reason,
-        approvedBy:   null,
-        approvedAt:   null,
-      },
-      { new: true }
-    );
-
-    await logAudit(req, "REJECT_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
-      resourceId: docId,
-      detail: `Rejected "${existing.docName}" for clinician ${id}${reason ? ` — reason: ${reason}` : ""}`,
-      before: { status: existing.status },
-      after:  { status: "rejected", rejectReason: reason },
+    await ClinicianComplianceDoc.findByIdAndDelete(existing._id);
+    await logAudit(req, "DELETE_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
+      resourceId: existing._id,
+      clinician_id: id,
+      detail: `Deleted compliance doc "${existing.docName}" of clinician ${id}`,
+      before: safeJson({ ...existing, certificates }),
+      after:  null,
     });
+    for (const record of [existing, ...certificates]) await removeStoredFile(record);
 
-    await recalcCompliancePercentage(id); // CLN 04 — live % recalc on reject
-    res.json({ doc: updated });
+    await recalcCompliancePercentage(id);
+    res.json({ message: "Document deleted" });
   } catch (err) {
     next(err);
   }
 };
+
+/** The record is gone already, so a file that cannot be removed is reported and does not fail the request. */
+export async function removeStoredFile(record: any): Promise<void> {
+  const stored = storedPathOf(record);
+  if (!stored || await fileInUse(stored)) return; // another record still points at the same file
+  try {
+    await storageService.deleteFile(stored);
+  } catch (err: any) {
+    console.error("[compliance] a deleted document's file could not be removed:", err.message);
+  }
+}
 
 /* ─── DIRECT-TO-BLOB CLIENT UPLOAD TOKEN ──────────────────────────────────
-   POST /api/clinicians/:id/compliance/blob-upload-token
+   POST /api/v1/compliance/clinicians/:id/documents/blob-upload-token
 
    Supports the large-file path (files above the ~4.5MB serverless body limit):
    the browser uploads straight to Vercel Blob, then records the returned URL
-   via PATCH /:id/compliance/:docId (metadata-record path in upsertDoc).
+   via PATCH /clinicians/:id/documents/:docId (metadata-record path in upsertDoc).
 
    Only active when STORAGE_DRIVER=blob; otherwise returns 409 so the client
    falls back to the existing multipart (Multer) upload — local/dev unchanged.
-   RBAC + own-record are enforced by the route middleware (verifyToken +
-   allowRoles + requireClinicianSelf).
+   RBAC + own-record are enforced by the route middleware.
 ─────────────────────────────────────────────────────────────────────────── */
 // Allowed content types for compliance uploads (aligned with detectFileSignature)
 const BLOB_ALLOWED_CONTENT_TYPES = [
@@ -412,7 +348,7 @@ export const blobUploadToken = async (req: Request, res: Response, next: NextFun
 };
 
 /* ─── GET COMPLIANCE GROUPS ───────────────────────────────────────────────
-   GET /api/clinicians/:id/compliance-groups
+   GET /api/v1/compliance/clinicians/:id/groups
 ─────────────────────────────────────────────────────────────────────────── */
 export const getClinicianComplianceGroups = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -446,6 +382,7 @@ export const getClinicianComplianceGroups = async (req: Request, res: Response, 
       .lean();
 
     const existingDocs = await ClinicianComplianceDoc.find({ clinician: id }).lean();
+    const canOpenFiles = COMPLIANCE_FILE_ROLES.includes(complianceRole((req as any).user));
 
     const docByDocId = new Map(existingDocs.map((d: any) => [String(d.docKey || ""), d]));
     const docByName  = new Map(existingDocs.map((d: any) => [String(d.docName || "").toLowerCase(), d]));
@@ -473,16 +410,13 @@ export const getClinicianComplianceGroups = async (req: Request, res: Response, 
             clinicianCanUpload: doc.clinicianCanUpload ?? false,
             visibleToClinician: doc.visibleToClinician !== false,
             status,
-            // @ts-ignore
-            fileUrl:      existing?.fileUrl      || null,
-            // @ts-ignore
-            fileName:     existing?.fileName     || null,
-            // @ts-ignore
-            uploadedAt:   existing?.uploadedAt   || null,
-            // @ts-ignore
-            expiryDate:   existing?.expiryDate   || null,
-            // @ts-ignore
-            rejectReason: existing?.rejectReason || null,
+            expiryDate:   (existing as any)?.expiryDate || null,
+            ...(canOpenFiles && {
+              fileName:     (existing as any)?.fileName     || null,
+              uploadedAt:   (existing as any)?.uploadedAt   || null,
+              rejectReason: (existing as any)?.rejectReason || null,
+              hasFile:      Boolean((existing as any)?.fileUrl),
+            }),
             // @ts-ignore
             docId:        existing?._id ? String(existing._id) : null,
           };
@@ -517,7 +451,7 @@ export const getClinicianComplianceGroups = async (req: Request, res: Response, 
 };
 
 /* ─── ASSIGN COMPLIANCE GROUPS ────────────────────────────────────────────
-   PUT /api/clinicians/:id/compliance-groups
+   PUT /api/v1/compliance/clinicians/:id/groups
    Body: { groupIds: string[] }
    FIXED: string vs ObjectId mismatch — ab String comparison se validate hota hai
 ─────────────────────────────────────────────────────────────────────────── */
