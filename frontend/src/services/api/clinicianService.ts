@@ -1,6 +1,7 @@
 import apiClient from "./client";
 import { AxiosResponse } from "axios";
 import { upload as vercelBlobUpload } from "@vercel/blob/client";
+import type { BulkDraft } from "../../lib/complianceBulk";
 
 const base = "/clinicians";
 /** A clinician's compliance documents (Module 06). */
@@ -38,13 +39,10 @@ export const bindDefaultBlobUploader = (): void => {
 bindDefaultBlobUploader();
 
 /**
- * Sends a compliance file: straight to the object store when the backend has one, with its address in the
- * request, and otherwise in the request itself. `send` makes the request that records it.
+ * Sends a compliance file straight to the object store when the backend has one. Returns its address, or null
+ * when the file must go in the request itself.
  */
-const sendComplianceFile = async (
-  id: string | number, docId: string | number | null, file: File, meta: Record<string, unknown>,
-  send: (body: FormData | Record<string, unknown>) => Promise<AxiosResponse>
-): Promise<AxiosResponse> => {
+const sendToObjectStore = async (id: string | number, docId: string | number | null, file: File): Promise<string | null> => {
   // 1) Ask the backend whether direct-to-blob is enabled (also validates type/size).
   let blobMode = false;
   try {
@@ -55,28 +53,42 @@ const sendComplianceFile = async (
   } catch {
     blobMode = false; // 409 (not enabled) or any precheck error → multipart fallback
   }
+  if (!blobMode || !_blobUpload) return null;
 
-  // 2) Blob mode + a wired uploader → upload straight to Blob, then record the URL as metadata.
-  if (blobMode && _blobUpload) {
-    try {
-      const result = await _blobUpload(file.name, file, {
-        access: "public",
-        contentType: file.type,
-        handleUploadUrl: `${apiClient.defaults.baseURL || ""}${complianceOf(id)}/documents/blob-upload-token`,
-        clientPayload: JSON.stringify({ docId: docId ?? null }),
-      });
-      return send({ ...meta, fileUrl: result.url, fileName: file.name });
-    } catch {
-      // fall through to multipart so an upload never silently breaks
-    }
+  // 2) Blob mode + a wired uploader → upload straight to Blob.
+  try {
+    const result = await _blobUpload(file.name, file, {
+      access: "public",
+      contentType: file.type,
+      handleUploadUrl: `${apiClient.defaults.baseURL || ""}${complianceOf(id)}/documents/blob-upload-token`,
+      clientPayload: JSON.stringify({ docId: docId ?? null }),
+    });
+    return result.url;
+  } catch {
+    return null; // multipart, so an upload never silently breaks
   }
+};
 
-  // 3) Default path (local/dev, small files, any fallback): existing multipart upload.
+/** Sends a compliance file, with its address or the file itself in the request that `send` makes to record it. */
+const sendComplianceFile = async (
+  id: string | number, docId: string | number | null, file: File, meta: Record<string, unknown>,
+  send: (body: FormData | Record<string, unknown>) => Promise<AxiosResponse>
+): Promise<AxiosResponse> => {
+  const fileUrl = await sendToObjectStore(id, docId, file);
+  if (fileUrl) return send({ ...meta, fileUrl, fileName: file.name });
+
+  // Default path (local/dev, small files, any fallback): existing multipart upload.
   const fd = new FormData();
   fd.append("file", file);
   Object.entries(meta).forEach(([k, v]) => { if (v !== undefined && v !== null) fd.append(k, String(v)); });
   return send(fd);
 };
+
+/** Files of a bulk upload that are in the object store already, so that a corrected upload does not send them again. */
+const inObjectStore = new WeakMap<File, string>();
+
+const bulkRows = (drafts: BulkDraft[]) => drafts.map(({ file, clinicianId, catalogueId, certificateName, expiryDate }) =>
+  ({ clinicianId, catalogueId, certificateName, expiryDate: expiryDate || null, fileName: file.name, size: file.size }));
 
 export const clinicianService = {
   /* ── Step 5: availability / cover search / access / combined leave ── */
@@ -145,6 +157,29 @@ export const clinicianService = {
     apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/approve`, { expiryDate }),
   rejectCertificate: (id: string, docId: string, certificateId: string, reason: string): Promise<AxiosResponse> =>
     apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/reject`, { reason }),
+
+  /* ── Bulk upload (CMP 03) and the chase list (CMP 12) ── */
+  getComplianceClinicians: (): Promise<AxiosResponse> => apiClient.get("/v1/compliance/clinicians"),
+  getComplianceChaseList: (): Promise<AxiosResponse> => apiClient.get("/v1/compliance/chase-list"),
+  previewBulkUpload: (drafts: BulkDraft[]): Promise<AxiosResponse> =>
+    apiClient.post("/v1/compliance/bulk-upload/preview", { documents: bulkRows(drafts) }),
+  /** One request saves all rows. The files go with it in the order of the rows, unless all are in the object store. */
+  saveBulkUpload: async (drafts: BulkDraft[]): Promise<AxiosResponse> => {
+    const url = "/v1/compliance/bulk-upload";
+    const documents = bulkRows(drafts);
+    const addresses: string[] = [];
+    for (const { file, clinicianId } of drafts) {
+      const address = inObjectStore.get(file) ?? await sendToObjectStore(clinicianId, null, file);
+      if (!address) break;
+      inObjectStore.set(file, address);
+      addresses.push(address);
+    }
+    if (addresses.length === drafts.length) return apiClient.post(url, { documents: documents.map((d, i) => ({ ...d, fileUrl: addresses[i] })) });
+    const fd = new FormData();
+    fd.append("documents", JSON.stringify(documents));
+    drafts.forEach(({ file }) => fd.append("files", file));
+    return apiClient.post(url, fd, { headers: { "Content-Type": "multipart/form-data" } });
+  },
 
   /** Opens the file of a document in a new tab, through a link made for this user that works for a short time. */
   openComplianceFile: async (id: string | number, docId: string | number, certificateId?: string): Promise<void> => {

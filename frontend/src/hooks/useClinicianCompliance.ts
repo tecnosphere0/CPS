@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, UseQueryResult, UseMutationResult } from "@tanstack/react-query";
 import { clinicianService } from "../services/api";
 import { QK } from "../lib/queryKeys";
+import type { BulkDraft, PlannedRow } from "../lib/complianceBulk";
 
 export interface ComplianceData {
   [key: string]: any;
@@ -41,6 +42,39 @@ export const useApproveClinicianDoc = (id: string) =>
 
 export const useRejectClinicianDoc = (id: string) =>
   useComplianceMutation<{ docId: string; reason: string }>(id, ({ docId, reason }) => clinicianService.rejectComplianceDoc(id, docId, reason));
+
+/* ── Bulk upload (CMP 03) and the chase list (CMP 12) ── */
+/** The active clinicians, each with their percentage. */
+export const useComplianceClinicians = (): UseQueryResult<any[], Error> =>
+  useQuery<any[], Error>({
+    queryKey: QK.COMPLIANCE_CLINICIANS,
+    queryFn:  () => clinicianService.getComplianceClinicians().then((r: { data: any }) => r.data.clinicians),
+  });
+
+export interface ChasedDocument {
+  docId: string; catalogueId: string; document: string; status: string; expiryDate: string | null;
+  clinicianId: string; clinicianName: string; clinicianType: string; opsLeadName: string;
+}
+
+export const useComplianceChaseList = (): UseQueryResult<ChasedDocument[], Error> =>
+  useQuery<ChasedDocument[], Error>({
+    queryKey: QK.COMPLIANCE_CHASE_LIST,
+    queryFn:  () => clinicianService.getComplianceChaseList().then((r: { data: any }) => r.data.documents),
+  });
+
+export const usePreviewBulkUpload = () =>
+  useMutation<{ ready: boolean; rows: PlannedRow[] }, Error, BulkDraft[]>({
+    mutationFn: (drafts) => clinicianService.previewBulkUpload(drafts).then((r) => r.data),
+  });
+
+export const useSaveBulkUpload = () => {
+  const qc = useQueryClient();
+  return useMutation<{ saved: number; clinicians: number }, Error, BulkDraft[]>({
+    mutationFn: (drafts) => clinicianService.saveBulkUpload(drafts).then((r) => r.data),
+    // Covers the clinicians, their documents and the chase list: their keys all start with this one.
+    onSuccess: () => qc.invalidateQueries({ queryKey: QK.CLINICIANS }),
+  });
+};
 
 /* ── Certificates under a document (CMP 04) ── */
 export const useCertificates = (id: string, docId?: string | null): UseQueryResult<any[], Error> =>

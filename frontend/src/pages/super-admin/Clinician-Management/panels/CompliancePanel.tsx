@@ -268,6 +268,7 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
                                   {[
                                     doc.uploadedAt ? `Uploaded ${fmtDate(doc.uploadedAt)}` : doc.status === "missing" && "Not uploaded",
                                     doc.expiryDate && `${doc.status === "expired" ? "Expired" : "Expires"} ${fmtDate(doc.expiryDate)}`,
+                                    doc.noFileOnRecord && "No file on record",
                                     doc.renewal?.status === "uploaded" && "A renewal is waiting for review",
                                     doc.renewal?.status === "rejected" && "The renewal was rejected",
                                   ].filter(Boolean).join(" · ")}

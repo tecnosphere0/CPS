@@ -19,6 +19,8 @@ export interface ComplianceRow {
   expiryDate?: string | null;
   docId?: string | null;
   hasFile?: boolean;
+  /** Imported from the tracker: it counts, and its file is still to be collected (CMP 12). */
+  noFileOnRecord?: boolean;
   fileName?: string | null;
   uploadedAt?: string | null;
   rejectReason?: string | null;

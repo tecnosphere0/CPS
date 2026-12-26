@@ -35,6 +35,7 @@ const NotificationsPage = lazy(() => import("../pages/super-admin/NotificationsP
 // ── Module 2 — Compliance
 const ComplianceDocumentsListPage = lazy(() => import("../pages/super-admin/client-managemnet/ComplianceDocumentsListPage"));
 const ComplianceDocumentDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/ComplianceDocumentDetailPage"));
+const ComplianceBulkUploadPage = lazy(() => import("../pages/super-admin/Clinician-Management/ComplianceBulkUploadPage"));
 const ComplianceGroupsPage = lazy(() => import("../pages/super-admin/client-managemnet/CompliancePanel"));
 const DocumentGroupDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/DocumentGroupDetailPage"));
 
@@ -167,6 +168,8 @@ const AppRouter = () => (
       element={<P roles={["super_admin", "compliance_training"]}><ComplianceDocumentsListPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/documents/:id"
       element={<P roles={["super_admin", "compliance_training"]}><ComplianceDocumentDetailPage /></P>} />
+    <Route path="/dashboard/super-admin/compliance/bulk-upload"
+      element={<P roles={["super_admin", "compliance_training"]}><ComplianceBulkUploadPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/groups"
       element={<P roles={["super_admin", "compliance_training", "ops_manager"]}><ComplianceGroupsPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/groups/:id"

@@ -65,6 +65,7 @@ export const sidebarConfig: SidebarConfigType = {
         },
         { icon: "FileText", label: "Compliance Documents", path: "/dashboard/super-admin/compliance/documents" },
         { icon: "Layers",   label: "Compliance Groups",    path: "/dashboard/super-admin/compliance/groups"    },
+        { icon: "Upload",   label: "Compliance Bulk Upload", path: "/dashboard/super-admin/compliance/bulk-upload" },
         
       ],
     },
@@ -493,6 +494,7 @@ sidebarConfig.compliance_training = [
     items: [
       { icon: "FileText", label: "Compliance Documents", path: "/dashboard/super-admin/compliance/documents" },
       { icon: "Layers",   label: "Compliance Groups",    path: "/dashboard/super-admin/compliance/groups"    },
+      { icon: "Upload",   label: "Compliance Bulk Upload", path: "/dashboard/super-admin/compliance/bulk-upload" },
     ],
   },
 ];

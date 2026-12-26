@@ -65,6 +65,8 @@ export const QK = {
   CLINICIANS:                   ["clinicians"] as QueryKeyArray,
   CLINICIAN:                    (id: string | number) => ["clinicians", id] as QueryKeyArray,
   CLINICIAN_COMPLIANCE:         (id: string | number) => ["clinicians", id, "compliance"] as QueryKeyArray,
+  COMPLIANCE_CLINICIANS:        ["clinicians", "compliance-list"] as QueryKeyArray,
+  COMPLIANCE_CHASE_LIST:        ["clinicians", "compliance-chase-list"] as QueryKeyArray,
   CLINICIAN_LEAVE:              (id: string | number) => ["clinicians", id, "leave"] as QueryKeyArray,
   CLINICIAN_SUPERVISION:        (id: string | number) => ["clinicians", id, "supervision"] as QueryKeyArray,
   CLINICIAN_CPPE:               (id: string | number) => ["clinicians", id, "cppe"] as QueryKeyArray,
