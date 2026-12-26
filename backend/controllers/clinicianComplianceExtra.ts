@@ -17,6 +17,7 @@ import {
 import { basicInfoReminders, gphcExpiryAlerts } from "../lib/clinicianBasicInfo.js";
 import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
 import { isInternallyStoredUrl } from "../services/storageService.js";
+import { toDateColumn } from "../lib/tableStore.js";
 
 /** Bulk upload by compliance_training: JSON documents[] each linked to its clinician. */
 export const bulkUploadCompliance = async (req: Request, res: Response) => {
@@ -39,13 +40,17 @@ export const bulkUploadCompliance = async (req: Request, res: Response) => {
         continue;
       }
 
+      let expiryDate: string | null;
+      try { expiryDate = toDateColumn(it.expiryDate, "expiryDate"); }
+      catch (e: any) { results.push({ ok: false, reason: e.message, clinicianId, docName: it.docName }); continue; }
+
       const doc = await (ClinicianComplianceDoc as any).create({
         clinician:  clinicianId,
         docName:    it.docName,
         docKey:     it.docKey || "",
         fileUrl:    it.fileUrl || "",
         fileName:   it.fileName || "",
-        expiryDate: it.expiryDate || null,
+        expiryDate,
         mandatory:  it.mandatory !== false,
         status:     it.fileUrl ? "uploaded" : "missing",
         uploadedBy: "ops",

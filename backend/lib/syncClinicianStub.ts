@@ -22,6 +22,7 @@ export interface ClinicianData {
 /**
  * Keep SQL `clinicians` stub table in sync with app_records Clinician profile
  * so JOINs and admin reports stay consistent with Supabase PostgreSQL.
+ * A user, ops lead or supervisor that is not in `users` is left empty: the columns refer to that table.
  */
 export async function syncClinicianStub(clinician: ClinicianData = {}): Promise<void> {
   const id = clinician._id || clinician.id;
@@ -53,8 +54,8 @@ export async function syncClinicianStub(clinician: ClinicianData = {}): Promise<
        ops_lead_id, supervisor_id, leave_balances
      ) VALUES (
        $1, $2, $3, $4, $5,
-       $6, $7, $8::date, $9::date,
-       $10, $11, $12::jsonb
+       (SELECT id FROM users WHERE id::text = $6), $7, $8::date, $9::date,
+       (SELECT id FROM users WHERE id::text = $10), (SELECT id FROM users WHERE id::text = $11), $12::jsonb
      )
      ON CONFLICT (id) DO UPDATE SET
        full_name       = EXCLUDED.full_name,

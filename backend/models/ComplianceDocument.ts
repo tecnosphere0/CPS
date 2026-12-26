@@ -1,7 +1,10 @@
 import { createModel } from "../lib/model.js";
+import { createTableStore } from "../lib/tableStore.js";
+import { applicableToOf, requiredForFrom } from "../config/complianceCatalogue.js";
 
 /**
- * ComplianceDocument model
+ * ComplianceDocument model: the catalogue of clinician documents (CMP 01).
+ * Stored in the table `compliance_catalogue`.
  *
  * UPDATED (Apr 2026):
  *   - Added: defaultReminderDays  (was in seed but missing from model)
@@ -11,8 +14,37 @@ import { createModel } from "../lib/model.js";
  *   - Kept:  all existing fields unchanged
  */
 
+const store = createTableStore({
+  table: "compliance_catalogue",
+  columns: [
+    { field: "name",                column: "name",                  type: "text", notNull: true },
+    { field: "aliases",             column: "aliases",               type: "array", notNull: true },
+    { field: "description",         column: "description",           type: "text", notNull: true },
+    { field: "category",            column: "category",              type: "text", notNull: true },
+    { field: "requiredFor",         column: "required_for",          type: "array", notNull: true },
+    { field: "preStartRequired",    column: "pre_start_required",    type: "boolean", notNull: true },
+    { field: "expirable",           column: "expires",               type: "boolean" },
+    { field: "defaultExpiryDays",   column: "default_validity_days", type: "integer" },
+    { field: "defaultReminderDays", column: "default_reminder_days", type: "integer" },
+    { field: "reminderDays",        column: "reminder_days",         type: "array", notNull: true },
+    { field: "displayOrder",        column: "display_order",         type: "integer", notNull: true },
+    { field: "active",              column: "active",                type: "boolean", notNull: true },
+    { field: "autoSendOnBooking",   column: "auto_send_on_booking",  type: "boolean", notNull: true },
+    { field: "clinicianCanUpload",  column: "clinician_can_upload",  type: "boolean", notNull: true },
+    { field: "visibleToClinician",  column: "visible_to_clinician",  type: "boolean", notNull: true },
+    { field: "templateFileUrl",     column: "template_file_url",     type: "text", notNull: true },
+    { field: "templateFileName",    column: "template_file_name",    type: "text", notNull: true },
+    { field: "notes",               column: "notes",                 type: "text", notNull: true },
+    { field: "createdBy",           column: "created_by",            type: "userRef" },
+    { field: "updatedBy",           column: "updated_by",            type: "userRef" },
+  ],
+  read: (record) => ({ ...record, mandatory: record.requiredFor.length > 0, applicableTo: applicableToOf(record.requiredFor) }),
+  write: (record) => ({ ...record, requiredFor: record.requiredFor ?? requiredForFrom(record) }),
+});
+
 const ComplianceDocument = createModel({
   modelName: "ComplianceDocument",
+  store,
   defaults: {
     // ── Core ───────────────────────────────────────────────
     name:        "",
@@ -20,16 +52,17 @@ const ComplianceDocument = createModel({
 
     // ── Categorisation ─────────────────────────────────────
     category:     "other",       // "identity" | "dbs" | "insurance" | "training" | "clinical" | "other"
-    applicableTo: ["Clinician"], // ["Clinician"] | ["PCN"] | ["Practice"] | ["All"]
+    aliases:      [],            // other names the same document is stored under
+    // Who must hold it: `requiredFor` (technician | ip | pharmacist; empty = optional). `mandatory`
+    // and `applicableTo` are worked out from it (config/complianceCatalogue.ts).
     displayOrder: 0,
 
     // ── Rules ──────────────────────────────────────────────
-    mandatory:        true,
-    expirable:        false,
+    expirable:        null,      // null = not decided yet (section 10 pt22)
     active:           true,
 
     // ── Expiry & reminders ─────────────────────────────────
-    defaultExpiryDays:  365,
+    defaultExpiryDays:  null,    // no assumed validity (section 10 pt22)
     defaultReminderDays: 28,     // NEW: was in seed but missing from model
     reminderDays:       [30, 14, 7, 0],
 

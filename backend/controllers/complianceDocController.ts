@@ -30,11 +30,20 @@
 
 import { Request, Response, NextFunction } from "express";
 import ComplianceDocument from "../models/ComplianceDocument.js";
+import { requiredForFrom } from "../config/complianceCatalogue.js";
 import DocumentGroup      from "../models/DocumentGroup.js";
 
 /* ══════════════════════════════════════════════
    COMPLIANCE DOCUMENTS
 ══════════════════════════════════════════════ */
+
+/** Answers a request the catalogue refuses: a bad value (400) or a name already in use (409). */
+function sendCatalogueError(err: any, res: Response): boolean {
+  if (err?.code === "23505") res.status(409).json({ message: "A document with this name already exists" });
+  else if (err?.statusCode === 400) res.status(400).json({ message: err.message });
+  else return false;
+  return true;
+}
 
 /**
  * GET /api/compliance/documents
@@ -136,7 +145,7 @@ export const getComplianceDocById = async (req: Request, res: Response, next: Ne
 export const createComplianceDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
-      name, description, category, applicableTo, displayOrder,
+      name, description, category, requiredFor, applicableTo, displayOrder,
       mandatory, expirable, active,
       defaultExpiryDays, reminderDays,
       autoSendOnBooking, preStartRequired,
@@ -157,12 +166,11 @@ export const createComplianceDoc = async (req: Request, res: Response, next: Nex
       name:              name.trim(),
       description:       description?.trim() || "",
       category:          category          ?? "other",
-      applicableTo:      applicableTo      ?? ["Clinician"],
+      requiredFor:       requiredForFrom({ requiredFor, applicableTo, mandatory }),
       displayOrder:      displayOrder      ?? 0,
-      mandatory:         mandatory         ?? true,
-      expirable:         expirable         ?? false,
+      expirable:         expirable         ?? null,
       active:            active            ?? true,
-      defaultExpiryDays: defaultExpiryDays ?? 365,
+      defaultExpiryDays: defaultExpiryDays ?? null,
       reminderDays:      Array.isArray(reminderDays) ? reminderDays : [30, 14, 7, 0],
       autoSendOnBooking: autoSendOnBooking ?? false,
       preStartRequired:  preStartRequired  ?? false,
@@ -178,6 +186,7 @@ export const createComplianceDoc = async (req: Request, res: Response, next: Nex
 
     res.status(201).json({ doc, message: "Compliance document created" });
   } catch (err: any) {
+    if (sendCatalogueError(err, res)) return;
     console.error("createComplianceDoc ERROR:", err.message);
     res.status(500).json({ message: "Failed to create document" });
   }
@@ -191,7 +200,7 @@ export const createComplianceDoc = async (req: Request, res: Response, next: Nex
 export const updateComplianceDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
-      name, description, category, applicableTo, displayOrder,
+      name, description, category, requiredFor, applicableTo, displayOrder,
       mandatory, expirable, active,
       defaultExpiryDays, reminderDays,
       autoSendOnBooking, preStartRequired,
@@ -203,13 +212,15 @@ export const updateComplianceDoc = async (req: Request, res: Response, next: Nex
       notes,
     } = req.body;
 
+    const existing: any = await ComplianceDocument.findById(req.params.id).lean();
+    if (!existing) return res.status(404).json({ message: "Document not found" });
+
     const updateFields = {
       ...(name                !== undefined && { name: name.trim() }),
       ...(description         !== undefined && { description: description.trim() }),
       ...(category            !== undefined && { category }),
-      ...(applicableTo        !== undefined && { applicableTo }),
+      requiredFor: requiredForFrom({ requiredFor, applicableTo, mandatory }, existing.requiredFor),
       ...(displayOrder        !== undefined && { displayOrder }),
-      ...(mandatory           !== undefined && { mandatory }),
       ...(expirable           !== undefined && { expirable }),
       ...(active              !== undefined && { active }),
       ...(defaultExpiryDays   !== undefined && { defaultExpiryDays }),
@@ -234,6 +245,7 @@ export const updateComplianceDoc = async (req: Request, res: Response, next: Nex
 
     res.json({ doc, message: "Document updated" });
   } catch (err: any) {
+    if (sendCatalogueError(err, res)) return;
     console.error("updateComplianceDoc ERROR:", err.message);
     res.status(500).json({ message: "Failed to update document" });
   }

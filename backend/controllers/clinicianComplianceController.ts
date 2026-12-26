@@ -230,6 +230,12 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       docData.status = "missing";
     }
 
+    // A document that is now for something else is linked to the catalogue again when it is saved.
+    const sameType = existing && docData.docName === existing.docName && docData.docKey === existing.docKey;
+    docData.catalogueId = sameType ? existing.catalogueId : null;
+    // A key that only repeats the old link does not outlive the old name.
+    if (existing && docData.docName !== existing.docName && body.docKey === undefined && existing.docKey === existing.catalogueId) docData.docKey = "";
+
     let saved;
     if (existing) {
       saved = await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, docData, { new: true });
