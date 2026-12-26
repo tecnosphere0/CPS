@@ -811,7 +811,11 @@ export const systemAccessItemSchema = z.object({
 });
 export const systemAccessArray = z.array(systemAccessItemSchema);
 
+/** Module 05 §10 pt5 — PCN, GP or EA: the service code of cover at this practice. "" clears it. */
+const practiceType = orNone(z.enum(SERVICE_CODES));
+
 export const createPracticeSchema = z.object({
+  practiceType,
   name: z.string().trim().min(1, "Practice name is required").max(255),
   systemAccess: systemAccessArray.optional(),
   systemAccessNotes: z.string().trim().max(2000).optional(),
@@ -838,6 +842,7 @@ export const createPracticeSchema = z.object({
 });
 
 export const updatePracticeSchema = z.object({
+  practiceType,
   name: z.string().trim().max(255).optional(),
   systemAccess: systemAccessArray.optional(),
   systemAccessNotes: z.string().trim().max(2000).optional(),
