@@ -11,6 +11,7 @@ import { fetchShiftCountsByClinician } from "../lib/shiftCounts.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 import { runDailyGapDetection } from "../services/rotaGapService.js";
 import { syncLeaveToRota } from "../controllers/leaveController.js";
+import Clinician from "../models/Clinician.js";
 import Contract from "../models/Contract.js";
 import CoverRequest from "../models/CoverRequest.js";
 import Gap from "../models/Gap.js";
@@ -30,7 +31,7 @@ if (!testPassword) throw new Error("TEST_PASSWORD environment variable is requir
 const idOf = (e: any) => String(e?._id ?? e?.id ?? "");
 
 describe("Module 05 / Step 1 — rota data model", () => {
-  let sa = "", clinToken = "", opsId = "", clinicianId = "", pcnId = "", practiceId = "", directId = "";
+  let sa = "", clinToken = "", opsId = "", clinicianId = "", pcnId = "", practiceId = "", directId = "", coverA = "", coverB = "";
   const today = londonToday();
   const auth = (r: any, t = sa) => r.set("Authorization", `Bearer ${t}`);
 
@@ -44,8 +45,9 @@ describe("Module 05 / Step 1 — rota data model", () => {
     opsId = (await user("ops_manager"))!.id;
     clinicianId = (await user("clinician"))!.id;
     pcnId = idOf(await (PCN as any).create({ name: "Rota PCN", isActive: true }));
-    practiceId = idOf(await (Practice as any).create({ name: "Rota Practice", pcn: pcnId }));
+    practiceId = idOf(await (Practice as any).create({ name: "Rota Practice", pcn: pcnId, practiceType: "PCN" }));
     directId = idOf(await (Practice as any).create({ name: "Direct Surgery" }));
+    [coverA, coverB] = [idOf(await (Clinician as any).create({ fullName: "Cover A" })), idOf(await (Clinician as any).create({ fullName: "Cover B" }))];
     await (Contract as any).create({
       title: "Rota contract", clientType: "PCN", client: pcnId, contractType: "ARRS", status: "active",
       startDate: "2026-01-01", responsibleOpsManager: opsId, isActive: true,
@@ -260,7 +262,7 @@ describe("Module 05 / Step 1 — rota data model", () => {
       expect(listed.body.data.requests[0]).toMatchObject({ shift_id: id, date: at, practice_name: "Rota Practice", hours_needed: 8, status: "open" });
     });
 
-    const assign = (gapId: string) => auth(request(app).post("/api/v1/rota/cover")).send({ gapId, clinicianId });
+    const assign = (gapId: string, who = clinicianId) => auth(request(app).post("/api/v1/rota/cover")).send({ gapId, clinicianId: who });
 
     it("assigning cover books the shift, links it to the gap and closes the request", async () => {
       const gapShift = await shift({ clinician_id: null, status: "gap", date: addDays(today, 3) });
@@ -294,30 +296,30 @@ describe("Module 05 / Step 1 — rota data model", () => {
     it("cover can be assigned for a sick shift, once, and the sickness stays on the rota (§10 pt4)", async () => {
       const s = await shift({ date: addDays(today, 3), status: "sick" });
       const gap: any = await recordGap(s);
-      expect((await assign(s.id)).status).toBe(201);
+      expect((await assign(s.id, coverA)).status).toBe(201);
       expect((await Shift.findById(s.id) as any).status).toBe("sick");
       expect(await Gap.findOpen({ from: today, to: addDays(today, 14) })).toHaveLength(0);
-      expect((await assign(gap.id)).status).toBe(409);
+      expect((await assign(gap.id, coverA)).status).toBe(409);
     });
 
     it("cover whose clinician drops out is replaced without opening the first gap again", async () => {
       const s = await shift({ date: addDays(today, 3), status: "sick" });
       const gap: any = await recordGap(s);
-      const first = (await assign(gap.id)).body.data.coverShift;
+      const first = (await assign(gap.id, coverA)).body.data.coverShift;
       await auth(request(app).patch(`/api/v1/rota/shift/${first.id}`)).send({ status: "gap", clinician_id: null });
       const open = async () => (await Gap.findOpen({ from: today, to: addDays(today, 14) })).map((g: any) => g.shift_id);
       expect(await open()).toEqual([first.id]);
-      expect((await assign(first.id)).body.data.coverShift.gap_id).toBe(gap.id);
+      expect((await assign(first.id, coverB)).body.data.coverShift.gap_id).toBe(gap.id);
       expect(await open()).toEqual([]);
-      expect((await assign(s.id)).status).toBe(409);
+      expect((await assign(s.id, coverB)).status).toBe(409);
     });
 
     it.each(["cancelled", "deleted"])("sick cover that has cover itself can be %s without opening the slot again", async (how) => {
       const s = await shift({ date: addDays(today, 3), status: "sick" });
       const gap: any = await recordGap(s);
-      const first = (await assign(gap.id)).body.data.coverShift;
+      const first = (await assign(gap.id, coverA)).body.data.coverShift;
       await Shift.findByIdAndUpdate(first.id, { status: "sick" });
-      const second = (await assign(first.id)).body.data.coverShift;
+      const second = (await assign(first.id, coverB)).body.data.coverShift;
       const url = `/api/v1/rota/shift/${first.id}`;
       if (how === "cancelled") await auth(request(app).patch(url)).send({ status: "cancelled" });
       else await auth(request(app).delete(url));
@@ -327,7 +329,7 @@ describe("Module 05 / Step 1 — rota data model", () => {
 
     it("cancelling a sick shift and then its cover does not bring the slot back", async () => {
       const s = await shift({ date: addDays(today, 3), status: "sick" });
-      const cover = (await assign((await recordGap(s) as any).id)).body.data.coverShift;
+      const cover = (await assign((await recordGap(s) as any).id, coverA)).body.data.coverShift;
       for (const id of [s.id, cover.id]) await auth(request(app).patch(`/api/v1/rota/shift/${id}`)).send({ status: "cancelled" });
       expect((await Shift.findById(s.id) as any).status).toBe("cancelled");
       expect(await Gap.findOpen({ from: today, to: addDays(today, 14) })).toHaveLength(0);

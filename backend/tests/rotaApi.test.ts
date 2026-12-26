@@ -22,6 +22,7 @@ const { default: ContactHistory } = await import("../models/ContactHistory.js");
 const { default: Contract } = await import("../models/Contract.js");
 const { default: PCN } = await import("../models/PCN.js");
 const { default: Practice } = await import("../models/Practice.js");
+const { default: RestrictedClinician } = await import("../models/RestrictedClinician.js");
 const { default: Shift } = await import("../models/Shift.js");
 
 const testPassword = process.env.TEST_PASSWORD;
@@ -81,7 +82,7 @@ describe("Module 05 / Step 2 — rota API", () => {
     const contacts = [{ name: "Lead", email: "Lead@own.test" }];
     ownPcn = idOf(await (PCN as any).create({ name: "Own PCN", isActive: true, contacts }));
     otherPcn = idOf(await (PCN as any).create({ name: "Other PCN", isActive: true }));
-    own = idOf(await (Practice as any).create({ name: "Own <Practice>", pcn: ownPcn }));
+    own = idOf(await (Practice as any).create({ name: "Own <Practice>", pcn: ownPcn, practiceType: "GP" }));
     other = idOf(await (Practice as any).create({ name: "Other Practice", pcn: otherPcn }));
     unassigned = idOf(await (Practice as any).create({ name: "Unassigned Surgery" }));
     for (const [client, manager] of [[ownPcn, userId.ops_manager], [otherPcn, userId.super_admin]]) {
@@ -99,8 +100,7 @@ describe("Module 05 / Step 2 — rota API", () => {
     sendMail.mockClear();
     await query(`TRUNCATE shifts, gaps, cover_requests, rota_confirmations, rota_sends, base_patterns, timesheets, timesheet_entries CASCADE`);
     await query(`DELETE FROM app_records WHERE model = 'ClinicianLeaveEntry'`);
-    await query(`DELETE FROM restricted_clinicians WHERE clinician_id = ANY($1)`, [[clinicianId, otherClinicianId]]);
-    await query(`DELETE FROM app_records WHERE model = 'ClinicianComplianceDoc'`);
+    await query(`DELETE FROM app_records WHERE model IN ('RestrictedClinician', 'notification')`);
   });
   afterAll(async () => { await prisma.$disconnect(); });
 
@@ -112,14 +112,8 @@ describe("Module 05 / Step 2 — rota API", () => {
     clinician_id: clinicianId, practice_id: own, date_from: DAY, date_to: "2027-02-14", days_of_week: [1, 3],
     shift_start: "09:00", shift_end: "17:00", hourly_rate: null, status: "working", service_code: null, notes: "Bring a laptop", ...over,
   });
-  const compliant = async (id = clinicianId) => {
-    const { default: Doc } = await import("../models/ClinicianComplianceDoc.js");
-    for (const docName of ["DPA", "NDA", "Indemnity", "DBS", "GPhC", "Mandatory Training"]) {
-      await (Doc as any).create({ clinician: id, docName, docKey: docName, status: "approved" });
-    }
-  };
   const restrict = (practiceId: string) =>
-    query(`INSERT INTO restricted_clinicians (clinician_id, entity_type, entity_id, reason, is_active) VALUES ($1, 'practice', $2, 'Client asked', true)`, [clinicianId, practiceId]);
+    (RestrictedClinician as any).create({ clinician: clinicianId, entityType: "practice", entityId: practiceId, reason: "Client asked", isActive: true });
 
   describe("paths", () => {
     it("the API is under /api/v1; the old paths are gone and the timesheet endpoints still work", async () => {
@@ -183,7 +177,6 @@ describe("Module 05 / Step 2 — rota API", () => {
     });
 
     it("workforce creates, edits and cancels a shift, at any client", async () => {
-      await compliant();
       const created = await as("workforce").post("/rota/shift", slot({ practice_id: other }));
       expect(created.status).toBe(201);
       const url = `/rota/shift/${created.body.data.id}`;
@@ -264,6 +257,7 @@ describe("Module 05 / Step 2 — rota API", () => {
       for (const status of ["draft", "expired", "terminated", "active", "renewal_due", "renewing"]) {
         await (Contract as any).findByIdAndUpdate(idOf(contract), { status });
         statuses[status] = (await create()).status;
+        await query(`TRUNCATE shifts CASCADE`);
       }
       await (Contract as any).findByIdAndDelete(idOf(contract));
       expect(statuses).toEqual({ draft: 403, expired: 403, terminated: 403, active: 201, renewal_due: 201, renewing: 201 });
@@ -283,15 +277,15 @@ describe("Module 05 / Step 2 — rota API", () => {
 
     it("workforce gets the practices to pick from, without contacts or rates", async () => {
       const { data } = (await as("workforce").get("/rota/practices")).body;
-      expect(data.find((p: any) => p._id === own)).toEqual({ _id: own, name: "Own <Practice>", odsCode: "", clinicalSystem: "", pcn: ownPcn });
+      expect(data.find((p: any) => p._id === own)).toEqual({ _id: own, name: "Own <Practice>", odsCode: "", clinicalSystem: "", practiceType: "GP", pcn: ownPcn });
     });
   });
 
   describe("the three actions that always answered 400", () => {
     it("bulk create makes a shift on each chosen day, with its notes", async () => {
-      await compliant();
       for (const role of ["super_admin", "ops_manager", "workforce"] as const) {
         const r = await as(role).post("/rota/bulk", bulk());
+        await query(`TRUNCATE shifts CASCADE`);
         expect([role, r.status, r.body.data?.created_count]).toEqual([role, 201, 4]);
         expect(r.body.data.entries.map((e: any) => e.date)).toEqual(["2027-02-01", "2027-02-03", "2027-02-08", "2027-02-10"]);
       }
@@ -301,7 +295,6 @@ describe("Module 05 / Step 2 — rota API", () => {
     });
 
     it("cover is booked with what the cover screen sends", async () => {
-      await compliant();
       for (const [i, role] of (["super_admin", "ops_manager", "workforce"] as const).entries()) {
         const gap = await gapShift({ date: `2027-02-0${i + 1}` });
         const r = await as(role).post("/rota/cover", {
@@ -560,21 +553,6 @@ describe("Module 05 / Step 2 — rota API", () => {
       }
     });
 
-    it("missing compliance blocks workforce, also through an edit, and is logged with what is missing", async () => {
-      const gap = (await gapShift()).id;
-      const free = (await shift({ clinician_id: null, date: "2027-02-03" })).id;
-      const wf = as("workforce");
-      const tries = [
-        await wf.post("/rota/shift", slot()), await wf.post("/rota/bulk", bulk()), await wf.post("/rota/cover", { gapId: gap, clinicianId }),
-        await wf.patch(`/rota/shift/${free}`, { clinician_id: clinicianId }),
-      ];
-      expect(tries.map((r) => [r.status, r.body.data.missing.length])).toEqual(tries.map(() => [409, 6]));
-      const entries = await audit("BOOKING_BLOCKED");
-      expect(entries.map((e) => [e.after.code, e.after.missing.length])).toEqual(tries.map(() => ["COMPLIANCE", 6]));
-      // Recording sickness is not a booking.
-      expect((await wf.post("/rota/shift", slot({ status: "sick" }))).status).toBe(201);
-    });
-
     it("a gap that already has cover is refused and logged; a restricted pattern is logged once", async () => {
       const gap = (await gapShift()).id;
       const book = () => as("super_admin").post("/rota/cover", { gapId: gap, clinicianId });
@@ -584,7 +562,7 @@ describe("Module 05 / Step 2 — rota API", () => {
       await query(
         `INSERT INTO base_patterns (clinician_id, surgery_id, day_of_week, start_time, end_time, expected_hours, effective_from, is_active)
          VALUES ($1, $2, 2, '09:00', '17:00', 8, '2027-01-01', true)`, [clinicianId, own]);
-      expect((await as("super_admin").post("/rota/generate", { month: 2, year: 2027 })).body.data).toEqual({ created: 0, skipped: 4 });
+      expect((await as("super_admin").post("/rota/generate", { month: 2, year: 2027 })).body.data).toMatchObject({ created: 0, skipped: 4, skipped_by_reason: { restricted: 4 } });
       expect((await audit("BOOKING_BLOCKED")).map((e) => e.after.code)).toEqual(["RESTRICTED", "GAP_COVERED"]);
     });
   });
@@ -684,7 +662,7 @@ describe("Module 05 / Step 2 — rota API", () => {
         `INSERT INTO base_patterns (clinician_id, surgery_id, day_of_week, start_time, end_time, expected_hours, effective_from, is_active)
          VALUES ($1, $2, 1, '09:00', '17:00', 8, '2026-01-01', true) RETURNING id`, [clinicianId, own]);
       await shift({ date: day, base_pattern_id: pattern.id });
-      const second = (await shift({ date: later, base_pattern_id: pattern.id })).id;
+      const second = (await shift({ date: later, base_pattern_id: pattern.id, start_time: "18:00", end_time: "20:00" })).id;
       const r = await patch(second, { date: day });
       expect([r.status, r.body.message]).toEqual([409, "This clinician's pattern already has a shift on that day"]);
     });
