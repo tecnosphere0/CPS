@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { complianceRejectedTemplate } from "../lib/emailTemplates.js";
 
 const transporter = nodemailer.createTransport({
   host: process.env.EMAIL_HOST,
@@ -8,6 +9,9 @@ const transporter = nodemailer.createTransport({
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
   },
+  // A request that waits for an email does not wait longer than this for the mail server.
+  connectionTimeout: 10_000,
+  greetingTimeout: 10_000,
 });
 
 export interface WelcomeEmailArgs {
@@ -17,12 +21,26 @@ export interface WelcomeEmailArgs {
   role: string;
 }
 
+export interface ComplianceRejectedEmailArgs {
+  name: string;
+  email: string;
+  document: string;
+  reason: string;
+}
+
+/** The address of the site, for links in emails. */
+const siteUrl = () =>
+  (process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",")[0].trim() : "") || process.env.FRONTEND_URL || "http://localhost:5173";
+
 export const emailServiceDelegate = {
+  sendComplianceRejectedEmail: async ({ name, email, document, reason }: ComplianceRejectedEmailArgs) => {
+    const { subject, html, text } = complianceRejectedTemplate({ fullName: name, document, reason, portalUrl: `${siteUrl()}/portal/clinician/certificates` });
+    await transporter.sendMail({ from: process.env.EMAIL_FROM, to: email, subject, html, text });
+    const { logCommunicationAudit } = await import("../middleware/auditLogger.js");
+    await logCommunicationAudit({ recipientEmail: email, subject, templateName: "COMPLIANCE_DOCUMENT_REJECTED", channel: "EMAIL" });
+  },
   sendWelcomeEmail: async ({ name, email, setPasswordToken, role }: WelcomeEmailArgs) => {
-    const baseUrl =
-      (process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",")[0].trim() : "") ||
-      process.env.FRONTEND_URL ||
-      "http://localhost:5173";
+    const baseUrl = siteUrl();
 
     const setPasswordUrl = setPasswordToken
       ? `${baseUrl}/set-password?token=${encodeURIComponent(setPasswordToken)}`
@@ -232,3 +250,5 @@ export const emailServiceDelegate = {
 export const sendWelcomeEmail = async (args: WelcomeEmailArgs) => {
   return emailServiceDelegate.sendWelcomeEmail(args);
 };
+
+export const sendComplianceRejectedEmail = (args: ComplianceRejectedEmailArgs) => emailServiceDelegate.sendComplianceRejectedEmail(args);

@@ -174,3 +174,16 @@ export const mobilisationPlanTemplate = (ctx: MobilisationPlanContext = {}): Ema
 };
 
 export default { welcomePackTemplate, mobilisationPlanTemplate };
+
+/** A compliance document was rejected (CMP 02): which one, why, and where to upload it again. */
+export const complianceRejectedTemplate = (ctx: { fullName?: string; document: string; reason: string; portalUrl: string }): EmailResult => {
+  const subject = `Compliance document rejected: ${ctx.document}`.replace(/\s+/g, " ");
+  const html = wrap("A document needs your attention", `
+    <p>Dear ${escape(ctx.fullName) || "Clinician"},</p>
+    <p>Your document <strong>${escape(ctx.document)}</strong> was reviewed and rejected, for this reason:</p>
+    <p style="padding:12px 16px;border-left:4px solid #dc2626;background:#fef2f2;color:#7f1d1d;white-space:pre-line;">${escape(ctx.reason)}</p>
+    <p>Please upload it again: <a href="${escape(ctx.portalUrl)}">My certificates</a>.</p>
+  `);
+  const text = `Dear ${ctx.fullName || "Clinician"},\n\nYour document "${ctx.document}" was reviewed and rejected, for this reason:\n\n${ctx.reason}\n\nPlease upload it again: ${ctx.portalUrl}\n`;
+  return { subject, html, text };
+};

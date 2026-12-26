@@ -43,7 +43,7 @@ Both have a `vercel.json` committed in their root directory.
 - `JWT_SECRET`
 - `EMAIL_HASH_KEY` (64 hex), `EMAIL_ENC_KEY` (64 hex, different from the hash key) — validated at boot; missing → crash
 - `CRON_SECRET`
-- Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` (or the legacy `EMAIL_HOST`/`EMAIL_PORT`/`EMAIL_USER`/`EMAIL_PASS`/`EMAIL_FROM`)
+- Email: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` (or the legacy `EMAIL_HOST`/`EMAIL_PORT`/`EMAIL_USER`/`EMAIL_PASS`/`EMAIL_FROM`). The account and compliance rejection emails (CMP 02) read the `EMAIL_*` names only, so set those.
 - Uploads: `STORAGE_DRIVER=blob` + `BLOB_READ_WRITE_TOKEN` (or `STORAGE_DRIVER=s3` + the S3 creds/bucket)
 
 **Recommended / feature-dependent:**
