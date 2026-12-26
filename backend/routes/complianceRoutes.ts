@@ -8,9 +8,9 @@ import { Router } from "express";
 import { z } from "zod";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
-import { upload, handleMulterError } from "../middleware/upload.js";
+import { uploadComplianceFile } from "../middleware/upload.js";
 import {
-  validateBody, validateParams, validateQuery, rejectComplianceDocSchema, assignComplianceGroupsSchema, bulkComplianceSchema,
+  validateBody, validateParams, validateQuery, approveComplianceDocSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, bulkComplianceSchema,
   uuidParam, clinicianDocumentSchema, addCertificateSchema, updateCertificateSchema, blobUploadTokenSchema, fileLinkSchema, complianceListQuerySchema,
 } from "../lib/validation.js";
 import {
@@ -39,7 +39,6 @@ const clinicianParams   = validateParams(z.object({ id: uuidParam }));
 const documentParams    = validateParams(z.object({ id: uuidParam, docId: uuidParam }));
 const certificateParams = validateParams(z.object({ id: uuidParam, docId: uuidParam, certificateId: uuidParam }));
 const uploadParams      = validateParams(z.object({ id: uuidParam, docId: z.union([z.literal("new"), uuidParam]) }));
-const oneFile           = [upload.single("file"), handleMulterError];
 
 /**
  * @openapi
@@ -83,7 +82,7 @@ router.post("/bulk-upload", ...managers, validateBody(bulkComplianceSchema), bul
  *       location of a file is never returned; `hasFile` tells the roles that may open it.
  *     tags: [Compliance]
  *     responses:
- *       200: { description: "{ docs, percentage, total, expiringSoon }" }
+ *       200: { description: "{ docs, checklist, percentage, total, expiringSoon }; `checklist` has one row per required document" }
  *       403: { description: Role or record not allowed }
  * /api/v1/compliance/clinicians/{id}/documents/{docId}:
  *   patch:
@@ -99,21 +98,22 @@ router.post("/bulk-upload", ...managers, validateBody(bulkComplianceSchema), bul
  * /api/v1/compliance/clinicians/{id}/documents/{docId}/approve:
  *   post:
  *     summary: Approve a document (super_admin, compliance_training)
+ *     description: "`expiryDate` corrects the date that was entered at upload; without it that date is confirmed."
  *     tags: [Compliance]
  *     responses:
  *       200: { description: "{ doc }" }
  * /api/v1/compliance/clinicians/{id}/documents/{docId}/reject:
  *   post:
- *     summary: Reject a document with a reason (super_admin, compliance_training)
+ *     summary: Reject a document with a reason, which is emailed to the clinician (super_admin, compliance_training)
  *     tags: [Compliance]
  *     responses:
  *       200: { description: "{ doc }" }
  */
 router.get("/clinicians/:id/documents", ...readers, clinicianParams, requireComplianceRecord, getCompliance);
 router.post("/clinicians/:id/documents/blob-upload-token", ...fileRoles, clinicianParams, validateBody(blobUploadTokenSchema), requireComplianceRecord, blobUploadToken);
-router.patch("/clinicians/:id/documents/:docId", ...fileRoles, uploadParams, ...oneFile, validateBody(clinicianDocumentSchema), requireComplianceRecord, upsertDoc);
+router.patch("/clinicians/:id/documents/:docId", ...fileRoles, uploadParams, uploadComplianceFile, validateBody(clinicianDocumentSchema), requireComplianceRecord, upsertDoc);
 router.delete("/clinicians/:id/documents/:docId", ...superAdmin, documentParams, requireComplianceRecord, deleteDoc);
-router.post("/clinicians/:id/documents/:docId/approve", ...managers, documentParams, requireComplianceRecord, approveDoc);
+router.post("/clinicians/:id/documents/:docId/approve", ...managers, documentParams, validateBody(approveComplianceDocSchema), requireComplianceRecord, approveDoc);
 router.post("/clinicians/:id/documents/:docId/reject", ...managers, documentParams, validateBody(rejectComplianceDocSchema), requireComplianceRecord, rejectDoc);
 
 /**
@@ -132,10 +132,10 @@ router.post("/clinicians/:id/documents/:docId/reject", ...managers, documentPara
  */
 const certificates = "/clinicians/:id/documents/:docId/certificates";
 router.get(certificates, ...readers, documentParams, requireComplianceRecord, listCertificates);
-router.post(certificates, ...fileRoles, documentParams, ...oneFile, validateBody(addCertificateSchema), requireComplianceRecord, addCertificate);
-router.patch(`${certificates}/:certificateId`, ...fileRoles, certificateParams, ...oneFile, validateBody(updateCertificateSchema), requireComplianceRecord, updateCertificate);
+router.post(certificates, ...fileRoles, documentParams, uploadComplianceFile, validateBody(addCertificateSchema), requireComplianceRecord, addCertificate);
+router.patch(`${certificates}/:certificateId`, ...fileRoles, certificateParams, uploadComplianceFile, validateBody(updateCertificateSchema), requireComplianceRecord, updateCertificate);
 router.delete(`${certificates}/:certificateId`, ...superAdmin, certificateParams, requireComplianceRecord, deleteCertificate);
-router.post(`${certificates}/:certificateId/approve`, ...managers, certificateParams, requireComplianceRecord, approveCertificate);
+router.post(`${certificates}/:certificateId/approve`, ...managers, certificateParams, validateBody(approveComplianceDocSchema), requireComplianceRecord, approveCertificate);
 router.post(`${certificates}/:certificateId/reject`, ...managers, certificateParams, validateBody(rejectComplianceDocSchema), requireComplianceRecord, rejectCertificate);
 
 /**

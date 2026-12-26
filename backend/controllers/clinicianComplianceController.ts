@@ -11,35 +11,59 @@ import ClinicianComplianceDoc    from "../models/ClinicianComplianceDoc.js";
 import Clinician                 from "../models/Clinician.js";
 import DocumentGroup             from "../models/DocumentGroup.js";
 import { logAudit }              from "../middleware/auditLogger.js";
-import { evaluateCompliance, recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
+import {
+  activeCatalogue, complianceOf, documentState, evaluateCompliance, isExpiring, isFor, recalcCompliancePercentage,
+  requiredDocuments, statusOn, syncFromCertificates, ukDay,
+} from "../lib/clinicianCompliance.js";
+import { catalogueEntryFor, expiryDateFor, sendRejection, syncGphcExpiry } from "../lib/complianceReview.js";
 import { normalizeId }           from "../lib/ids.js";
 import { uploadBufferToStorage, storageService } from "../services/storageService.js";
-import { COMPLIANCE_FILE_ROLES, complianceRole, complianceView, isComplianceManager, userIdOf } from "../lib/complianceAccess.js";
+import { complianceRole, complianceView, isComplianceManager, userIdOf } from "../lib/complianceAccess.js";
 import { COMPLIANCE_FOLDER, fileInUse, fileUrlRefusal, storedPathOf } from "../lib/complianceFiles.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
+import ComplianceDocument from "../models/ComplianceDocument.js";
+import { COMPLIANCE_MAX_FILE_MB } from "../config/clinicianConfig.js";
+import { COMPLIANCE_MAX_FILE_BYTES, COMPLIANCE_MIME_TYPES, complianceFileRefusal } from "../middleware/upload.js";
 
 /* ─── helpers */
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
 const toId = (v: any) => normalizeId(v);
 
-const isExpired = (doc: any) => {
-  if (!doc?.expiryDate) return false;
-  return new Date(doc.expiryDate).getTime() < Date.now();
-};
+/** Every catalogue entry, also the inactive ones: a document can still be linked to one. */
+export const wholeCatalogue = (): Promise<any[]> => (ComplianceDocument as any).find({}).lean();
+export const entryOf = (record: any, catalogue: any[]): any =>
+  catalogue.find((e) => String(e._id) === String(record?.catalogueId ?? "")) ?? null;
 
-const computeStatusForRead = (doc: any) => {
-  if (!doc) return doc;
-  if (doc.status === "approved" && isExpired(doc)) {
-    return { ...doc, status: "expired", _expiredAuto: true };
-  }
-  return doc;
-};
+/** A document or certificate as this user may see it, with the status it has today. */
+export const present = (record: any, entry: any, user: any) =>
+  complianceView({ ...safeJson(record), status: statusOn(record), expiring: isExpiring(record, entry?.category) }, user);
+
+/** One line of a checklist: a catalogue entry with the state of the clinician's document for it. */
+function documentRow(entry: any, docs: any[], user: any) {
+  const { current, status, expiring, renewal } = documentState(entry, docs);
+  const view = current && complianceView(current, user);
+  const later = renewal && complianceView(renewal, user);
+  return {
+    _id: entry._id, name: entry.name, category: entry.category,
+    mandatory: entry.mandatory ?? true, preStartRequired: entry.preStartRequired ?? false,
+    expirable: entry.expirable ?? null, dateRequired: "refused" in expiryDateFor(entry, null), clinicianCanUpload: entry.clinicianCanUpload ?? false,
+    visibleToClinician: entry.visibleToClinician !== false,
+    status, expiring, expiryDate: current?.expiryDate ?? null, docId: current?._id ?? null,
+    renewal: later && { docId: later._id, status: later.status, expiryDate: later.expiryDate, fileName: later.fileName, hasFile: later.hasFile, rejectReason: later.rejectReason },
+    // Only for those who may open the file.
+    ...(view && "hasFile" in view && {
+      hasFile: view.hasFile, fileName: view.fileName || null, uploadedAt: view.uploadedAt || null, rejectReason: view.rejectReason || null,
+    }),
+  };
+}
 
 /** The stored file for an upload, or the refusal to answer with. Shared by documents and certificates. */
 export async function storeComplianceFile(req: Request, clinicianId: string): Promise<{ file: any } | { refused: string }> {
   const file = (req as any).file;
   const uploadedAt = new Date().toISOString();
   if (file?.buffer) {
+    const refused = complianceFileRefusal(file.buffer, file.originalname);
+    if (refused) return { refused };
     try {
       const stored = await uploadBufferToStorage({
         buffer: file.buffer, contentType: file.mimetype, fileName: file.originalname, subfolder: COMPLIANCE_FOLDER,
@@ -75,20 +99,19 @@ export async function documentOf(req: Request, res: Response): Promise<any | nul
 /* ─── LIST */
 export const getCompliance = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const rows = await ClinicianComplianceDoc.find({ clinician: String(req.params.id) }).lean();
-    const docs = rows.map(computeStatusForRead);
-    docs.sort((a: any, b: any) => String(a.docName || "").localeCompare(String(b.docName || "")));
+    const user = (req as any).user;
+    const { clinicianType } = res.locals.clinician;
+    const [docs, all] = await Promise.all([ClinicianComplianceDoc.find({ clinician: String(req.params.id) }).lean() as Promise<any[]>, wholeCatalogue()]);
+    docs.sort((a, b) => String(a.docName || "").localeCompare(String(b.docName || "")));
+    const catalogue = all.filter((e) => e.active).sort((a, b) => a.displayOrder - b.displayOrder || a.name.localeCompare(b.name));
+    const views = docs.map((d) => present(d, entryOf(d, all), user));
 
-    const { percentage } = evaluateCompliance(rows);
     res.json({
-      docs:         docs.map((d: any) => complianceView(d, (req as any).user)),
-      percentage,
+      docs:         views,
+      checklist:    requiredDocuments(catalogue, clinicianType).map((entry) => documentRow(entry, docs, user)),
+      percentage:   evaluateCompliance(clinicianType, docs, catalogue).percentage,
       total:        docs.length,
-      expiringSoon: docs.filter((d: any) => {
-        if (!d.expiryDate) return false;
-        const ms = new Date(d.expiryDate).getTime() - Date.now();
-        return ms > 0 && ms < 30 * 24 * 60 * 60 * 1000;
-      }).length,
+      expiringSoon: views.filter((d) => d.expiring).length,
     });
   } catch (err) {
     next(err);
@@ -98,7 +121,7 @@ export const getCompliance = async (req: Request, res: Response, next: NextFunct
 /* ─── PERCENTAGE (CMP 05) */
 export const getPercentage = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    res.json(evaluateCompliance(await ClinicianComplianceDoc.find({ clinician: String(req.params.id) }).lean()));
+    res.json(await complianceOf(res.locals.clinician));
   } catch (err) {
     next(err);
   }
@@ -106,15 +129,16 @@ export const getPercentage = async (req: Request, res: Response, next: NextFunct
 
 /* ─── UPSERT (with optional file upload)
    Review #1 (AUTH 14): the status is never taken from the request, so nobody can approve or reject
-   here. A clinician sets only the file, docName, docKey and notes; `mandatory` and `expiryDate` from a
-   clinician are ignored. */
+   here. A clinician sets the file, its expiry date, docName, docKey and notes; `mandatory` from a
+   clinician is ignored. What changes in an approved document is reviewed again. */
 export const upsertDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id    = String(req.params.id);
     const docId = req.params.docId;
     const body  = req.body;
-    const isClinician = !isComplianceManager((req as any).user);
-    const self = userIdOf((req as any).user);
+    const user  = (req as any).user;
+    const isClinician = !isComplianceManager(user);
+    const hasNewFile = Boolean((req as any).file?.buffer || body.fileUrl);
 
     let existing: any = null;
     if (docId !== "new") {
@@ -124,65 +148,64 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       }
     }
 
+    // What the document is for: the catalogue entry it was linked to, unless the request names something else.
+    const catalogue = await wholeCatalogue();
+    const asked = { docName: body.docName ?? existing?.docName ?? "", docKey: body.docKey ?? existing?.docKey ?? "" };
+    const named = !existing || asked.docName !== existing.docName || asked.docKey !== existing.docKey;
+    // A key that only repeats the old link does not outlive the old name.
+    if (named && existing && body.docKey === undefined && existing.docKey === existing.catalogueId) asked.docKey = "";
+    const entry = (!named && entryOf(existing, catalogue)) || catalogueEntryFor(catalogue, asked);
+    const sameDocument = existing && (entry
+      ? String(existing.catalogueId) === String(entry._id)
+      : asked.docName === existing.docName && asked.docKey === existing.docKey);
+
+    // A new file for a document that is approved or expired is a renewal: a record of its own, so that the
+    // earlier one keeps counting until it expires and is kept afterwards (section 10 pt15).
+    if (hasNewFile && existing && ["approved", "expired"].includes(existing.status) && !existing.noFileOnRecord) {
+      const own = entry ? await ClinicianComplianceDoc.find({ clinician: id }).lean() : [];
+      existing = entry && sameDocument ? documentState(entry, own).renewal : null;
+    }
+
+    const date = expiryDateFor(entry, body.expiryDate !== undefined ? body.expiryDate : existing?.expiryDate ?? null);
+    if (hasNewFile && isClinician && "refused" in date) return res.status(400).json({ message: date.refused });
+    const expiryDate = "refused" in date ? null : date.expiryDate;
+
     const stored = await storeComplianceFile(req, id);
     if ("refused" in stored) return res.status(400).json({ message: stored.refused });
 
     const docData: any = {
-      clinician:  id,
-      docName:    body.docName ?? existing?.docName ?? "",
-      docKey:     body.docKey  ?? existing?.docKey  ?? "",
-      notes:      body.notes   ?? existing?.notes   ?? "",
-      mandatory:  isClinician
-        ? (existing?.mandatory ?? true)
-        : (typeof body.mandatory !== "undefined"
-            ? (body.mandatory === true || body.mandatory === "true")
-            : (existing?.mandatory ?? true)),
-      expiryDate: isClinician
-        ? (existing?.expiryDate ?? null)
-        : (body.expiryDate ?? existing?.expiryDate ?? null),
-      uploadedBy: stored.file || !existing ? self : existing.uploadedBy,
+      clinician:   id,
+      catalogueId: entry?._id ?? null,
+      // The name of the entry, so that a document is never shown as one thing and counted as another.
+      docName:     entry?.name ?? asked.docName,
+      docKey:      asked.docKey || entry?._id || "",
+      notes:       body.notes ?? existing?.notes ?? "",
+      mandatory:   !isClinician && body.mandatory !== undefined ? String(body.mandatory) === "true" : existing?.mandatory ?? true,
+      expiryDate,
+      uploadedBy:  stored.file || !existing ? userIdOf(user) : existing.uploadedBy,
+      status:      existing?.status || "missing",
     };
 
     if (stored.file) {
       Object.assign(docData, stored.file, NOT_REVIEWED, { status: "uploaded" });
     } else if (existing) {
-      docData.fileUrl     = existing.fileUrl;
-      docData.fileName    = existing.fileName;
-      docData.storagePath = existing.storagePath;
-      docData.bucket      = existing.bucket;
-      // Review (F2): changing the document's identity (docName/docKey) on an ALREADY-APPROVED
-      // record must reset the approval — otherwise a clinician could self-approve by renaming an
-      // approved doc into another required type. Re-review is required: status → "uploaded" (file
-      // still present) and approvedBy/approvedAt are cleared. Rejections are left intact (a rename
-      // must not silently clear a rejection).
-      const renamed =
-        (typeof body.docName !== "undefined" && String(body.docName) !== String(existing.docName || "")) ||
-        (typeof body.docKey  !== "undefined" && String(body.docKey)  !== String(existing.docKey  || ""));
-      if (renamed && existing.status === "approved") {
-        docData.status     = existing.fileUrl ? "uploaded" : "missing";
-        docData.approvedBy = null;
-        docData.approvedAt = null;
-      } else {
-        // Preserve the existing status (which may be "approved" via the approve endpoint);
-        // never accept an approval/rejection from the upsert body.
-        docData.status     = existing.status || "missing";
+      const reviewAgain = { ...NOT_REVIEWED, status: existing.fileUrl || existing.noFileOnRecord ? "uploaded" : "missing" };
+      const dateChanged = expiryDate !== (existing.expiryDate ?? null);
+      const decided = ["approved", "expired"].includes(existing.status);
+      // Review (F2): an approval was for that document and that date. A rejection stays as it is.
+      if (decided && (!sameDocument || (dateChanged && isClinician))) {
+        Object.assign(docData, reviewAgain);
+      } else if (existing.status === "expired" && dateChanged && !(expiryDate && expiryDate < ukDay())) {
+        // A reviewer corrected the date: what was approved is valid again.
+        if (existing.approvedAt) docData.status = "approved"; else Object.assign(docData, reviewAgain);
       }
-    } else {
-      docData.status = "missing";
     }
 
-    // A document that is now for something else is linked to the catalogue again when it is saved.
-    const sameType = existing && docData.docName === existing.docName && docData.docKey === existing.docKey;
-    docData.catalogueId = sameType ? existing.catalogueId : null;
-    // A key that only repeats the old link does not outlive the old name.
-    if (existing && docData.docName !== existing.docName && body.docKey === undefined && existing.docKey === existing.catalogueId) docData.docKey = "";
-
-    let saved;
-    if (existing) {
-      saved = await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, docData, { new: true });
-    } else {
-      saved = await ClinicianComplianceDoc.create(docData);
-    }
+    let saved: any = existing
+      ? await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, docData, { new: true })
+      : await ClinicianComplianceDoc.create(docData);
+    // With certificates, the status and date are those of the certificates (CMP 04).
+    if (existing && await ComplianceCertificate.findOne({ document: saved._id }).lean()) saved = await syncFromCertificates(saved._id);
 
     await logAudit(req, existing ? "UPDATE_CLINICIAN_COMPLIANCE_DOC" : "CREATE_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
       resourceId: saved._id,
@@ -191,8 +214,9 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       after:  safeJson(saved),
     });
 
+    if (saved.status === "approved") await syncGphcExpiry(req, id, entry);
     await recalcCompliancePercentage(id); // CLN 04 — live % recalc on every upload
-    res.json({ doc: complianceView(saved, (req as any).user) });
+    res.json({ doc: present(saved, entry, user) });
   } catch (err) {
     next(err);
   }
@@ -213,16 +237,26 @@ export const decision = (req: Request, status: "approved" | "rejected") => {
     : { ...NOT_REVIEWED, status, rejectedBy: by, rejectedAt: at, rejectReason: req.body.reason };
 };
 
-/* ─── APPROVE / REJECT */
+/* ─── APPROVE / REJECT (CMP 02). On approval the reviewer confirms the expiry date or corrects it. */
 const reviewDoc = (status: "approved" | "rejected") => async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = String(req.params.id);
     const existing = await documentOf(req, res);
     if (!existing) return;
-
-    const updated: any = await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, decision(req, status), { new: true });
-
     const approved = status === "approved";
+    if (existing.status === "missing") return res.status(409).json({ message: "Nothing has been uploaded for this document yet" });
+    if (await ComplianceCertificate.findOne({ document: existing._id }).lean()) {
+      return res.status(409).json({ message: `Review the certificates of "${existing.docName}": it is valid when all of them are` });
+    }
+
+    const entry = entryOf(existing, await wholeCatalogue());
+    const date = expiryDateFor(entry, req.body.expiryDate !== undefined ? req.body.expiryDate : existing.expiryDate);
+    if (approved && "refused" in date) return res.status(400).json({ message: date.refused });
+
+    const updated: any = await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, {
+      ...decision(req, status), ...(approved && "expiryDate" in date && { expiryDate: date.expiryDate }),
+    }, { new: true });
+
     await logAudit(req, approved ? "APPROVE_CLINICIAN_COMPLIANCE_DOC" : "REJECT_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
       resourceId: existing._id,
       clinician_id: id,
@@ -231,8 +265,12 @@ const reviewDoc = (status: "approved" | "rejected") => async (req: Request, res:
       after:  reviewState(updated),
     });
 
+    if (approved) await syncGphcExpiry(req, id, entry);
     await recalcCompliancePercentage(id); // CLN 04 — live % recalc on every decision
-    res.json({ doc: complianceView(updated, (req as any).user) });
+    res.json({
+      doc: present(updated, entry, (req as any).user),
+      ...(!approved && { emailSent: await sendRejection(res.locals.clinician, existing.docName, req.body.reason) }),
+    });
   } catch (err) {
     next(err);
   }
@@ -287,17 +325,6 @@ export async function removeStoredFile(record: any): Promise<void> {
    falls back to the existing multipart (Multer) upload — local/dev unchanged.
    RBAC + own-record are enforced by the route middleware.
 ─────────────────────────────────────────────────────────────────────────── */
-// Allowed content types for compliance uploads (aligned with detectFileSignature)
-const BLOB_ALLOWED_CONTENT_TYPES = [
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document", // docx
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",       // xlsx
-  "text/csv",
-  "text/plain",
-];
-
 export const blobUploadToken = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
@@ -310,8 +337,6 @@ export const blobUploadToken = async (req: Request, res: Response, next: NextFun
     const id = toId(req.params.id);
     if (!id) return res.status(400).json({ message: "Invalid clinician id" });
 
-    const maxMb = Number(process.env.COMPLIANCE_MAX_FILE_MB || 25);
-    const maxBytes = maxMb * 1024 * 1024;
     const body = req.body || {};
 
     // Real Vercel client-upload handshake → delegate to the SDK's handleUpload.
@@ -322,8 +347,8 @@ export const blobUploadToken = async (req: Request, res: Response, next: NextFun
         body,
         request: req as any,
         onBeforeGenerateToken: async () => ({
-          allowedContentTypes: BLOB_ALLOWED_CONTENT_TYPES,
-          maximumSizeInBytes: maxBytes,
+          allowedContentTypes: COMPLIANCE_MIME_TYPES,
+          maximumSizeInBytes: COMPLIANCE_MAX_FILE_BYTES,
           tokenPayload: JSON.stringify({ clinicianId: id, docId: req.params.docId || null }),
         }),
         onUploadCompleted: async () => { /* client records metadata via PATCH afterwards */ },
@@ -334,14 +359,14 @@ export const blobUploadToken = async (req: Request, res: Response, next: NextFun
     // Lightweight precheck (client calls this before starting an upload): validate the
     // intended content type + size against the allowlist so bad uploads fail fast.
     const contentType = String(body.contentType || "").toLowerCase();
-    if (contentType && !BLOB_ALLOWED_CONTENT_TYPES.includes(contentType)) {
+    if (contentType && !COMPLIANCE_MIME_TYPES.includes(contentType)) {
       return res.status(400).json({ success: false, message: `Content type not allowed: ${contentType}` });
     }
     const size = Number(body.size || 0);
-    if (size && size > maxBytes) {
-      return res.status(400).json({ success: false, message: `File exceeds ${maxMb}MB limit` });
+    if (size && size > COMPLIANCE_MAX_FILE_BYTES) {
+      return res.status(400).json({ success: false, message: `File exceeds ${COMPLIANCE_MAX_FILE_MB}MB limit` });
     }
-    return res.json({ success: true, mode: "blob", allowedContentTypes: BLOB_ALLOWED_CONTENT_TYPES, maxBytes });
+    return res.json({ success: true, mode: "blob", allowedContentTypes: COMPLIANCE_MIME_TYPES, maxBytes: COMPLIANCE_MAX_FILE_BYTES });
   } catch (err) {
     next(err);
   }
@@ -376,51 +401,18 @@ export const getClinicianComplianceGroups = async (req: Request, res: Response, 
     })
       .populate({
         path:   "documents",
-        select: "name mandatory expirable active defaultExpiryDays clinicianCanUpload visibleToClinician",
+        select: "name aliases category mandatory preStartRequired expirable active clinicianCanUpload visibleToClinician",
         match:  { active: { $ne: false } },
       })
       .lean();
 
     const existingDocs = await ClinicianComplianceDoc.find({ clinician: id }).lean();
-    const canOpenFiles = COMPLIANCE_FILE_ROLES.includes(complianceRole((req as any).user));
-
-    const docByDocId = new Map(existingDocs.map((d: any) => [String(d.docKey || ""), d]));
-    const docByName  = new Map(existingDocs.map((d: any) => [String(d.docName || "").toLowerCase(), d]));
 
     // @ts-ignore
     const result = groups.map((group) => {
       const docs = (group.documents || [])
         .filter((doc: any) => doc && doc.active !== false)
-        .map((doc: any) => {
-          const existing =
-            docByDocId.get(String(doc._id)) ||
-            docByName.get(String(doc.name || "").toLowerCase()) ||
-            null;
-
-          // @ts-ignore
-          const rawStatus  = existing?.status || "missing";
-          const docExpired = existing ? isExpired(existing) : false;
-          const status     = rawStatus === "approved" && docExpired ? "expired" : rawStatus;
-
-          return {
-            _id:                doc._id,
-            name:               doc.name,
-            mandatory:          doc.mandatory ?? true,
-            expirable:          doc.expirable ?? false,
-            clinicianCanUpload: doc.clinicianCanUpload ?? false,
-            visibleToClinician: doc.visibleToClinician !== false,
-            status,
-            expiryDate:   (existing as any)?.expiryDate || null,
-            ...(canOpenFiles && {
-              fileName:     (existing as any)?.fileName     || null,
-              uploadedAt:   (existing as any)?.uploadedAt   || null,
-              rejectReason: (existing as any)?.rejectReason || null,
-              hasFile:      Boolean((existing as any)?.fileUrl),
-            }),
-            // @ts-ignore
-            docId:        existing?._id ? String(existing._id) : null,
-          };
-        });
+        .map((doc: any) => documentRow(doc, existingDocs, (req as any).user));
 
       const total    = docs.length;
       const uploaded = docs.filter((d: any) => d.status === "approved" || d.status === "uploaded").length;

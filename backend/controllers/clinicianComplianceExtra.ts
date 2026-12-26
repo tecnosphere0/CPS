@@ -17,6 +17,7 @@ import {
 import { basicInfoReminders, gphcExpiryAlerts } from "../lib/clinicianBasicInfo.js";
 import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
 import { fileUrlRefusal } from "../lib/complianceFiles.js";
+import { raiseDocumentExpired } from "../lib/complianceEvents.js";
 import { userIdOf } from "../lib/complianceAccess.js";
 import { toDateColumn } from "../lib/tableStore.js";
 
@@ -74,7 +75,7 @@ export const bulkUploadCompliance = async (req: Request, res: Response) => {
   }
 };
 
-/** Pre-start checklist: completeness of mandatory docs (exposes status; NO booking block). */
+/** Pre-start checklist (CMP 06): the pre-start documents for the clinician's type, and which are missing. */
 export const getPreStartChecklist = async (req: Request, res: Response) => {
   try {
     const result = await preStartComplete(String(req.params.id));
@@ -94,6 +95,7 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
   try {
     const now = Date.now();
     const expired = await markExpiredComplianceDocs(now);
+    let alerts = 0; // for the ops manager and Compliance and Training (CMP 06)
 
     // Review #6 (AUTH 09): the scheduled job acts as a SYSTEM actor (no req.user), so each
     // document it transitions to "expired" is recorded with a before/after audit entry.
@@ -105,6 +107,7 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
         before: { status: d.previousStatus },
         after:  { status: "expired" },
       });
+      if (await raiseDocumentExpired(d)) alerts++;
     }
 
     const reminders = await complianceReminders(now);
@@ -126,6 +129,7 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
     return res.json({
       success: true,
       expired: expired.length,
+      alerts,
       reminders: reminders.length,
       reminderPoints: reminders.map((r) => ({ docId: String(r.doc._id ?? r.doc.id), daysUntil: r.daysUntil })),
     });

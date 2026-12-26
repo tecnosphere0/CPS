@@ -3,23 +3,17 @@
  */
 import { Request, Response, NextFunction } from "express";
 import Clinician from "../models/Clinician.js";
-import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import User from "../models/User.js";
-import { evaluateCompliance } from "../lib/clinicianCompliance.js";
+import { activeCatalogue, documentsByClinician, evaluateCompliance, percentageOf } from "../lib/clinicianCompliance.js";
 import { complianceRole, isOwnStaff } from "../lib/complianceAccess.js";
 
 /** The active clinicians this user may see, narrowed by the query, each with their compliance. */
 async function complianceRows(req: Request) {
   const user = (req as any).user;
   const { opsManager, clinicianType, search } = req.query as Record<string, string | undefined>;
-  const [clinicians, docs, users] = await Promise.all([
-    (Clinician as any).find({}).lean(), (ClinicianComplianceDoc as any).find({}).lean(), (User as any).find({}).lean(),
+  const [clinicians, docsOf, catalogue, users] = await Promise.all([
+    (Clinician as any).find({}).lean(), documentsByClinician(), activeCatalogue(), (User as any).find({}).lean(),
   ]);
-  const docsOf = new Map<string, any[]>();
-  for (const doc of docs) {
-    const own = docsOf.get(doc.clinician);
-    if (own) own.push(doc); else docsOf.set(doc.clinician, [doc]);
-  }
   const names = new Map<string, string>(users.map((u: any) => [String(u._id), u.fullName || u.name || ""]));
   const now = Date.now();
   return clinicians
@@ -32,7 +26,7 @@ async function complianceRows(req: Request) {
     .map((c: any) => ({
       _id: c._id, fullName: c.fullName, clinicianType: c.clinicianType,
       opsLead: c.opsLead ?? null, opsLeadName: names.get(String(c.opsLead)) ?? "",
-      ...evaluateCompliance(docsOf.get(String(c._id)) ?? [], now),
+      ...evaluateCompliance(c.clinicianType, docsOf.get(String(c._id)) ?? [], catalogue, now),
     }));
 }
 
@@ -51,11 +45,10 @@ export const complianceReport = async (req: Request, res: Response, next: NextFu
   try {
     const rows = await complianceRows(req);
     const sum = (field: string) => rows.reduce((n: number, r: any) => n + r[field], 0);
-    const required = sum("required");
     const compliant = rows.filter((r: any) => r.shortfalls.length === 0);
     const notCompliant = rows.filter((r: any) => r.shortfalls.length > 0);
     res.json({
-      overallPercentage: required ? Math.round((sum("valid") / required) * 100) : 0,
+      overallPercentage: rows.length ? percentageOf(sum("valid"), sum("required")) : 0,
       totalClinicians: rows.length,
       fullyCompliantCount: compliant.length,
       notCompliantCount: notCompliant.length,

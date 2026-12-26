@@ -11,7 +11,8 @@ import path from "path";
 import jwt from "jsonwebtoken";
 import { query } from "../config/db.js";
 import { storageService, isInternallyStoredUrl, UPLOADS_DIR } from "../services/storageService.js";
-import { COMPLIANCE_FILE_LINK_SECONDS } from "../config/clinicianConfig.js";
+import { isComplianceFileName } from "../middleware/upload.js";
+import { COMPLIANCE_ALLOWED_FILE_TYPES, COMPLIANCE_FILE_LINK_SECONDS } from "../config/clinicianConfig.js";
 
 /** Compliance files are kept in their own folder, which /uploads never serves. */
 export const COMPLIANCE_FOLDER = "compliance";
@@ -87,6 +88,7 @@ export async function fileInUse(stored: string, exceptClinician: string | null =
  */
 export async function fileUrlRefusal(fileUrl: string, clinicianId: string, byClinician: boolean): Promise<string | null> {
   if (!isInternallyStoredUrl(fileUrl)) return "fileUrl must reference an internally-stored file";
+  if (!isComplianceFileName(fileUrl.split(/[?#]/)[0])) return `File type not allowed. Allowed types: ${COMPLIANCE_ALLOWED_FILE_TYPES.join(", ")}`;
   // Without an object store a browser never holds the address of a file it has just uploaded.
   const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
   if (byClinician && driver === "local") return "Upload the file itself; fileUrl is not accepted";

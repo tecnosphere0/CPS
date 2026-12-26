@@ -615,6 +615,9 @@ export const addCertificateSchema = z.object({
 });
 export const updateCertificateSchema = addCertificateSchema.partial();
 
+/** The reviewer confirms the expiry date, or corrects it (CMP 02). */
+export const approveComplianceDocSchema = z.object({ expiryDate: calendarDay.optional() }).default({});
+
 /** Either our own check before an upload, or the object store's handshake (its own fields are passed on). */
 export const blobUploadTokenSchema = z.object({
   type:        z.string().max(100).optional(),

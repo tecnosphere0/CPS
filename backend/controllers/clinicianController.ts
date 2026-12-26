@@ -10,13 +10,13 @@ import bcrypt                  from "bcryptjs";
 import Clinician               from "../models/Clinician.js";
 import ClinicianClientHistory  from "../models/ClinicianClientHistory.js";
 import ClinicianLeaveEntry     from "../models/ClinicianLeaveEntry.js";
-import ClinicianComplianceDoc  from "../models/ClinicianComplianceDoc.js";
-import DocumentGroup           from "../models/DocumentGroup.js";
 import User                    from "../models/User.js";
 import { logAudit }            from "../middleware/auditLogger.js";
 import RestrictedClinician     from "../models/RestrictedClinician.js";
 import { getRestrictedEntities } from "../lib/clinicianRestriction.js";
 import { normalizeId }         from "../lib/ids.js";
+import { activeCatalogue, complianceOf, documentsByClinician, evaluateCompliance, recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
+import { maySeeCompliance } from "../lib/complianceAccess.js";
 import { calcAllBalances }     from "../lib/leaveCalc.js";
 import { linkUserToClinician, unlinkUserFromClinician } from "../lib/clinicianLink.js";
 import { syncClinicianStub } from "../lib/syncClinicianStub.js";
@@ -62,12 +62,6 @@ const matchesSearch = (clin, q) => {
   return hay.includes(String(q).toLowerCase());
 };
 
-// @ts-ignore
-const isExpired = (doc) => {
-  if (!doc?.expiryDate) return false;
-  return new Date(doc.expiryDate).getTime() < Date.now();
-};
-
 /* ─── LIST ───────────────────────────────────────────────── */
 export const getClinicians = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -104,12 +98,21 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
     }
     const derivedRestricted = (d: any) => (restrictedMap.get(String(d._id)) || []).length > 0;
 
+    // CMP 05: the same percentage as in the compliance report, and only for those who may see it.
+    const [docsOf, catalogue] = await Promise.all([documentsByClinician(), activeCatalogue()]);
+    const complianceById = new Map<string, any>();
+    for (const d of docs as any[]) {
+      if (!maySeeCompliance(d, (req as any).user)) continue;
+      const { shortfalls, ...result } = evaluateCompliance(d.clinicianType, docsOf.get(String(d._id)) ?? [], catalogue);
+      complianceById.set(String(d._id), { ...result, missing: shortfalls.length });
+    }
+
     // @ts-ignore
     if (type)       docs = docs.filter((d) => d.clinicianType === type);
     // @ts-ignore
     if (status)     docs = docs.filter((d) => d.status === status);               // CLN 04 status filter
     // @ts-ignore
-    if (minCompliance) docs = docs.filter((d) => Number(d.compliancePercentage || 0) >= Number(minCompliance));
+    if (minCompliance) docs = docs.filter((d) => (complianceById.get(String(d._id))?.percentage ?? 0) >= Number(minCompliance));
     // @ts-ignore
     if (contract)   docs = docs.filter((d) => d.contractType === contract);
     // @ts-ignore
@@ -150,89 +153,16 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
 
     const shiftCounts = await fetchShiftCountsByClinician();
 
-    /* ── Compliance summary for all clinicians ── */
-    // 1. Fetch all compliance docs in one query
-    const allCompDocs = await ClinicianComplianceDoc.find({}).lean();
-    const compDocsByClinician = new Map();
-    for (const d of allCompDocs) {
-      const cid = String(d.clinician || "");
-      if (!cid) continue;
-      if (!compDocsByClinician.has(cid)) compDocsByClinician.set(cid, []);
-      compDocsByClinician.get(cid).push(d);
-    }
-
-    // 2. Fetch all active document groups with their documents
-    const allGroups = await DocumentGroup.find({ active: { $ne: false } })
-      .populate({
-        path:  "documents",
-        select: "name mandatory active",
-        match:  { active: { $ne: false } },
-      })
-      .lean();
-
-    // @ts-ignore
-    const groupMap = new Map(allGroups.map((g) => [String(g._id), g]));
-
-    /* ── Build complianceSummary per clinician ── */
-    // @ts-ignore
-    const buildComplianceSummary = (clinician) => {
-      const assignedGroupIds = clinician.complianceGroups || [];
-      if (assignedGroupIds.length === 0) return null;
-
-      const clinDocs     = compDocsByClinician.get(String(clinician._id)) || [];
-      // @ts-ignore
-      const docByKey     = new Map(clinDocs.map((d) => [String(d.docKey  || ""), d]));
-      // @ts-ignore
-      const docByName    = new Map(clinDocs.map((d) => [String(d.docName || "").toLowerCase(), d]));
-
-      let total    = 0;
-      let uploaded = 0;
-      let missing  = 0;
-
-      for (const gid of assignedGroupIds) {
-        const group = groupMap.get(String(gid));
-        if (!group) continue;
-
-        // @ts-ignore
-        const groupDocs = (group.documents || []).filter((d) => d && d.active !== false);
-        for (const doc of groupDocs) {
-          total++;
-          const existing =
-            docByKey.get(String(doc._id)) ||
-            docByName.get(String(doc.name || "").toLowerCase()) ||
-            null;
-
-          // @ts-ignore
-          const rawStatus  = existing?.status || "missing";
-          const expired    = existing ? isExpired(existing) : false;
-          const status     = rawStatus === "approved" && expired ? "expired" : rawStatus;
-
-          if (status === "approved" || status === "uploaded") {
-            uploaded++;
-          } else {
-            missing++;
-          }
-        }
-      }
-
-      return {
-        groups:   assignedGroupIds.length,
-        total,
-        uploaded,
-        missing,
-        remaining: total - uploaded,
-      };
-    };
-
     // @ts-ignore
     const enriched = docs.map((d) => {
       const balances = calcAllBalances(leaveByClinician.get(String(d._id)) || []);
       const primaryBalance = balances.find((b) => b.contract === d.contractType) || balances[0];
       const shiftCount = shiftCounts.get(String(d._id)) || 0;
-      const complianceSummary = buildComplianceSummary(d);
+      const complianceSummary = complianceById.get(String(d._id)) ?? null;
+      const { compliancePercentage, ...record } = d;
 
       return {
-        ...d,
+        ...record,
         isRestricted:      derivedRestricted(d),                       // CLN 12 derived badge
         restrictedClients: restrictedMap.get(String(d._id)) || [],     // which clients flagged
         // @ts-ignore
@@ -241,7 +171,8 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
         supervisorName:    userMap.get(String(d.supervisor))?.fullName || userMap.get(String(d.supervisor))?.name || "",
         ...((req as any).user?.role === "clinician" ? {} : { alBalance: primaryBalance, leaveBalances: balances }),
         shiftCount,
-        complianceSummary, // ← NEW: null if no groups assigned, object otherwise
+        complianceSummary, // null for a role or a clinician whose compliance this user may not see
+        ...(complianceSummary && { compliancePercentage: complianceSummary.percentage }),
       };
     });
 
@@ -359,14 +290,18 @@ export const createClinician = async (req: Request, res: Response, next: NextFun
 export const getClinicianById = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = validateId(req.params.id);
-    const clinician = await Clinician.findById(id)
+    const found = await Clinician.findById(id)
       .populate("opsLead",    "fullName email role")
       .populate("supervisor", "fullName email role")
       .populate("user",       "fullName email role")
       .lean();
 
-    if (!clinician)
+    if (!found)
       return res.status(404).json({ message: "Clinician not found" });
+
+    const { compliancePercentage, ...record } = found as any;
+    const clinician = maySeeCompliance(found, (req as any).user)
+      ? { ...record, compliancePercentage: (await complianceOf(found)).percentage } : record;
 
     // CLN 12: is_restricted is DERIVED (display/filter only) from Module 02 restricted
     // data — which clients the clinician is flagged at. No booking block here (Module 05).
@@ -472,6 +407,8 @@ export const updateClinician = async (req: Request, res: Response, next: NextFun
     }
 
     await Clinician.findByIdAndUpdate(id, body, { new: true });
+    // Which documents are required depends on the type (CMP 05).
+    if (body.clinicianType !== undefined && body.clinicianType !== before.clinicianType) await recalcCompliancePercentage(id);
 
     const clinician = await Clinician.findById(id)
       .populate("opsLead", "fullName email role")

@@ -31,6 +31,7 @@
 import { Request, Response, NextFunction } from "express";
 import ComplianceDocument from "../models/ComplianceDocument.js";
 import { requiredForFrom } from "../config/complianceCatalogue.js";
+import { recalcAllCompliancePercentages } from "../lib/clinicianCompliance.js";
 import DocumentGroup      from "../models/DocumentGroup.js";
 import { logAudit }       from "../middleware/auditLogger.js";
 
@@ -195,6 +196,7 @@ export const createComplianceDoc = async (req: Request, res: Response, next: Nex
     });
 
     await audit(req, "CREATE_COMPLIANCE_DOCUMENT", "ComplianceDocument", null, doc);
+    await recalcAllCompliancePercentages(); // what is required has changed (CMP 05)
     res.status(201).json({ doc, message: "Compliance document created" });
   } catch (err: any) {
     if (sendCatalogueError(err, res)) return;
@@ -226,8 +228,11 @@ export const updateComplianceDoc = async (req: Request, res: Response, next: Nex
     const existing: any = await ComplianceDocument.findById(req.params.id).lean();
     if (!existing) return res.status(404).json({ message: "Document not found" });
 
+    const renamed = name !== undefined && name.trim() !== existing.name;
     const updateFields = {
       ...(name                !== undefined && { name: name.trim() }),
+      // Documents and imports that use the earlier name still find this entry.
+      ...(renamed && { aliases: [...new Set([...existing.aliases, existing.name])] }),
       ...(description         !== undefined && { description: description.trim() }),
       ...(category            !== undefined && { category }),
       requiredFor: requiredForFrom({ requiredFor, applicableTo, mandatory }, existing.requiredFor),
@@ -255,6 +260,7 @@ export const updateComplianceDoc = async (req: Request, res: Response, next: Nex
     if (!doc) return res.status(404).json({ message: "Document not found" });
 
     await audit(req, "UPDATE_COMPLIANCE_DOCUMENT", "ComplianceDocument", existing, doc);
+    await recalcAllCompliancePercentages();
     res.json({ doc, message: "Document updated" });
   } catch (err: any) {
     if (sendCatalogueError(err, res)) return;
@@ -277,6 +283,7 @@ export const deleteComplianceDoc = async (req: Request, res: Response, next: Nex
     );
     await audit(req, "DELETE_COMPLIANCE_DOCUMENT", "ComplianceDocument", doc, null,
       `Deleted "${(doc as any).name}" from the catalogue and from ${groups.length} group(s)${groups.length ? `: ${groups.map((g: any) => g.name).join(", ")}` : ""}`);
+    await recalcAllCompliancePercentages();
 
     res.json({ message: "Document deleted and removed from all groups" });
   } catch (err: any) {

@@ -32,6 +32,12 @@ export const isOwnStaff = (clinician: any, user: any): boolean => {
   return lead !== "" && lead === userIdOf(user);
 };
 
+/** Whether a clinician record goes to this user with its compliance. The routes give a clinician only their own record. */
+export const maySeeCompliance = (clinician: any, user: any): boolean => {
+  const role = complianceRole(user);
+  return COMPLIANCE_RECORD_ROLES.includes(role) && (role !== "ops_manager" || isOwnStaff(clinician, user));
+};
+
 const refusal = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
 async function refuse(req: Request, clinicianId: string, why: string): Promise<never> {
@@ -71,7 +77,7 @@ export async function requireComplianceRecord(req: Request, res: Response, next:
   }
 }
 
-const OPEN_TO_ALL = ["_id", "clinician", "document", "catalogueId", "docName", "docKey", "name", "mandatory", "status", "expiryDate"];
+const OPEN_TO_ALL = ["_id", "clinician", "document", "catalogueId", "docName", "docKey", "name", "mandatory", "status", "expiring", "expiryDate"];
 const CLINICIAN_ALSO = ["fileName", "noFileOnRecord", "uploadedAt", "approvedAt", "rejectedAt", "rejectReason"];
 const NEVER_SENT = ["fileUrl", "storagePath", "bucket"];
 

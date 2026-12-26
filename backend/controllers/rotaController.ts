@@ -35,7 +35,7 @@ import Shift from "../models/Shift.js";
 import RotaDistribution from "../models/RotaDistribution.js";
 import { prisma } from "../lib/prisma.js";
 import Clinician from "../models/Clinician.js";
-import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
+import { preStartComplete } from "../lib/clinicianCompliance.js";
 import ContactHistory from "../models/ContactHistory.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -86,20 +86,6 @@ const computeHours = (startTime, endTime) => {
   return Math.round(diff * 100) / 100;
 };
 
-const isExpired = (doc: any) => {
-  if (!doc?.expiryDate) return false;
-  return new Date(doc.expiryDate).getTime() < Date.now();
-};
-
-const REQUIRED_COMPLIANCE = [
-  { label: "DPA", match: /data\s*protection|dpa/i },
-  { label: "NDA", match: /non[-\s]*disclosure|nda/i },
-  { label: "Indemnity", match: /indemnity/i },
-  { label: "DBS", match: /dbs/i },
-  { label: "GPhC", match: /gphc/i },
-  { label: "Mandatory Training", match: /mandatory\s*training/i },
-];
-
 export async function checkRestrictedClinician(clinicianId: any, practiceId: any) {
   const clinician = toUUID(clinicianId);
   const practice = toUUID(practiceId);
@@ -128,6 +114,7 @@ export async function checkRestrictedClinician(clinicianId: any, practiceId: any
   return { blocked: false, reason: "" };
 }
 
+/** The pre-start checklist of the catalogue for the clinician's type (CMP 06). */
 export async function checkMandatoryCompliance(clinicianId: any) {
   const id = toMongoId(clinicianId);
   if (!id) {
@@ -135,21 +122,8 @@ export async function checkMandatoryCompliance(clinicianId: any) {
     err.statusCode = 400;
     throw err;
   }
-
-  const docs = await ClinicianComplianceDoc.find({ clinician: id }).lean();
-  const approved = docs.filter((d: any) => d.status === "approved" && !isExpired(d));
-
-  const missing: string[] = [];
-  for (const req of REQUIRED_COMPLIANCE) {
-    const found = approved.some((d: any) => {
-      const key = String(d.docKey || "");
-      const name = String(d.docName || "");
-      return req.match.test(key) || req.match.test(name);
-    });
-    if (!found) missing.push(req.label);
-  }
-
-  return { passed: missing.length === 0, missing };
+  const { complete, required, missing } = await preStartComplete(id);
+  return { passed: complete, required, missing };
 }
 
 export function validateCoverEntry(entry: any = {}) {

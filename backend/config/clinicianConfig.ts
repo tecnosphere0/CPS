@@ -62,35 +62,27 @@ export const CLINICAL_DATA_SOURCE: "clinician_record" | "external" = "clinician_
  * they are recorded here to confirm.
  * ASSUMPTION TO CONFIRM (§10 pt5/pt6).
  */
-/**
- * CLN 04 — compliance document tracking. Editable doc-type list + file rules + reminder
- * schedule. The §10 points below are FLAGGED DEFAULTS, NOT signed decisions.
- */
+/** The 10 documents of Appendix A Module 06, as the first migration puts them in the catalogue. The catalogue decides which are required. */
 export const COMPLIANCE_DOC_TYPES = [
   "DPA", "NDA", "Confidentiality", "Passport", "Indemnity", "DBS",
   "Mandatory Training", "GPhC", "CCG NMP", "Prescribing Policies",
 ] as const;
 
-// §10 pt15 — allowed file types + max size (ASSUMPTION TO CONFIRM).
+// Module 06 section 10 pt15: file types and size of compliance documents.
 export const COMPLIANCE_ALLOWED_FILE_TYPES = ["pdf", "jpg", "jpeg", "png", "doc", "docx"] as const;
-export const COMPLIANCE_MAX_FILE_MB = 25;
+export const COMPLIANCE_MAX_FILE_MB = Number(process.env.COMPLIANCE_MAX_FILE_MB) || 25;
 /** How long a link to a compliance file works. Section 10 pt9 says "short-lived" and gives no figure. */
 export const COMPLIANCE_FILE_LINK_SECONDS = 120;
-// §10 pt15 — how long expired docs are kept, and who may delete (ASSUMPTION TO CONFIRM).
-export const COMPLIANCE_EXPIRED_RETENTION_DAYS = 365 * 7; // aligned to the 7-year policy
+// Section 10 pt15: how long expired documents are kept, and who may delete.
+export const COMPLIANCE_EXPIRED_RETENTION_DAYS = 365 * 7;
 export const COMPLIANCE_DELETE_ROLES = ["super_admin"] as const;
+
+/** An approved document is shown as "expiring" this many days before its date: the first reminder (section 10 pt4). */
+export const COMPLIANCE_EXPIRING_DAYS = { document: 30, training: 60 } as const;
 
 // §10 pt1 — alert timing. The docs give conflicting schedules; ASSUMED reminder points
 // (days before expiry). ASSUMPTION TO CONFIRM (§10 pt1).
 export const COMPLIANCE_REMINDER_DAYS = [28, 14, 7, 0] as const;
-
-// §10 pt4 — compliance-% formula. ASSUMED: % = approved mandatory / total mandatory, an
-// EXPIRED doc counts as MISSING, and a clinician with NO mandatory docs reads as 0%
-// ("pending" — an empty/new clinician is not compliant yet, since % reflects completeness).
-// Which docs are required per clinician type is ALSO unconfirmed here.
-// ASSUMPTION TO CONFIRM (§10 pt4).
-export const COMPLIANCE_EXPIRED_COUNTS_AS_MISSING = true;
-export const COMPLIANCE_EMPTY_IS_FULL = false;
 
 export const CLINICIAN_ROLE_VISIBILITY = {
   // pt6 — finance is NOT named for clinician profiles (assumed excluded). NOTE: the live

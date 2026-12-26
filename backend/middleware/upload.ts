@@ -4,25 +4,15 @@ import path from "path";
 import rateLimit from "express-rate-limit";
 import authConfig from "../config/authConfig.js";
 import { getClientIp } from "../lib/getClientIp.js";
+import { COMPLIANCE_ALLOWED_FILE_TYPES, COMPLIANCE_MAX_FILE_MB } from "../config/clinicianConfig.js";
 
 const storage = multer.memoryStorage();
 
 /**
  * MIME type and extension allowlist (AUTH 14)
- * Only allowed: pdf, png, jpg/jpeg, docx, xlsx, csv, txt.
+ * Only allowed: pdf, png, jpg/jpeg, docx, xlsx, csv, txt. Compliance documents have their own list below.
  * Prohibited: html, svg, js, exe, and executable/script formats.
  */
-export const ALLOWED_MIME_TO_EXT: Record<string, string[]> = {
-  "application/pdf": [".pdf"],
-  "image/png": [".png"],
-  "image/jpeg": [".jpg", ".jpeg"],
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
-  "text/csv": [".csv"],
-  "text/plain": [".txt", ".csv"],
-  "application/vnd.ms-excel": [".csv"],
-};
-
 export const ALLOWED_EXT_TO_MIME: Record<string, string[]> = {
   ".pdf": ["application/pdf"],
   ".png": ["image/png"],
@@ -40,6 +30,9 @@ export const DISALLOWED_EXTENSIONS = new Set([
   ".jar", ".war", ".ear", ".msi", ".dll", ".com", ".scr"
 ]);
 
+const OLE_HEADER = Buffer.from("d0cf11e0a1b11ae1", "hex");
+const WORD_STREAM = Buffer.from("WordDocument", "utf16le");
+
 export class FileValidationError extends Error {
   statusCode: number;
   constructor(message: string) {
@@ -56,6 +49,7 @@ export class FileValidationError extends Error {
  * JPEG: \xFF\xD8\xFF
  * DOCX: PK\x03\x04 with 'word/'
  * XLSX: PK\x03\x04 with 'xl/'
+ * DOC:  \xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1 (OLE file) with a 'WordDocument' stream
  * TXT / CSV: plain text (no null bytes or binary chars, no HTML/SVG/script tags)
  */
 export function detectFileSignature(
@@ -117,7 +111,12 @@ export function detectFileSignature(
     return null;
   }
 
-  // 5. Plain text / CSV
+  // 5. DOC: other OLE files (xls, msi) have no WordDocument stream
+  if (buffer.subarray(0, 8).equals(OLE_HEADER)) {
+    return buffer.includes(WORD_STREAM) ? { ext: ".doc", mime: "application/msword" } : null;
+  }
+
+  // 6. Plain text / CSV
   // Check for binary characters / null bytes
   if (buffer.includes(0x00)) {
     return null;
@@ -141,18 +140,9 @@ export function detectFileSignature(
   return { ext: ".txt", mime: "text/plain" };
 }
 
-export const upload = multer({
-  storage,
-  preservePath: true,
-  limits: {
-    get fileSize() {
-      return authConfig.uploads.maxFileSize;
-    },
-    get files() {
-      return authConfig.uploads.maxFilesPerRequest;
-    },
-  },
-  fileFilter: (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
+/** Accepts a file by its name and MIME type, which must agree and be in `extToMime`. */
+const allowOnly = (extToMime: Record<string, string[]>) =>
+  (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
     const rawName = file.originalname || "";
 
     // 1. Path traversal check: reject '../', '..\', or directory components
@@ -169,25 +159,73 @@ export const upload = multer({
     }
 
     // 3. Extension allowlist check
-    const validMimesForExt = ALLOWED_EXT_TO_MIME[ext];
+    const validMimesForExt = extToMime[ext];
     if (!validMimesForExt) {
       return cb(new FileValidationError(`File extension '${ext}' is not supported.`));
     }
 
     // 4. MIME allowlist check
-    const validExtsForMime = ALLOWED_MIME_TO_EXT[mime];
-    if (!validExtsForMime) {
+    if (!Object.values(extToMime).some((mimes) => mimes.includes(mime))) {
       return cb(new FileValidationError(`MIME type '${mime}' is not supported.`));
     }
 
     // 5. Extension and MIME agreement check
-    if (!validMimesForExt.includes(mime) || !validExtsForMime.includes(ext)) {
+    if (!validMimesForExt.includes(mime)) {
       return cb(new FileValidationError(`File extension '${ext}' does not match MIME type '${mime}'.`));
     }
 
     cb(null, true);
+  };
+
+export const upload = multer({
+  storage,
+  preservePath: true,
+  limits: {
+    get fileSize() {
+      return authConfig.uploads.maxFileSize;
+    },
+    get files() {
+      return authConfig.uploads.maxFilesPerRequest;
+    },
   },
+  fileFilter: allowOnly(ALLOWED_EXT_TO_MIME),
 });
+
+/* ── Compliance documents (Module 06 section 10 pt15) ─────────────────────── */
+
+const COMPLIANCE_EXT_TO_MIME: Record<string, string[]> = Object.fromEntries(
+  COMPLIANCE_ALLOWED_FILE_TYPES.map((type) => [`.${type}`, type === "doc" ? ["application/msword"] : ALLOWED_EXT_TO_MIME[`.${type}`]]));
+export const COMPLIANCE_MIME_TYPES = [...new Set(Object.values(COMPLIANCE_EXT_TO_MIME).flat())];
+export const COMPLIANCE_MAX_FILE_BYTES = COMPLIANCE_MAX_FILE_MB * 1024 * 1024;
+const COMPLIANCE_TYPES_TEXT = COMPLIANCE_ALLOWED_FILE_TYPES.join(", ");
+
+export const isComplianceFileName = (name: string): boolean => path.extname(name).toLowerCase() in COMPLIANCE_EXT_TO_MIME;
+
+/** Why a file is not accepted as a compliance document, or null when it is: its content must be what its name says. */
+export function complianceFileRefusal(buffer: Buffer, name: string): string | null {
+  const ext = path.extname(name).toLowerCase().replace(".jpeg", ".jpg");
+  const isWhatItSays = isComplianceFileName(name) && detectFileSignature(buffer, name)?.ext === ext
+    && (ext !== ".docx" || buffer.includes("word/"));
+  return isWhatItSays ? null : `The content of "${name}" is not a valid ${COMPLIANCE_TYPES_TEXT} file.`;
+}
+
+const complianceUpload = multer({
+  storage,
+  preservePath: true,
+  // The parser refuses a file that reaches the limit, and one of exactly the maximum is allowed.
+  limits: { fileSize: COMPLIANCE_MAX_FILE_BYTES + 1, files: 1 },
+  fileFilter: allowOnly(COMPLIANCE_EXT_TO_MIME),
+});
+
+/** One compliance file in the field "file". */
+export const uploadComplianceFile = (req: Request, res: Response, next: NextFunction) =>
+  complianceUpload.single("file")(req, res, (err: any) => {
+    if (err?.code === "LIMIT_FILE_SIZE") {
+      return res.status(400).json({ success: false, message: `File too large. Maximum size is ${COMPLIANCE_MAX_FILE_MB}MB.` });
+    }
+    if (err instanceof FileValidationError) err.message += ` Allowed types: ${COMPLIANCE_TYPES_TEXT}.`;
+    return err ? handleMulterError(err, req, res, next) : next();
+  });
 
 /**
  * Per-user upload rate limiter (AUTH 14)
