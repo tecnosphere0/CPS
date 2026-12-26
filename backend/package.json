@@ -13,6 +13,7 @@
     "backfill:email-hashes": "tsx scripts/backfill-email-hashes.ts",
     "routes:matrix": "tsx scripts/route-matrix.ts",
     "gdpr:anonymise": "tsx scripts/gdpr-anonymise.ts",
+    "compliance:import": "tsx scripts/import-compliance-tracker.ts",
     "test:prepare-db": "tsx scripts/ci-prepare-test-db.ts"
   },
   "dependencies": {
@@ -35,6 +36,7 @@
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "prisma": "^6.4.1",
+    "read-excel-file": "^9.3.32",
     "swagger-jsdoc": "^6.3.0",
     "swagger-ui-express": "^5.0.1",
     "tsx": "^4.22.4",

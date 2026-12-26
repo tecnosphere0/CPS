@@ -42,3 +42,21 @@ export function requiredForFrom(
   if (body.mandatory === true && !types?.length) return ALL_TYPES;
   return types ?? ALL_TYPES;
 }
+
+/**
+ * The import of the Excel compliance trackers (CMP 12): the column headings and the words in the status column
+ * that are understood. ASSUMPTION, CPS to confirm with the real trackers: section 10 pt16 names the four
+ * columns and not how they are written. Anything else is reported by the import and not guessed.
+ */
+export const TRACKER_COLUMNS = {
+  clinician: ["clinician", "clinician name", "full name", "name"],
+  document:  ["document type", "document", "document name"],
+  expiry:    ["expiry date", "expiry", "expires", "expiration date"],
+  status:    ["status", "compliance status"],
+  email:     ["email", "email address", "clinician email"], // optional: tells two clinicians with one name apart
+} as const;
+export const TRACKER_STATUSES = {
+  held:    ["approved", "valid", "compliant", "complete", "completed", "current", "in date", "received", "yes", "expiring", "expiring soon"],
+  expired: ["expired", "out of date"],
+  notHeld: ["missing", "not received", "outstanding", "required", "no", "none", "n/a", "not applicable"],
+} as const;
