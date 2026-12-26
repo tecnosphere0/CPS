@@ -26,6 +26,12 @@ export type GapReason = (typeof GAP_REASONS)[number];
  */
 export const COVER_REQUEST_STATUSES = ["open", "assigned", "filled", "cancelled"] as const;
 
+/** ASSUMPTION (§10 pt6): the experience a cover request can ask for, from the systems and workstreams of the clinician profile. */
+export const EXPERIENCE_OPTIONS = [
+  "EMIS", "SystmOne", "SMR", "EHCH", "Enhanced Access", "QOF Reviews", "Care Homes", "Long-Term Conditions",
+  "Frailty", "Medicines Reconciliation", "Anticoagulation",
+] as const;
+
 /** "cppe" is what the screens send and what `shifts` used to store; the one name is cppe_training. */
 export const normaliseShiftStatus = (status: any, fallback = "working"): string => {
   const s = String(status || fallback).trim().toLowerCase();
@@ -60,4 +66,8 @@ export const ROTA_ROLES = {
   remove: ["super_admin", "ops_manager"],
   /** pt14 — it shows names with leave and sickness. */
   dailyBreakdown: ["super_admin", "ops_manager", "workforce", "director"],
+  /** ROT 08 to ROT 10 — the gap and cover screens. */
+  gaps: ["super_admin", "ops_manager", "workforce", "director"],
+  /** The send day (pt13), until Module 14 owns the settings. */
+  settings: ["super_admin"],
 };

@@ -11,14 +11,16 @@
 import { query } from "../config/db.js";
 import { GAP_REASONS, GapReason, gapUrgencyBand } from "../config/rotaConfig.js";
 import { toDateOnly } from "../lib/dateOnly.js";
-import { SQL_CLINICAL_SYSTEM, SQL_PRACTICE_JOINS, SQL_PRACTICE_NAME } from "../lib/sqlJoins.js";
+import { SQL_CLIENT_NAME, SQL_CLINICAL_SYSTEM, SQL_PRACTICE_JOINS, SQL_PRACTICE_NAME } from "../lib/sqlJoins.js";
 
 const badRequest = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
 
 const SELECT_GAP = `
   SELECT g.*, ${SQL_PRACTICE_NAME} AS practice_name, ${SQL_CLINICAL_SYSTEM("s")} AS clinical_system,
          s.status AS shift_status, s.service_code, s.day_of_week, s.hourly_rate,
-         u.full_name AS responsible_ops_manager_name
+         u.full_name AS responsible_ops_manager_name, ${SQL_CLIENT_NAME("g.client_id")} AS client_name,
+         (SELECT COALESCE(a.data->>'fullName', a.data->>'name') FROM app_records a
+           WHERE a.model = 'Clinician' AND g.clinician_id IN (a.id, a.data->>'user') LIMIT 1) AS clinician_name
     FROM gaps g
     LEFT JOIN shifts s ON s.id = g.shift_id
     ${SQL_PRACTICE_JOINS("g.practice_id")}
@@ -71,6 +73,26 @@ class Gap {
       ]
     );
     return this.findById(rows[0].id);
+  }
+
+  /** The gap of a base-pattern slot that has no shift. A slot that has one by now keeps the gap of its shift. */
+  static async recordForPattern(data: {
+    base_pattern_id: string; date: string; practice_id: string; client_id: string | null; client_type: string | null; clinician_id: string | null;
+    start_time: string; end_time: string; hours: number; reason: GapReason; responsible_ops_manager: string | null; source_leave_id: string | null;
+  }): Promise<void> {
+    await query(
+      `INSERT INTO gaps (base_pattern_id, clinician_id, practice_id, client_id, client_type, date, start_time, end_time, hours,
+                         reason, responsible_ops_manager, urgency_band, source_leave_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, (SELECT id FROM users WHERE id::text = $11), $12, $13)
+       ON CONFLICT (base_pattern_id, date) WHERE base_pattern_id IS NOT NULL DO UPDATE SET
+         clinician_id = EXCLUDED.clinician_id, reason = EXCLUDED.reason, start_time = EXCLUDED.start_time, end_time = EXCLUDED.end_time,
+         hours = EXCLUDED.hours, source_leave_id = EXCLUDED.source_leave_id, updated_at = NOW()
+         WHERE gaps.shift_id IS NULL`,
+      [
+        data.base_pattern_id, data.clinician_id, data.practice_id, data.client_id, data.client_type, data.date, data.start_time, data.end_time,
+        data.hours, data.reason, data.responsible_ops_manager, gapUrgencyBand(data.date), data.source_leave_id,
+      ]
+    );
   }
 
   static async findById(id: string) {

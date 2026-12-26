@@ -1,7 +1,6 @@
-import { randomUUID } from "crypto";
 import { Request } from "express";
-import { query } from "../config/db.js";
 import { logAudit } from "../middleware/auditLogger.js";
+import { raiseEvent } from "./rotaEvents.js";
 
 export type BlockCode = "RESTRICTED" | "COMPLIANCE" | "GAP_COVERED" | "DOUBLE_BOOKING";
 
@@ -31,30 +30,14 @@ export async function logBlockedBooking(req: Request, code: BlockCode, reason: s
 }
 
 /**
- * The event for Module 12, in the notification store that exists today. ASSUMPTION: Module 12 has not decided
- * who gets it, so it goes to the roles that make bookings. Never to the clinician, who may not see the reason
- * (§10 pt8). The booking is refused and logged whether or not the alert can be stored.
+ * ASSUMPTION: Module 12 has not decided who gets this alert, so it goes to the roles that make bookings. Never to
+ * the clinician, who may not see the reason (§10 pt8).
  */
 async function raiseRestrictedBookingAlert(req: Request, reason: string, slot: BlockedSlot): Promise<void> {
   const user = (req as any).user || {};
-  const now = new Date().toISOString();
-  const data = {
-    type: "restricted_booking_attempt",
-    audience: "admin",
-    roles: ["super_admin", "ops_manager", "workforce"],
-    clinicianId: slot.clinician_id, practiceId: slot.practice_id, date: slot.date || null,
-    attemptedBy: String(user._id || user.id || ""),
-    reason,
-    message: `A restricted clinician could not be booked${slot.date ? ` for ${slot.date}` : ""}: ${reason}`,
-    read: false,
-    createdAt: now,
-  };
-  try {
-    await query(
-      `INSERT INTO app_records (model, id, data, created_at, updated_at) VALUES ('notification', $1, $2, NOW(), NOW())`,
-      [randomUUID(), JSON.stringify(data)]
-    );
-  } catch (err: any) {
-    console.error("[ROTA] The restricted booking alert could not be stored:", err.message);
-  }
+  await raiseEvent(
+    "restricted_booking_attempt", { roles: ["super_admin", "ops_manager", "workforce"] },
+    `A restricted clinician could not be booked${slot.date ? ` for ${slot.date}` : ""}: ${reason}`,
+    { clinicianId: slot.clinician_id, practiceId: slot.practice_id, date: slot.date || null, attemptedBy: String(user._id || user.id || ""), reason }
+  );
 }

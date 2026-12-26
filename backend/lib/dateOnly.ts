@@ -33,3 +33,16 @@ export const addMonths = (date: string, months: number): string => {
   const lastDay = new Date(Date.UTC(y, m - 1 + months + 1, 0)).getUTCDate();
   return new Date(Date.UTC(y, m - 1 + months, Math.min(d, lastDay))).toISOString().slice(0, 10);
 };
+
+/** The moment a clock in the UK shows this date and time (midnight without a time). */
+export const londonInstant = (date: string, time?: string | null): number => {
+  const asUtc = Date.parse(`${date}T${String(time || "00:00").slice(0, 5)}:00Z`);
+  const shown = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/London", dateStyle: "short", timeStyle: "medium" }).format(asUtc);
+  return asUtc - (Date.parse(`${shown.replace(" ", "T")}Z`) - asUtc);
+};
+
+/** Hours from now until a shift starts, and whether it is over. One without times lasts the whole day. */
+export const startsIn = (date: string, start?: string | null, end?: string | null, now = Date.now()) => ({
+  hours: Math.round(((londonInstant(date, start) - now) / 3_600_000) * 10) / 10,
+  over: londonInstant(date, end || "23:59") <= now,
+});

@@ -12,8 +12,11 @@ import { SQL_SLOT_IS_UNFILLED } from "./Gap.js";
 import { SQL_CLINICAL_SYSTEM, SQL_PRACTICE_JOINS, SQL_PRACTICE_NAME } from "../lib/sqlJoins.js";
 
 const SELECT_REQUEST = `
-  SELECT cr.*, g.shift_id, g.practice_id, g.client_id, g.client_type, g.date, g.start_time, g.end_time,
+  SELECT cr.*, g.shift_id, g.base_pattern_id, g.practice_id, g.client_id, g.client_type, g.date, g.start_time, g.end_time,
          g.hours AS hours_needed, g.reason, g.responsible_ops_manager, s.service_code,
+         COALESCE((SELECT u.full_name FROM users u WHERE u.id = g.responsible_ops_manager), 'Unassigned') AS responsible_ops_manager_name,
+         (SELECT COALESCE(a.data->>'fullName', a.data->>'name') FROM app_records a
+           WHERE a.model = 'Clinician' AND cr.filled_by IN (a.id, a.data->>'user') LIMIT 1) AS filled_by_name,
          ${SQL_PRACTICE_NAME} AS practice_name, ${SQL_CLINICAL_SYSTEM("s")} AS clinical_system
     FROM cover_requests cr
     JOIN gaps g ON g.id = cr.gap_id
@@ -39,10 +42,21 @@ class CoverRequest {
     return { request: await this.findByGapId(gapId), created: inserted.rows.length > 0 };
   }
 
-  static async find({ status }: { status?: string } = {}): Promise<any[]> {
+  /** Raise the request of every one of these gaps that has none. Returns the new ones. */
+  static async createForGaps(gapIds: string[]): Promise<any[]> {
     const { rows } = await query(
-      `${SELECT_REQUEST} WHERE ($1::text IS NULL OR cr.status = $1) ORDER BY g.date ASC, g.start_time ASC NULLS LAST`,
-      [status || null]
+      `INSERT INTO cover_requests (gap_id, experience_options, status) SELECT id, '{}', 'open' FROM unnest($1::uuid[]) id ON CONFLICT (gap_id) DO NOTHING RETURNING *`,
+      [gapIds]
+    );
+    return rows;
+  }
+
+  /** `from` leaves out the requests for shifts before that date. */
+  static async find({ status, from }: { status?: string; from?: string } = {}): Promise<any[]> {
+    const { rows } = await query(
+      `${SELECT_REQUEST} WHERE ($1::text IS NULL OR cr.status = $1) AND ($2::date IS NULL OR g.date >= $2::date)
+        ORDER BY g.date ASC, g.start_time ASC NULLS LAST`,
+      [status || null, from || null]
     );
     return Array.from(new Map(rows.map((r: any) => [r.id, this.mapRow(r)])).values());
   }
@@ -108,9 +122,25 @@ class CoverRequest {
     return this.findById(id);
   }
 
-  static async markEmailSent(id: string) {
-    await query(`UPDATE cover_requests SET email_sent_at = NOW(), updated_at = NOW() WHERE id::text = $1`, [String(id)]);
+  /** The requests of these gaps, by gap. */
+  static async forGaps(gapIds: string[]): Promise<Map<string, any>> {
+    const { rows } = await query(`SELECT * FROM cover_requests WHERE gap_id = ANY($1::uuid[])`, [gapIds]);
+    return new Map(rows.map((r: any) => [r.gap_id, r]));
+  }
+
+  static async setExperience(id: string, options: string[]) {
+    await query(`UPDATE cover_requests SET experience_options = $1, updated_at = NOW() WHERE id::text = $2`, [options, String(id)]);
     return this.findById(id);
+  }
+
+  /** True for the one caller that may send the email of this open request: it has none yet, and is marked as sent. */
+  static async claimEmail(id: string): Promise<boolean> {
+    const { rows } = await query(
+      `UPDATE cover_requests SET email_sent_at = NOW(), updated_at = NOW()
+        WHERE id::text = $1 AND status = 'open' AND email_sent_at IS NULL RETURNING id`,
+      [String(id)]
+    );
+    return rows.length > 0;
   }
 
   static mapRow(row: any) {

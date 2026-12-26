@@ -11,7 +11,7 @@
 
 import express, { Router, Request, Response, NextFunction } from "express";
 import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
-import { createCoverRequestSchema, assignCoverRequestSchema, updateCoverStatusSchema } from "../lib/validation.js";
+import { createCoverRequestSchema, assignCoverRequestSchema, experienceOptionsSchema, updateCoverStatusSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { ROTA_ROLES } from "../config/rotaConfig.js";
@@ -21,6 +21,7 @@ import {
   getOpenCoverRequests,
   updateCoverStatus,
 } from "../controllers/coverController.js";
+import { setExperienceOptions } from "../controllers/rotaGapController.js";
 
 const router = express.Router();
 
@@ -28,7 +29,7 @@ const router = express.Router();
 /* ROLE-BASED MIDDLEWARE GROUPS                                */
 /* ─────────────────────────────────────────────────────────── */
 
-const viewer = [verifyToken, allowRoles(...ROTA_ROLES.view)];
+const viewer = [verifyToken, allowRoles(...ROTA_ROLES.gaps)];
 const editor = [verifyToken, allowRoles(...ROTA_ROLES.edit)];
 
 /* ═════════════════════════════════════════════════════════ */
@@ -342,6 +343,22 @@ router.post("/:id/assign", ...editor, validateParams(idParamSchema), validateBod
  *         description: Cannot update - shift date has passed or request already completed
  */
 router.put("/:id/status", ...editor, validateParams(idParamSchema), validateBody(updateCoverStatusSchema), updateCoverStatus);
+
+/**
+ * @swagger
+ * /api/v1/cover/{id}/experience:
+ *   patch:
+ *     tags: [Cover Requests]
+ *     summary: Set the experience the cover needs
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Saved }
+ *       403: { description: Insufficient permissions, or not the caller's own client }
+ *       404: { description: Cover request not found }
+ */
+router.patch("/:id/experience", ...editor, validateParams(idParamSchema), validateBody(experienceOptionsSchema), setExperienceOptions);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

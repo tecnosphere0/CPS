@@ -5,10 +5,12 @@
 import { Request } from "express";
 import { inTransaction, query } from "../config/db.js";
 import { SQL_PRACTICE_JOINS, SQL_PRACTICE_NAME } from "./sqlJoins.js";
+import { approvedLeave } from "./approvedLeave.js";
 import { BlockedSlot, logBlockedBooking } from "./blockedBooking.js";
 import { preStartComplete } from "./clinicianCompliance.js";
 import { idsOfClinician, restrictionAtPractice } from "./clinicianRestriction.js";
 import { toDateOnly } from "./dateOnly.js";
+import { LEAVE_STATUSES } from "../config/rotaConfig.js";
 
 /** A shift with one of these statuses books its clinician; leave, a gap and a cancelled shift do not. */
 export const isBooking = (status: string): boolean => ["working", "cover"].includes(status);
@@ -66,6 +68,8 @@ export async function lockBookings(ids: string[]): Promise<void> {
   );
 }
 
+const LEAVE_NAMES: Record<string, string> = { annual: "annual leave", sick: "sick leave", cppe: "CPPE training" };
+
 class DoubleBooking extends Error {
   statusCode = 409;
   constructor(message: string, readonly slot: Slot) { super(message); }
@@ -73,7 +77,8 @@ class DoubleBooking extends Error {
 
 /**
  * ROT 15 — runs `save` in a transaction when the clinician is free in all these slots, which are of one
- * clinician. An overlap with another shift, at any practice, is logged and thrown as an error for the user (409).
+ * clinician. An overlap with another shift, at any practice, or approved leave on that day, also when there is no
+ * shift for it, is logged and thrown as an error for the user (409).
  */
 export async function saveWhenFree<T>(req: Request, slots: Slot[], save: () => Promise<T>): Promise<T> {
   try {
@@ -87,7 +92,13 @@ export async function saveWhenFree<T>(req: Request, slots: Slot[], save: () => P
           ORDER BY s.date, s.start_time`,
         [ids, slots.map((s) => s.date)]
       );
+      const dates = slots.map((s) => s.date).sort();
+      const leave = (await approvedLeave(dates[0], dates[dates.length - 1])).filter((l) => ids.includes(l.clinician_id));
       for (const slot of slots) {
+        // Somebody who takes back the leave on its own shift knows about it.
+        const takesBack = rows.some((r: any) => r.id === slot.shift_id && (LEAVE_STATUSES as readonly string[]).includes(r.status));
+        const away = !takesBack && leave.find((l) => l.from <= slot.date && slot.date <= l.to);
+        if (away) throw new DoubleBooking(`This clinician has approved ${LEAVE_NAMES[away.leave_type] || "leave"} on ${slot.date}`, slot);
         const other = rows.find((r: any) => r.id !== slot.shift_id && toDateOnly(r.date) === slot.date && overlaps(r, slot));
         if (!other) continue;
         const what = isBooking(other.status) ? "works" : `has ${other.status.replace("_", " ")}`;

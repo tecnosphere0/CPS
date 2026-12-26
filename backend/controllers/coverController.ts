@@ -4,11 +4,12 @@ import { auditGapChange } from "../lib/gapAudit.js";
 import { refusePractice, userIdOf } from "../lib/rotaAccess.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import { bookCover } from "./rotaController.js";
-import CoverRequest, { checkStatus } from "../models/CoverRequest.js";
+import CoverRequest from "../models/CoverRequest.js";
 import Gap, { UNFILLED_STATUSES } from "../models/Gap.js";
 import Shift from "../models/Shift.js";
 import { GAP_REASONS } from "../config/rotaConfig.js";
 import { recordGap } from "../lib/rotaGaps.js";
+import { raiseUrgentCover } from "../services/rotaGapService.js";
 import { hoursFromTimes } from "../lib/shiftHours.js";
 import { isUuid } from "../lib/clinicianLink.js";
 
@@ -20,7 +21,6 @@ export const getOpenCoverRequests = replyHandler(async (_req: Request, res: Resp
 export const createCoverRequest = replyHandler(async (req: Request, res: Response, next: NextFunction) => {
   // A request always belongs to a gap (one request per gap): the gap of the given shift, or a new one.
   const body = req.body || {};
-  checkStatus(body.status || "open"); // before anything is written
   let slot: any = { ...body, practice_id: body.practice_id || body.surgery_id };
   if (body.shift_id) {
     slot = isUuid(body.shift_id) ? await Shift.findById(body.shift_id) : null;
@@ -39,7 +39,6 @@ export const createCoverRequest = replyHandler(async (req: Request, res: Respons
   const gap: any = await auditGapChange(req, [known?.id], slot.id || null, () => recordGap(slot, reason));
   const { request, created } = await CoverRequest.createForGap(gap.id, {
     raised_by: userIdOf(req),
-    status: body.status,
   });
   const audit = (action: string, before: any, after: any) =>
     logAudit(req as any, action, "CoverRequest", {
@@ -48,11 +47,13 @@ export const createCoverRequest = replyHandler(async (req: Request, res: Respons
     });
   if (created) {
     await audit("CREATE_COVER_REQUEST", null, request);
+    await raiseUrgentCover([gap.id]);
     return ok(res, request, "Cover request created", 201);
   }
   if (await CoverRequest.reopenForGap(gap.id)) {
     const reopened = await CoverRequest.findByGapId(gap.id);
     await audit("UPDATE_COVER_REQUEST", request, reopened);
+    await raiseUrgentCover([gap.id]);
     return ok(res, reopened, "Cover request opened again");
   }
   return ok(res, request, "This gap already has a cover request");
@@ -66,14 +67,21 @@ export const assignCoverRequest = replyHandler(async (req: Request, res: Respons
   return bookCover(req, res, { gap_id: request.gap_id, clinician_id: clinician_id || assigned_to, service_code, booking_status });
 });
 
+/** Close a request that is not needed, or open it again. It is filled by booking the cover, not here. */
 export const updateCoverStatus = replyHandler(async (req: Request, res: Response) => {
   const before: any = await CoverRequest.findById(String(req.params.id));
   if (!before) return fail(res, 404, "Cover request not found");
   if (await refusePractice(req, res, before.practice_id)) return;
-  const updated = await CoverRequest.updateStatus(before.id, req.body.status);
+  const { status } = req.body;
+  if (status === "cancelled" && (await Gap.hasCover(before.gap_id))) return fail(res, 409, "Cover is booked for this request. Cancel that shift first");
+  if (status === "open" && before.status !== "open" && !(await CoverRequest.reopenForGap(before.gap_id))) {
+    return fail(res, 409, "Somebody works this shift, or it was cancelled, so it needs no cover");
+  }
+  const updated = status === "open" ? await CoverRequest.findById(before.id) : await CoverRequest.updateStatus(before.id, status);
   await logAudit(req as any, "UPDATE_COVER_REQUEST", "CoverRequest", {
-    resourceId: before.id, detail: `Cover request status set to ${req.body.status}`,
+    resourceId: before.id, detail: `Cover request status set to ${status}`,
     before: { cover_request: before }, after: { cover_request: updated },
   });
+  if (status === "open") await raiseUrgentCover([before.gap_id]);
   return ok(res, updated, "Cover request status updated");
 });

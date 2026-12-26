@@ -30,3 +30,8 @@ export const SQL_PRACTICE_JOINS = (practiceIdCol: string = "s.practice_id"): str
   LEFT JOIN app_records cl ON cl.model IN ('Client', 'client') AND cl.id::text = ${practiceIdCol}::text
   LEFT JOIN clients cli ON cli.id::text = ${practiceIdCol}::text
 `;
+
+/** The name of a rota client, a PCN or a practice, by its id column. */
+export const SQL_CLIENT_NAME = (clientIdCol: string): string =>
+  `(SELECT NULLIF(TRIM(a.data->>'name'), '') FROM app_records a
+     WHERE a.model IN ('client', 'pcn', 'PCN', 'practice', 'Practice') AND a.id = ${clientIdCol} AND a.data ? 'name' LIMIT 1)`;

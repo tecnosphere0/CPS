@@ -35,3 +35,9 @@ export function bankHolidaysOf(year: number): Map<string, string> {
   }
   return new Map(Object.entries(DATES[year]));
 }
+
+/** The bank holidays between two dates, for counting. A year without a calendar has none here: no rota is generated for it either. */
+export function knownBankHolidays(from: string, to: string): Set<string> {
+  const dates = Object.values(DATES).flatMap((year) => Object.keys(year));
+  return new Set(dates.filter((date) => date >= from && date <= to));
+}

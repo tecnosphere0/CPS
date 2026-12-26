@@ -17,6 +17,12 @@ import { calcAllBalances, calcOtherLeave, dayCount } from "../lib/leaveCalc.js";
 import { validateAnnualLeaveBalance } from "../lib/leaveValidation.js";
 import { inTransaction, query } from "../config/db.js";
 import { lockBookings } from "../lib/bookingRules.js";
+import { toDateOnly } from "../lib/dateOnly.js";
+import { handOverCover, recordGap, reopenGap } from "../lib/rotaGaps.js";
+import { logRequestChanges } from "../lib/gapAudit.js";
+import CoverRequest from "../models/CoverRequest.js";
+import Gap, { UNFILLED_STATUSES } from "../models/Gap.js";
+import { raiseUrgentCover } from "../services/rotaGapService.js";
 import { idsOfClinician } from "../lib/clinicianRestriction.js";
 import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
 import { resolveClinicianIdForUser } from "../lib/clinicianLink.js";
@@ -119,16 +125,42 @@ export const syncLeaveToRota = async ({ clinicianId, leaveType, startDate, endDa
   if (!rotaStatus) return;
   const dates = eachDateISO(startDate, endDate);
   const cid = String(clinicianId);
+  const ids = await idsOfClinician(cid);
+  const readShifts = async (where: string, params: any[]) =>
+    (await query(`SELECT * FROM shifts WHERE ${where} ORDER BY date, id FOR UPDATE`, params)).rows.map((r: any) => ({ ...r, date: toDateOnly(r.date) }));
   // After a rota that is being generated for this clinician: its shifts get the leave too.
-  await inTransaction(async () => {
-    await lockBookings(await idsOfClinician(cid));
+  const changed = await inTransaction(async () => {
+    await lockBookings(ids);
+    // A cancelled shift stays cancelled.
+    const before = await readShifts(`clinician_id = ANY($1) AND date = ANY($2::date[]) AND status NOT IN ('cancelled', 'gap')`, [ids, dates]);
+    const shiftIds = before.map((s: any) => s.id);
+    await query(
+      `UPDATE shifts SET status = $1, hours = 0, source = $2, source_leave_id = $3, updated_at = NOW() WHERE id = ANY($4::uuid[])`,
+      [rotaStatus, `${leaveType}_log`, sourceLeaveId || null, shiftIds]
+    );
+    const gapIds = [...before.map((s: any) => s.gap_id).filter(Boolean),
+      ...(await query(`SELECT id FROM gaps WHERE shift_id = ANY($1::uuid[])`, [shiftIds])).rows.map((g: any) => g.id)];
+    const requestsBefore = await CoverRequest.forGaps(gapIds);
+    if (rotaStatus === "cppe_training") {
+      // Cover that is on a training day fills its gap no more, and a training day is no gap that could stand for it.
+      for (const shift of before.filter((s: any) => s.gap_id)) {
+        await handOverCover(shift.id, shift.gap_id);
+        await query(`UPDATE shifts SET gap_id = NULL WHERE id = $1`, [shift.id]);
+        await reopenGap(shift.gap_id);
+      }
+    }
+    const after = await readShifts(`id = ANY($1::uuid[])`, [shiftIds]);
+    // Module 05 §10 pt4 — approved leave and sickness leave the slot unfilled; a CPPE training day is no gap.
+    for (const [i, shift] of after.entries()) {
+      if (UNFILLED_STATUSES.includes(rotaStatus)) {
+        const gap: any = await recordGap(shift);
+        if (!UNFILLED_STATUSES.includes(before[i].status)) await CoverRequest.reopenForGap(gap.id);
+      } else {
+        const gap: any = await Gap.findByIdOrShiftId(shift.id);
+        if (gap && !(await Gap.hasCover(gap.id))) await CoverRequest.cancelForGap(gap.id);
+      }
+    }
     for (const date of dates) {
-      await query(
-        `UPDATE shifts
-         SET status = $1, hours = 0, source = $2, source_leave_id = $3, updated_at = NOW()
-         WHERE TRIM(clinician_id::text) = TRIM($4) AND date = $5::date`,
-        [rotaStatus, `${leaveType}_log`, sourceLeaveId || null, cid, date]
-      );
       await query(
         `UPDATE timesheet_entries te
             SET expected_hours = 0,
@@ -143,7 +175,17 @@ export const syncLeaveToRota = async ({ clinicianId, leaveType, startDate, endDa
         [`On ${leaveType} leave`, cid, date]
       );
     }
+    return { before, after, requestsBefore, requestsAfter: await CoverRequest.forGaps(gapIds) };
   });
+  if (changed.after.length > 0) {
+    await logAudit({ user: { _id: actorId, role: "system" } } as any, "UPDATE_SHIFTS_FOR_LEAVE", "Shift", {
+      resourceId: sourceLeaveId || null, clinician_id: cid,
+      detail: `${changed.after.length} shifts set to ${rotaStatus} for approved leave from ${dates[0]} to ${dates[dates.length - 1]}`,
+      before: { shifts: safeJson(changed.before) }, after: { shifts: safeJson(changed.after) },
+    });
+    await logRequestChanges({ user: { _id: actorId, role: "system" } } as any, changed.requestsBefore, changed.requestsAfter, "approved leave");
+    await raiseUrgentCover([...changed.after.map((s: any) => s.id), ...changed.before.map((s: any) => s.gap_id)]);
+  }
   if (leaveType === "annual") {
     const supervision = await ClinicianSupervisionLog.find({ clinician: clinicianId }).lean();
     const supervisionDates = new Set((supervision || []).map((s: any) => String(s.sessionDate || "").slice(0, 10)));

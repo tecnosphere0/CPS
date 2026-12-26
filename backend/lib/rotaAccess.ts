@@ -7,6 +7,7 @@
  * without a responsible ops manager belongs to nobody, so only super_admin and workforce can change it.
  */
 import { Request, Response } from "express";
+import { query } from "../config/db.js";
 import { getResponsibleOpsManagersForClients } from "../controllers/contractController.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import PCN from "../models/PCN.js";
@@ -14,6 +15,12 @@ import Practice from "../models/Practice.js";
 import { clientForPractice, opsManagersForPractices } from "./rotaGaps.js";
 
 export const userIdOf = (req: Request): string => String((req as any).user?._id || (req as any).user?.id || "");
+
+/** Full names by user id. */
+export async function userNames(ids: string[]): Promise<Map<string, string>> {
+  const { rows } = await query(`SELECT id, full_name FROM users WHERE id::text = ANY($1)`, [[...new Set(ids)]]);
+  return new Map(rows.map((u: any) => [String(u.id), u.full_name]));
+}
 
 const isOpsManager = (req: Request): boolean => (req as any).user?.role === "ops_manager";
 
@@ -82,12 +89,20 @@ export async function findRotaClient(id: string): Promise<RotaClient | null> {
   if (!pcn && (await clientForPractice(id)).client_type === "PCN") {
     throw Object.assign(new Error("This practice is in a PCN: use the PCN's rota"), { statusCode: 400 });
   }
-  const contacts = ["contacts", "decisionMakers", "financeContacts"].flatMap((list) =>
-    Array.isArray(record[list]) ? record[list] : []);
-  return {
-    id,
-    type: pcn ? "PCN" : "Practice",
-    name: record.name || "",
-    contactEmails: contacts.map((c: any) => String(c?.email || "").trim().toLowerCase()).filter(Boolean),
-  };
+  return { id, type: pcn ? "PCN" : "Practice", name: record.name || "", contactEmails: contactEmailsOf(record) };
+}
+
+/** Each address once: a person can be a contact and a decision maker. */
+const contactEmailsOf = (record: any): string[] => {
+  const contacts = ["contacts", "decisionMakers", "financeContacts"].flatMap((list) => (Array.isArray(record[list]) ? record[list] : []));
+  return [...new Set(contacts.map((c: any) => String(c?.email || "").trim().toLowerCase()).filter(Boolean))];
+};
+
+/** The names and contacts of many clients at once, by id. */
+export async function rotaClientsById(ids: string[]): Promise<Map<string, { name: string; contactEmails: string[] }>> {
+  const { rows } = await query(
+    `SELECT id, data FROM app_records WHERE id = ANY($1) AND model IN ('PCN', 'pcn', 'Practice', 'practice')`,
+    [ids]
+  );
+  return new Map(rows.map((r: any) => [r.id, { name: r.data.name || "", contactEmails: contactEmailsOf(r.data) }]));
 }
