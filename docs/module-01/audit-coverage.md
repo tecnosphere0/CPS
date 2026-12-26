@@ -133,7 +133,8 @@ This document verifies the audit coverage across all 84 state-changing write end
 | `PUT` | `/api/v1/compliance/groups/:id` | **YES** | `UPDATE_DOCUMENT_GROUP` (complianceDocController.ts) |
 | `DELETE` | `/api/v1/compliance/groups/:id` | **YES** | `DELETE_DOCUMENT_GROUP` (complianceDocController.ts) |
 | `POST` | `/api/v1/compliance/groups/:id/duplicate` | **YES** | `CREATE_DOCUMENT_GROUP` (complianceDocController.ts) |
-| `POST` | `/api/v1/compliance/bulk-upload` | **YES** | `BULK_UPLOAD_COMPLIANCE` (clinicianComplianceExtra.ts) |
+| `POST` | `/api/v1/compliance/bulk-upload` | **YES** | `BULK_UPLOAD_COMPLIANCE`, one entry per upload (complianceBulkController.ts) |
+| `POST` | `/api/v1/compliance/bulk-upload/preview` | Not needed | Changes nothing (complianceBulkController.ts) |
 | `PUT` | `/api/v1/compliance/clinicians/:id/groups` | **YES** | `ASSIGN_COMPLIANCE_GROUPS` (clinicianComplianceController.ts) |
 | `PATCH` | `/api/v1/compliance/clinicians/:id/documents/:docId` | **YES** | `CREATE_CLINICIAN_COMPLIANCE_DOC` / `UPDATE_CLINICIAN_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
 | `DELETE` | `/api/v1/compliance/clinicians/:id/documents/:docId` | **YES** | `DELETE_CLINICIAN_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
