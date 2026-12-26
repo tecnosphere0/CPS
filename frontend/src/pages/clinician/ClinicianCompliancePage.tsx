@@ -1,39 +1,26 @@
 import React from "react";
 import { useClinicianLeave } from "../../hooks/useClinicianLeave";
-import { useQuery } from "@tanstack/react-query";
-import { clinicianService } from "../../services/api/clinicianService";
+import { useClinicianCompliance } from "../../hooks/useClinicianCompliance";
+import type { ComplianceRow } from "../../lib/complianceDocuments";
 import { Badge } from "../../components/ui/Badge";
 import { LoadingFallback } from "../../components/ui/Spinner";
 
 const statusColor: Record<string, "success" | "warning" | "danger" | "blue" | "default"> = {
-  valid: "success",
-  expiring_soon: "warning",
+  expiring: "warning",
   expired: "danger",
   missing: "danger",
+  rejected: "danger",
   uploaded: "blue",
   approved: "success",
 };
-
-interface ComplianceDoc {
-  _id?: string;
-  id?: string;
-  docName?: string;
-  status?: string;
-  expiryDate?: string;
-}
 
 export default function ClinicianCompliancePage() {
   const { data: leaveData, isLoading: leaveLoading } = useClinicianLeave();
   const clinicianId = leaveData?.clinicianId;
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["compliance", clinicianId],
-    queryFn: () => clinicianService.getCompliance(clinicianId).then((r: any) => r.data),
-    enabled: !!clinicianId,
-  });
+  const { data, isLoading } = useClinicianCompliance(clinicianId);
 
-  const docs: ComplianceDoc[] = data?.documents || data?.docs || [];
-
+  const docs: ComplianceRow[] = data?.checklist || [];
   const validCount = docs.filter((d) => d.status === "approved").length;
   const pct = data?.percentage ?? 0;
 
@@ -53,25 +40,29 @@ export default function ClinicianCompliancePage() {
         <div className="mt-2 h-3 rounded-full bg-slate-100">
           <div className="h-3 rounded-full bg-emerald-600" style={{ width: `${pct}%` }} />
         </div>
-        <p className="text-xs text-slate-500 mt-1">{pct}% · {validCount} of {docs.length} uploaded documents approved</p>
+        <p className="text-xs text-slate-500 mt-1">{pct}% · {validCount} of {docs.length} required documents approved</p>
       </div>
       <div className="space-y-3">
-        {docs.map((doc) => (
+        {docs.map((doc) => {
+          const status = doc.expiring ? "expiring" : doc.status;
+          return (
           <div
-            key={doc._id || doc.id || doc.docName}
+            key={doc._id}
             className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3"
           >
             <div>
-              <p className="font-semibold text-slate-800">{doc.docName}</p>
+              <p className="font-semibold text-slate-800">{doc.name}</p>
               {doc.expiryDate && (
-                <p className="text-xs text-slate-500">Expires {String(doc.expiryDate).slice(0, 10)}</p>
+                <p className="text-xs text-slate-500">{doc.status === "expired" ? "Expired" : "Expires"} {String(doc.expiryDate).slice(0, 10)}</p>
               )}
+              {doc.rejectReason && <p className="text-xs text-red-600">Rejected: {doc.rejectReason}</p>}
             </div>
-            <Badge color={statusColor[doc.status || "missing"] || "default"}>{doc.status || "missing"}</Badge>
+            <Badge color={statusColor[status] || "default"}>{status}</Badge>
           </div>
-        ))}
+          );
+        })}
         {docs.length === 0 && !isLoading && (
-          <p className="text-sm text-slate-500">No compliance documents on file yet.</p>
+          <p className="text-sm text-slate-500">No compliance documents are required.</p>
         )}
       </div>
     </div>

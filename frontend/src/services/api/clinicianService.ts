@@ -37,6 +37,47 @@ export const bindDefaultBlobUploader = (): void => {
 };
 bindDefaultBlobUploader();
 
+/**
+ * Sends a compliance file: straight to the object store when the backend has one, with its address in the
+ * request, and otherwise in the request itself. `send` makes the request that records it.
+ */
+const sendComplianceFile = async (
+  id: string | number, docId: string | number | null, file: File, meta: Record<string, unknown>,
+  send: (body: FormData | Record<string, unknown>) => Promise<AxiosResponse>
+): Promise<AxiosResponse> => {
+  // 1) Ask the backend whether direct-to-blob is enabled (also validates type/size).
+  let blobMode = false;
+  try {
+    const pre = await apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, {
+      contentType: file.type, size: file.size, pathname: file.name,
+    });
+    blobMode = (pre as AxiosResponse)?.data?.mode === "blob";
+  } catch {
+    blobMode = false; // 409 (not enabled) or any precheck error → multipart fallback
+  }
+
+  // 2) Blob mode + a wired uploader → upload straight to Blob, then record the URL as metadata.
+  if (blobMode && _blobUpload) {
+    try {
+      const result = await _blobUpload(file.name, file, {
+        access: "public",
+        contentType: file.type,
+        handleUploadUrl: `${apiClient.defaults.baseURL || ""}${complianceOf(id)}/documents/blob-upload-token`,
+        clientPayload: JSON.stringify({ docId: docId ?? null }),
+      });
+      return send({ ...meta, fileUrl: result.url, fileName: file.name });
+    } catch {
+      // fall through to multipart so an upload never silently breaks
+    }
+  }
+
+  // 3) Default path (local/dev, small files, any fallback): existing multipart upload.
+  const fd = new FormData();
+  fd.append("file", file);
+  Object.entries(meta).forEach(([k, v]) => { if (v !== undefined && v !== null) fd.append(k, String(v)); });
+  return send(fd);
+};
+
 export const clinicianService = {
   /* ── Step 5: availability / cover search / access / combined leave ── */
   setAvailability: (id: string | number, availability: Record<string, unknown>): Promise<AxiosResponse> =>
@@ -78,58 +119,40 @@ export const clinicianService = {
   getBlobUploadToken: (id: string | number, payload: Record<string, unknown>): Promise<AxiosResponse> =>
     apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, payload),
 
-  uploadComplianceDocument: async (
-    id: string | number,
-    docId: string | number | null,
-    file: File,
-    meta: Record<string, unknown> = {}
-  ): Promise<AxiosResponse> => {
-    // 1) Ask the backend whether direct-to-blob is enabled (also validates type/size).
-    let blobMode = false;
-    try {
-      const pre = await apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, {
-        contentType: file.type, size: file.size, pathname: file.name,
-      });
-      blobMode = (pre as AxiosResponse)?.data?.mode === "blob";
-    } catch {
-      blobMode = false; // 409 (not enabled) or any precheck error → multipart fallback
-    }
+  uploadComplianceDocument: (
+    id: string | number, docId: string | number | null, file: File, meta: Record<string, unknown> = {}
+  ): Promise<AxiosResponse> =>
+    sendComplianceFile(id, docId, file, meta, (body) => clinicianService.upsertComplianceDoc(id, docId, body)),
 
-    // 2) Blob mode + a wired uploader → upload straight to Blob, then record the URL as metadata.
-    if (blobMode && _blobUpload) {
-      try {
-        const result = await _blobUpload(file.name, file, {
-          access: "public",
-          contentType: file.type,
-          handleUploadUrl: `${apiClient.defaults.baseURL || ""}${complianceOf(id)}/documents/blob-upload-token`,
-          clientPayload: JSON.stringify({ docId: docId ?? null }),
-        });
-        return clinicianService.upsertComplianceDoc(id, docId, { ...meta, fileUrl: result.url, fileName: file.name });
-      } catch {
-        // fall through to multipart so an upload never silently breaks
-      }
-    }
-
-    // 3) Default path (local/dev, small files, any fallback): existing multipart upload.
-    const fd = new FormData();
-    fd.append("file", file);
-    Object.entries(meta).forEach(([k, v]) => { if (v !== undefined && v !== null) fd.append(k, String(v)); });
-    return clinicianService.upsertComplianceDoc(id, docId, fd);
-  },
-
-  approveComplianceDoc: (id: string | number, docId: string | number): Promise<AxiosResponse> =>
-    apiClient.post(`${complianceOf(id)}/documents/${docId}/approve`),
+  /** `expiryDate` confirms or corrects the date; null when the document has none. */
+  approveComplianceDoc: (id: string | number, docId: string | number, expiryDate: string | null): Promise<AxiosResponse> =>
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/approve`, { expiryDate }),
 
   rejectComplianceDoc: (id: string | number, docId: string | number, reason: string): Promise<AxiosResponse> =>
     apiClient.post(`${complianceOf(id)}/documents/${docId}/reject`, { reason }),
 
+  /* ── Certificates under a document, such as Mandatory Training (CMP 04) ── */
+  getCertificates: (id: string, docId: string): Promise<AxiosResponse> =>
+    apiClient.get(`${complianceOf(id)}/documents/${docId}/certificates`),
+  uploadCertificate: (id: string, docId: string, certificateId: string | null, file: File, meta: Record<string, unknown>): Promise<AxiosResponse> => {
+    const url = `${complianceOf(id)}/documents/${docId}/certificates`;
+    return sendComplianceFile(id, docId, file, meta, (body) => {
+      const config = body instanceof FormData ? { headers: { "Content-Type": "multipart/form-data" } } : undefined;
+      return certificateId ? apiClient.patch(`${url}/${certificateId}`, body, config) : apiClient.post(url, body, config);
+    });
+  },
+  approveCertificate: (id: string, docId: string, certificateId: string, expiryDate: string | null): Promise<AxiosResponse> =>
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/approve`, { expiryDate }),
+  rejectCertificate: (id: string, docId: string, certificateId: string, reason: string): Promise<AxiosResponse> =>
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/reject`, { reason }),
+
   /** Opens the file of a document in a new tab, through a link made for this user that works for a short time. */
-  openComplianceFile: async (id: string | number, docId: string | number): Promise<void> => {
+  openComplianceFile: async (id: string | number, docId: string | number, certificateId?: string): Promise<void> => {
     // The tab is opened by the click itself; after the request a browser would block it as a pop-up.
     const tab = window.open("", "_blank");
     if (tab) tab.opener = null;
     try {
-      const { data } = await apiClient.post(`${complianceOf(id)}/documents/${docId}/file-link`, {});
+      const { data } = await apiClient.post(`${complianceOf(id)}/documents/${docId}${certificateId ? `/certificates/${certificateId}` : ""}/file-link`, {});
       const url = `${apiClient.defaults.baseURL || ""}${data.url}`;
       if (tab) tab.location.href = url;
       else window.location.assign(url);

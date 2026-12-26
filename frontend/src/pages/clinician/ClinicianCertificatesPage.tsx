@@ -2,8 +2,9 @@ import React, { useRef, useState } from "react";
 import { useAppSelector } from "../../hooks/redux";
 import { LoadingFallback } from "../../components/ui/Spinner";
 import {
+  useClinicianCompliance,
   useClinicianComplianceGroups,
-  useUpsertClinicianDoc,
+  useSaveClinicianDoc,
 } from "../../hooks/useClinicianCompliance";
 import {
   ShieldCheck, ShieldAlert, ShieldX, Clock, Upload, FileText,
@@ -11,6 +12,10 @@ import {
   RefreshCcw, AlertCircle, FileBadge
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  COMPLIANCE_ACCEPT, COMPLIANCE_FILE_HINT, clinicianMayUpload, complianceSections, hasCertificates, uploadProblem, type ComplianceRow,
+} from "../../lib/complianceDocuments";
+import { ComplianceCertificates } from "../../components/compliance/ComplianceCertificates";
 
 const STATUS_CONFIG: Record<string, any> = {
   missing: {
@@ -41,6 +46,13 @@ const STATUS_CONFIG: Record<string, any> = {
     Icon     : ShieldX,
     iconCls  : "bg-red-50 text-red-500",
   },
+  expiring: {
+    label    : "Expiring Soon",
+    badgeCls : "badge-amber",
+    cardBdr  : "border-amber-200",
+    Icon     : Clock,
+    iconCls  : "bg-amber-50 text-amber-500",
+  },
   expired: {
     label    : "Expired",
     badgeCls : "badge-amber",
@@ -50,24 +62,7 @@ const STATUS_CONFIG: Record<string, any> = {
   },
 };
 
-interface Document {
-  _id?: string;
-  id?: string;
-  status?: string;
-  approvalStatus?: string;
-  docName?: string;
-  name?: string;
-  expiryDate?: string;
-  uploadedAt?: string;
-  approvedAt?: string;
-  rejectReason?: string;
-  notes?: string;
-  rejectionReason?: string;
-}
-
-const docIdOf = (doc: any) => doc?.docId || doc?._id || doc?.id;
-
-const fmtDate = (d: string | Date | undefined) => {
+const fmtDate = (d: string | Date | null | undefined) => {
   if (!d) return "—";
   try {
     const raw      = String(d);
@@ -85,17 +80,16 @@ export default function ClinicianCertificatesPage() {
   const clinicianId = user?.clinicianId;
   const fileInputRefs   = useRef<Record<string, HTMLInputElement | null>>({});
   const [selectedFiles, setSelectedFiles] = useState<Record<string, File>>({});
+  const [expiryDates,   setExpiryDates]   = useState<Record<string, string>>({});
   const [uploadingId,   setUploadingId]   = useState<string | null>(null);
 
-  const { data, isLoading, error } = useClinicianComplianceGroups(clinicianId);
-  const docs: Document[] = data?.groups?.flatMap((g: any) => g.docs) || [];
+  const { data, isLoading, error } = useClinicianCompliance(clinicianId);
+  const { data: groupsData }       = useClinicianComplianceGroups(clinicianId);
+  const checklist: ComplianceRow[] = data?.checklist || [];
+  const docs     = complianceSections(checklist, groupsData?.groups, data?.docs).flatMap((s) => s.docs);
+  const approved = checklist.filter((d) => d.status === "approved").length;
 
-  const { mutateAsync: upsertDoc } = useUpsertClinicianDoc(clinicianId);
-
-  const canUpload = (doc: Document) => {
-    const status = doc.status || doc.approvalStatus || "missing";
-    return ["missing", "rejected", "expired"].includes(status);
-  };
+  const { mutateAsync: saveDoc } = useSaveClinicianDoc(clinicianId);
 
   const handleFileChange = (id: string, file?: File) => {
     if (file) {
@@ -103,20 +97,18 @@ export default function ClinicianCertificatesPage() {
     }
   };
 
-  const handleUpload = async (doc: any) => {
-    const id   = docIdOf(doc);
-    if (!id) return;
-    const file = selectedFiles[id];
-    if (!file) return;
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("docName", doc.docName || doc.name || "Document");
-    formData.append("docKey", id);
+  const handleUpload = async (doc: ComplianceRow) => {
+    const id         = doc._id;
+    const file       = selectedFiles[id];
+    const expiryDate = doc.expirable === false ? "" : expiryDates[id] || "";
+    const problem    = uploadProblem(file, expiryDate, !!doc.dateRequired);
+    if (problem) { toast.error(problem); return; }
     setUploadingId(id);
     try {
-      await upsertDoc({ docId: id, data: formData });
-      toast.success("Document uploaded successfully");
+      await saveDoc({ docId: doc.docId, file, data: { docName: doc.name, ...(!doc.other && { docKey: id }), ...(expiryDate && { expiryDate }) } });
+      toast.success("Document uploaded. It counts once it has been approved.");
       setSelectedFiles((prev) => { const n = { ...prev }; delete n[id]; return n; });
+      setExpiryDates((prev) => { const n = { ...prev }; delete n[id]; return n; });
     } catch (err: any) {
       toast.error(err.response?.data?.message || "Failed to upload document. Please try again.");
     } finally { setUploadingId(null); }
@@ -170,13 +162,13 @@ export default function ClinicianCertificatesPage() {
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-[13px] font-bold text-slate-700">Compliance Progress</h2>
             <span className="text-[12px] font-medium text-slate-500">
-              {data?.totalUploaded || 0} of {data?.totalDocs || 0} completed
+              {data?.percentage ?? 0}% · {approved} of {checklist.length} approved
             </span>
           </div>
           <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
             <div
               className="h-full bg-blue-500 rounded-full transition-all duration-700 ease-out"
-              style={{ width: `${data?.totalDocs ? Math.round(((data?.totalUploaded || 0) / data.totalDocs) * 100) : 0}%` }}
+              style={{ width: `${data?.percentage ?? 0}%` }}
             />
           </div>
         </div>
@@ -188,9 +180,9 @@ export default function ClinicianCertificatesPage() {
           <div className="w-14 h-14 rounded-2xl bg-slate-100 flex items-center justify-center mb-3">
             <FileText size={24} className="text-slate-300" />
           </div>
-          <p className="text-sm font-bold text-slate-500">No documents assigned yet</p>
+          <p className="text-sm font-bold text-slate-500">No documents required</p>
           <p className="text-xs text-slate-400 mt-1">
-            Your administrator will assign required compliance documents
+            No compliance documents are required for you at the moment
           </p>
         </div>
       )}
@@ -198,15 +190,15 @@ export default function ClinicianCertificatesPage() {
       {/* ── Document cards ── */}
       <div className="space-y-3">
         {docs.map((doc) => {
-          const id              = docIdOf(doc);
-          if (!id) return null;
-          const status          = doc.status || doc.approvalStatus || "missing";
+          const id              = doc._id;
+          const status          = doc.expiring ? "expiring" : doc.status;
           const cfg             = STATUS_CONFIG[status] || STATUS_CONFIG.missing;
           const { Icon }        = cfg;
-          const uploadable      = canUpload(doc);
+          const certificates    = hasCertificates(doc) && !doc.hasFile;
+          const uploadable      = !certificates && clinicianMayUpload(doc);
           const isUploading     = uploadingId === id;
           const chosenFile      = selectedFiles[id];
-          const rejectionReason = doc.rejectReason || doc.notes || doc.rejectionReason;
+          const rejectionReason = doc.renewal?.status === "rejected" ? doc.renewal.rejectReason : doc.status === "rejected" && doc.rejectReason;
 
           return (
             <div key={id}
@@ -220,7 +212,7 @@ export default function ClinicianCertificatesPage() {
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-[13.5px] font-bold text-slate-800 truncate">
-                        {doc.docName || doc.name}
+                        {doc.name}
                       </h3>
                       <div className="flex flex-wrap gap-3 mt-1">
                         {doc.expiryDate && (
@@ -233,11 +225,6 @@ export default function ClinicianCertificatesPage() {
                             <Upload size={10} /> Uploaded: {fmtDate(doc.uploadedAt)}
                           </span>
                         )}
-                        {status === "approved" && doc.approvedAt && (
-                          <span className="text-[11px] text-green-600 flex items-center gap-1">
-                            <CheckCircle2 size={10} /> Approved: {fmtDate(doc.approvedAt)}
-                          </span>
-                        )}
                       </div>
                     </div>
                   </div>
@@ -245,7 +232,7 @@ export default function ClinicianCertificatesPage() {
                 </div>
 
                 {/* Rejection reason */}
-                {status === "rejected" && rejectionReason && (
+                {rejectionReason && (
                   <div className="mt-3 flex items-start gap-2.5 p-3
                     bg-red-50 border border-red-100 rounded-xl">
                     <AlertTriangle size={13} className="text-red-500 mt-0.5 shrink-0" />
@@ -266,9 +253,21 @@ export default function ClinicianCertificatesPage() {
                       className="hidden"
                       ref={(el) => { fileInputRefs.current[id] = el; }}
                       onChange={(e) => handleFileChange(id, e.target.files?.[0])}
-                      accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
+                      accept={COMPLIANCE_ACCEPT}
+                      aria-label={`File for ${doc.name}`}
                     />
                     <div className="flex items-center gap-3 flex-wrap">
+                      {doc.expirable !== false && (
+                        <label className="flex items-center gap-2 text-[12px] font-semibold text-slate-600">
+                          Expiry date{doc.dateRequired && <span className="text-red-500">*</span>}
+                          <input
+                            type="date"
+                            value={expiryDates[id] || ""}
+                            onChange={(e) => setExpiryDates((prev) => ({ ...prev, [id]: e.target.value }))}
+                            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[12.5px] text-slate-700"
+                          />
+                        </label>
+                      )}
                       <button
                         type="button"
                         onClick={() => fileInputRefs.current[id]?.click()}
@@ -293,22 +292,26 @@ export default function ClinicianCertificatesPage() {
                       )}
                     </div>
                     <p className="text-[11px] text-slate-400 mt-2">
-                      Accepted: PDF, JPG, PNG, DOC, DOCX · Max 10 MB
+                      {COMPLIANCE_FILE_HINT}
                     </p>
                   </div>
+                )}
+
+                {certificates && (
+                  <ComplianceCertificates clinicianId={clinicianId} entry={doc} canUpload={doc.clinicianCanUpload !== false} />
                 )}
 
                 {/* Status messages */}
                 {status === "approved" && (
                   <div className="mt-3 flex items-center gap-2 text-[12.5px] text-green-600 font-medium">
                     <CheckCircle2 size={13} />
-                    This document has been verified and approved by admin.
+                    This document has been checked and approved.
                   </div>
                 )}
-                {status === "uploaded" && (
+                {(status === "uploaded" || doc.renewal?.status === "uploaded") && (
                   <div className="mt-3 flex items-center gap-2 text-[12.5px] text-amber-600 font-medium">
                     <Clock size={13} />
-                    Under review — you will be notified once a decision is made.
+                    {doc.renewal ? "Your renewal is under review. The current document counts until it expires." : "Under review. It counts once it has been approved."}
                   </div>
                 )}
               </div>

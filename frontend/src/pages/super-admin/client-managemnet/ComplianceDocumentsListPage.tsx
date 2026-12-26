@@ -15,6 +15,7 @@ import {
 import { toast } from "sonner";
 import { DebouncedSearchInput } from "../../../components/shared/DebouncedSearchInput";
 import DataTable from "../../../components/ui/DataTable";
+import { CatalogueRules, expiresText, requiredForText, rulesOf, type CatalogueRulesValue } from "../../../components/compliance/CatalogueRules";
 
 interface SpinnerProps {
   cls?: string;
@@ -90,15 +91,13 @@ const FilterBar: React.FC<FilterBarProps> = ({ search, setSearch, filters, setFi
   </div>
 );
 
-export interface ComplianceDoc {
+export interface ComplianceDoc extends CatalogueRulesValue {
   _id?: string;
   name: string;
   displayOrder: number;
-  mandatory: boolean;
-  expirable: boolean;
   active: boolean;
-  defaultExpiryDays: number;
-  defaultReminderDays: number;
+  defaultExpiryDays: number | null;
+  defaultReminderDays: number | null;
   clinicianCanUpload: boolean;
   visibleToClinician: boolean;
   notes: string;
@@ -118,13 +117,14 @@ interface DocModalProps {
 const DocModal: React.FC<DocModalProps> = ({ existing, onClose, onSave }) => {
   const isEdit = !!existing?._id;
   const [form, setForm] = useState<ComplianceDoc>({
-    name: "", displayOrder: 0, mandatory: true, expirable: false, active: true,
-    defaultExpiryDays: 365, defaultReminderDays: 28,
+    name: "", displayOrder: 0, active: true,
+    defaultExpiryDays: null, defaultReminderDays: 28,
     // ── NEW FIELDS ──────────────────────────────────────────────────────
     clinicianCanUpload: true,
     visibleToClinician: true,
     notes: "",
     ...(existing || {}),
+    ...rulesOf(existing),
   });
   const [file, setFile] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
@@ -136,7 +136,7 @@ const DocModal: React.FC<DocModalProps> = ({ existing, onClose, onSave }) => {
     if (!form.name.trim()) { setErr("Document name is required"); return; }
     setSaving(true); setErr("");
     try { await onSave({ ...form, file }); onClose(); }
-    catch (e: any) { setErr(e.message || "Error saving"); }
+    catch (e: any) { setErr(e?.response?.data?.message || "Failed to save document. Please try again."); }
     finally { setSaving(false); }
   };
 
@@ -165,14 +165,14 @@ const DocModal: React.FC<DocModalProps> = ({ existing, onClose, onSave }) => {
             </div>
             <div>
               <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">Default Expiry Days</label>
-              <input type="number" value={form.defaultExpiryDays} onChange={e => set("defaultExpiryDays")(Number(e.target.value))}
+              <input type="number" value={form.defaultExpiryDays ?? ""} onChange={e => set("defaultExpiryDays")(e.target.value === "" ? null : Number(e.target.value))}
                 className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm focus:border-blue-400 focus:outline-none" />
             </div>
           </div>
 
           <div>
             <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">Default Reminder Days</label>
-            <input type="number" value={form.defaultReminderDays} onChange={e => set("defaultReminderDays")(Number(e.target.value))}
+            <input type="number" value={form.defaultReminderDays ?? ""} onChange={e => set("defaultReminderDays")(e.target.value === "" ? null : Number(e.target.value))}
               className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm focus:border-blue-400 focus:outline-none" />
           </div>
 
@@ -184,15 +184,11 @@ const DocModal: React.FC<DocModalProps> = ({ existing, onClose, onSave }) => {
               className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm file:mr-4 file:rounded-xl file:border-0 file:bg-blue-100 file:px-5 file:py-2 file:text-sm file:text-blue-700" />
           </div>
 
-          {/* Boolean flags row 1 */}
-          <div className="grid grid-cols-3 gap-4 pt-2">
-            {(["mandatory","expirable","active"] as const).map((k) => (
-              <label key={k} className="flex cursor-pointer items-center gap-2 text-sm">
-                <input type="checkbox" checked={!!form[k]} onChange={e => set(k)(e.target.checked)} className="h-4 w-4 accent-blue-600" />
-                <span className="capitalize">{k}</span>
-              </label>
-            ))}
-          </div>
+          <CatalogueRules value={form} onChange={(change) => setForm(c => ({ ...c, ...change }))} />
+          <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <input type="checkbox" checked={!!form.active} onChange={e => set("active")(e.target.checked)} className="h-4 w-4 accent-blue-600" />
+            Active
+          </label>
 
           {/* ── NEW: Clinician flags row ── */}
           <div className="grid grid-cols-2 gap-4 pt-2 border-t border-slate-100">
@@ -229,8 +225,8 @@ const DocModal: React.FC<DocModalProps> = ({ existing, onClose, onSave }) => {
 };
 
 const DOC_FILTER_OPTIONS: FilterOption[] = [
-  { key: "mandatory", label: "All Mandatory", options: [["true","Mandatory"],["false","Non-Mandatory"]] },
-  { key: "expirable", label: "All Expirable", options: [["true","Expirable"],["false","Non-Expirable"]] },
+  { key: "requiredFor", label: "Required for anyone", options: [["technician","Technician"],["ip","IP"],["pharmacist","Pharmacist"],["none","Optional"]] },
+  { key: "expirable", label: "All Expiry",    options: [["true","Expires"],["false","Does not expire"],["null","Not decided"]] },
   { key: "active",    label: "All Status",    options: [["true","Active"],  ["false","Inactive"]]       },
 ];
 
@@ -251,25 +247,20 @@ export default function ComplianceDocumentsListPage() {
       const q = search.toLowerCase();
       return (
         (!search || doc.name.toLowerCase().includes(q)) &&
-        (!filters.mandatory || String(doc.mandatory) === filters.mandatory) &&
+        (!filters.requiredFor || (filters.requiredFor === "none" ? doc.requiredFor.length === 0 : doc.requiredFor.includes(filters.requiredFor))) &&
         (!filters.expirable || String(doc.expirable) === filters.expirable) &&
         (!filters.active    || String(doc.active)    === filters.active)
       );
     })
     .sort((a, b) => a.displayOrder - b.displayOrder || a.name.localeCompare(b.name));
 
-  const handleSaveDoc = async (formData: DocFormData) => {
-    try {
-      if (formData._id) {
-        await updateDoc.mutateAsync({ id: formData._id, data: formData as any });
-        toast.success("Document updated successfully");
-      } else {
-        await createDoc.mutateAsync(formData as any);
-        toast.success("Document created successfully");
-      }
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to save document. Please try again.");
-    }
+  // An error is shown in the dialog, which stays open.
+  const handleSaveDoc = async ({ file: _file, ...form }: DocFormData) => {
+    // `requiredFor` says who must hold it; the older fields that say the same are not sent with it.
+    const { mandatory, applicableTo, ...data } = form as any;
+    if (data._id) await updateDoc.mutateAsync({ id: data._id, data });
+    else await createDoc.mutateAsync(data);
+    toast.success(data._id ? "Document updated successfully" : "Document created successfully");
   };
 
   const columns = [
@@ -288,21 +279,25 @@ export default function ComplianceDocumentsListPage() {
       cellClassName: "px-5 py-4 text-center text-slate-600 align-top",
     },
     {
-      header: "Mandatory", id: "mandatory",
-      render: (doc: ComplianceDoc) => <BadgeStatus ok={doc.mandatory} label={doc.mandatory ? "Mandatory" : "Non-Mandatory"} />,
+      header: "Required For", id: "requiredFor",
+      render: (doc: ComplianceDoc) => <span className="text-sm text-slate-700">{requiredForText(doc.requiredFor)}</span>,
     },
     {
-      header: "Expirable", id: "expirable",
-      render: (doc: ComplianceDoc) => <BadgeStatus ok={doc.expirable} label={doc.expirable ? "Expirable" : "Non-Expirable"} />,
+      header: "Expiry", id: "expirable",
+      render: (doc: ComplianceDoc) => <span className="text-sm text-slate-700">{expiresText(doc.expirable)}</span>,
+    },
+    {
+      header: "Pre-start", id: "preStartRequired",
+      render: (doc: ComplianceDoc) => <BadgeStatus ok={doc.preStartRequired} label={doc.preStartRequired ? "Yes" : "No"} />,
     },
     {
       header: "Expiry Days", id: "expiryDays",
-      render: (doc: ComplianceDoc) => `${doc.defaultExpiryDays ?? "—"} days`,
+      render: (doc: ComplianceDoc) => doc.defaultExpiryDays ? `${doc.defaultExpiryDays} days` : "—",
       cellClassName: "px-5 py-4 text-xs text-slate-600 align-top",
     },
     {
       header: "Reminder Days", id: "reminderDays",
-      render: (doc: ComplianceDoc) => `${doc.defaultReminderDays ?? "—"} days`,
+      render: (doc: ComplianceDoc) => doc.defaultReminderDays ? `${doc.defaultReminderDays} days` : "—",
       cellClassName: "px-5 py-4 text-xs text-slate-600 align-top",
     },
     {

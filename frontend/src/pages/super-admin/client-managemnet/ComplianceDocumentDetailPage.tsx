@@ -11,6 +11,7 @@ import {
 import { useComplianceDoc, useUpdateComplianceDoc } from "../../../hooks/useCompliance";
 import { toast } from "sonner";
 import { LoadingFallback } from "../../../components/ui/Spinner";
+import { CatalogueRules, expiresText, requiredForText, rulesOf, type CatalogueRulesValue } from "../../../components/compliance/CatalogueRules";
 
 interface SpinnerProps {
   cls?: string;
@@ -45,14 +46,12 @@ const BoolBadge = ({ ok, trueLabel, falseLabel }: BoolBadgeProps) => (
   </span>
 );
 
-interface ComplianceForm {
+interface ComplianceForm extends Partial<CatalogueRulesValue> {
   name?: string;
   displayOrder?: number;
-  mandatory?: boolean;
-  expirable?: boolean;
   active?: boolean;
-  defaultExpiryDays?: number;
-  defaultReminderDays?: number;
+  defaultExpiryDays?: number | null;
+  defaultReminderDays?: number | null;
   clinicianCanUpload?: boolean;
   visibleToClinician?: boolean;
   notes?: string;
@@ -77,8 +76,7 @@ export function ComplianceDocumentDetailPage() {
       setForm({
         name:               doc.name,
         displayOrder:       doc.displayOrder,
-        mandatory:          doc.mandatory,
-        expirable:          doc.expirable,
+        ...rulesOf(doc),
         active:             doc.active,
         defaultExpiryDays:  doc.defaultExpiryDays,
         defaultReminderDays:doc.defaultReminderDays,
@@ -100,7 +98,7 @@ export function ComplianceDocumentDetailPage() {
         setEditing(false);
       }
     } catch (e: any) {
-      toast.error(e.message);
+      toast.error(e?.response?.data?.message || "Failed to save the document");
     } finally {
       setSaving(false);
     }
@@ -183,25 +181,21 @@ export function ComplianceDocumentDetailPage() {
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Default Expiry Days</label>
-                <input type="number" value={form.defaultExpiryDays || ""} onChange={e => set("defaultExpiryDays")(Number(e.target.value))}
+                <input type="number" value={form.defaultExpiryDays || ""} onChange={e => set("defaultExpiryDays")(e.target.value === "" ? null : Number(e.target.value))}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-blue-400 focus:bg-white transition-all" />
               </div>
               <div>
                 <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Default Reminder Days</label>
-                <input type="number" value={form.defaultReminderDays || ""} onChange={e => set("defaultReminderDays")(Number(e.target.value))}
+                <input type="number" value={form.defaultReminderDays || ""} onChange={e => set("defaultReminderDays")(e.target.value === "" ? null : Number(e.target.value))}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-blue-400 focus:bg-white transition-all" />
               </div>
             </div>
 
-            {/* Booleans row 1 */}
-            <div className="grid grid-cols-3 gap-4">
-              {[["mandatory","Mandatory"],["expirable","Expirable"],["active","Active"]].map(([k, label]) => (
-                <label key={k} className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" checked={!!form[k]} onChange={e => set(k)(e.target.checked)} className="w-4 h-4 accent-blue-600" />
-                  <span className="text-sm font-medium text-slate-700">{label}</span>
-                </label>
-              ))}
-            </div>
+            <CatalogueRules value={form as CatalogueRulesValue} onChange={(change) => setForm((f) => ({ ...f, ...change }))} />
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input type="checkbox" checked={!!form.active} onChange={e => set("active")(e.target.checked)} className="w-4 h-4 accent-blue-600" />
+              <span className="text-sm font-medium text-slate-700">Active</span>
+            </label>
 
             {/* ── NEW: Clinician visibility booleans ── */}
             <div className="grid grid-cols-2 gap-4 pt-2 border-t border-slate-100">
@@ -236,6 +230,9 @@ export function ComplianceDocumentDetailPage() {
               {[
                 ["Document Name",        doc.name],
                 ["Display Order",        doc.displayOrder],
+                ["Category",             doc.category],
+                ["Required For",         requiredForText(doc.requiredFor)],
+                ["Expiry",               expiresText(doc.expirable)],
                 ["Default Expiry Days",  doc.defaultExpiryDays],
                 ["Default Reminder Days",doc.defaultReminderDays],
               ].map(([label, val]) => (
@@ -246,7 +243,7 @@ export function ComplianceDocumentDetailPage() {
               ))}
             </div>
             <div className="space-y-3">
-              {[["Mandatory",doc.mandatory],["Expirable",doc.expirable],["Active",doc.active]].map(([label, val]) => (
+              {[["Pre-start Required",doc.preStartRequired],["Active",doc.active]].map(([label, val]) => (
                 <div key={label as string} className="flex justify-between items-center py-2.5 border-b border-slate-50 last:border-0">
                   <span className="text-sm text-slate-500">{label as string}</span>
                   {val

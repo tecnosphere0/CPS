@@ -1,12 +1,12 @@
 import React, { useState } from "react";
 import {
-  ShieldCheck, Upload, Check, XCircle, Plus, FileText,
+  ShieldCheck, Upload, Check, XCircle, Plus, FileText, Download,
   ChevronDown, ChevronUp, Settings, AlertCircle,
 } from "lucide-react";
 import {
   useClinicianCompliance,
   useClinicianComplianceGroups,
-  useUpsertClinicianDoc,
+  useSaveClinicianDoc,
   useApproveClinicianDoc,
   useRejectClinicianDoc,
   useAssignComplianceGroups,
@@ -17,6 +17,11 @@ import { clinicianService } from "../../../../services/api";
 import { toast } from "sonner";
 import { ModalShell } from "../../../../components/ui/ModalShell";
 import { fmtDate } from "../../../../lib/formatters";
+import {
+  COMPLIANCE_ACCEPT, COMPLIANCE_FILE_HINT, complianceSections, hasCertificates, uploadProblem, waitingForReview, type ComplianceRow,
+} from "../../../../lib/complianceDocuments";
+import { ReviewModal } from "../../../../components/compliance/ReviewModal";
+import { ComplianceCertificates } from "../../../../components/compliance/ComplianceCertificates";
 
 interface CompliancePanelProps {
   clinicianId: string;
@@ -27,23 +32,22 @@ interface UploadFormState {
   docName?: string;
   expiryDate?: string;
   notes?: string;
-  docId?: string;
+  docId?: string | null;
   docKey?: string;
-  reason?: string;
-  _id?: string;
 }
 
 export default function CompliancePanel({ clinicianId, canManage }: CompliancePanelProps) {
-  const { data: legacyData, isLoading: legacyLoading, error: loadError } = useClinicianCompliance(clinicianId);
+  const { data: complianceData, isLoading: docsLoading, error: loadError } = useClinicianCompliance(clinicianId);
   const { data: groupsData, isLoading: groupsLoading }   = useClinicianComplianceGroups(clinicianId);
   const { data: allGroupsData }                          = useDocumentGroups();
 
-  const upsertM  = useUpsertClinicianDoc(clinicianId);
+  const saveM    = useSaveClinicianDoc(clinicianId);
   const approveM = useApproveClinicianDoc(clinicianId);
   const rejectM  = useRejectClinicianDoc(clinicianId);
   const assignM  = useAssignComplianceGroups(clinicianId);
 
-  const [modal,          setModal]          = useState<{ mode: "upload" | "reject", doc?: any } | null>(null);
+  const [uploadModal,    setUploadModal]    = useState<{ doc: ComplianceRow | null } | null>(null);
+  const [review,         setReview]         = useState<{ mode: "approve" | "reject"; doc: ComplianceRow } | null>(null);
   const [form,           setForm]           = useState<UploadFormState>({});
   const [file,           setFile]           = useState<File | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -51,16 +55,15 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
   const [selectedGroups, setSelectedGroups] = useState<string[]>([]);
   const [assignError,    setAssignError]    = useState("");
 
-  const isLoading  = legacyLoading || groupsLoading;
+  const isLoading  = docsLoading || groupsLoading;
   const groups     = groupsData?.groups     || [];
-  const legacyDocs = legacyData?.docs       || [];
+  const checklist: ComplianceRow[] = complianceData?.checklist || [];
+  const sections   = complianceSections(checklist, groups, complianceData?.docs);
   const allGroups  = allGroupsData?.groups  || allGroupsData?.data || [];
 
-  /* ── Summary numbers ── */
-  const totalDocs     = groupsData?.totalDocs     ?? legacyDocs.length;
-  const totalUploaded = groupsData?.totalUploaded ?? legacyDocs.filter((d: any) => d.status === "approved").length;
-  const totalMissing  = groupsData?.totalMissing  ?? legacyDocs.filter((d: any) => d.status === "missing").length;
-  const progressPct   = totalDocs > 0 ? Math.round((totalUploaded / totalDocs) * 100) : 0;
+  /* ── Summary numbers: the required documents, as the percentage counts them ── */
+  const approved    = checklist.filter((d) => d.status === "approved").length;
+  const progressPct = complianceData?.percentage ?? 0;
 
   /* ── Helpers ── */
   const toggleGroup = (id: string) =>
@@ -94,58 +97,36 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
     );
   };
 
-  /* ── Upload/Approve/Reject ── */
-  const openUpload = (doc: any, groupId: string | null) => {
+  /* ── Upload ── */
+  const openUpload = (doc: ComplianceRow | null) => {
     setForm({
-      docName:    doc?.name    || doc?.docName || "",
-      expiryDate: doc?.expiryDate ? new Date(doc.expiryDate).toISOString().split("T")[0] : "",
-      notes:      "",
-      docId:      doc?.docId  || "",
-      docKey:     doc?._id    ? `group_${groupId || "misc"}_${doc._id}` : "",
+      docName:    doc?.name || "",
+      expiryDate: String(doc?.expiryDate ?? "").slice(0, 10),
+      docId:      doc?.docId,
+      docKey:     doc && !doc.other ? doc._id : undefined,
     });
     setFile(null);
-    setModal({ mode: "upload", doc });
+    setUploadModal({ doc });
   };
 
   const submitUpload = async () => {
     if (!form.docName) return;
-    const fd = new FormData();
-    fd.append("docName", form.docName);
-    if (form.docKey)     fd.append("docKey",     form.docKey);
-    if (form.expiryDate) fd.append("expiryDate", form.expiryDate);
-    if (form.notes)      fd.append("notes",      form.notes);
-    if (file)            fd.append("file",        file);
+    const problem = file && uploadProblem(file, "", false);
+    if (problem) { toast.error(problem); return; }
     try {
-      await upsertM.mutateAsync({ docId: form.docId || "new", data: fd });
-      toast.success("Document uploaded successfully");
-      setModal(null);
+      await saveM.mutateAsync({
+        docId: form.docId, file,
+        data: {
+          docName: form.docName,
+          ...(form.docKey && { docKey: form.docKey }),
+          ...(form.expiryDate && { expiryDate: form.expiryDate }),
+          ...(form.notes && { notes: form.notes }),
+        },
+      });
+      toast.success(file ? "Document uploaded successfully" : "Document saved");
+      setUploadModal(null);
     } catch (e: any) {
       toast.error(e?.response?.data?.message || "Failed to upload document");
-    }
-  };
-
-  const openReject = (doc: any) => {
-    setForm({ _id: doc.docId || doc._id, reason: "" });
-    setModal({ mode: "reject", doc });
-  };
-
-  const submitReject = async () => {
-    if (!form.reason?.trim() || !form._id) return;
-    try {
-      await rejectM.mutateAsync({ docId: form._id, reason: form.reason });
-      toast.success("Document rejected successfully");
-      setModal(null);
-    } catch (e: any) {
-      toast.error(e?.response?.data?.message || "Failed to reject document");
-    }
-  };
-
-  const handleApprove = async (id: string) => {
-    try {
-      await approveM.mutateAsync(id);
-      toast.success("Document approved successfully");
-    } catch (e: any) {
-      toast.error(e?.response?.data?.message || "Failed to approve document");
     }
   };
 
@@ -199,7 +180,7 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
             <Btn variant="outline" size="sm" onClick={openAssignModal}>
               <Settings size={13} /> Assign Groups
             </Btn>
-            <Btn variant="outline" size="sm" onClick={() => openUpload(null, null)}>
+            <Btn variant="outline" size="sm" onClick={() => openUpload(null)}>
               <Plus size={13} /> Add Doc
             </Btn>
           </div>
@@ -209,15 +190,15 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
       {/* ── Summary Stats ── */}
       <div className="grid grid-cols-3 gap-3">
         <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center">
-          <p className="text-xl font-extrabold text-slate-800">{totalDocs}</p>
-          <p className="text-[11px] text-slate-500 font-semibold uppercase tracking-wide mt-0.5">Total</p>
+          <p className="text-xl font-extrabold text-slate-800">{checklist.length}</p>
+          <p className="text-[11px] text-slate-500 font-semibold uppercase tracking-wide mt-0.5">Required</p>
         </div>
         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-          <p className="text-xl font-extrabold text-emerald-700">{totalUploaded}</p>
-          <p className="text-[11px] text-emerald-600 font-semibold uppercase tracking-wide mt-0.5">Uploaded</p>
+          <p className="text-xl font-extrabold text-emerald-700">{approved}</p>
+          <p className="text-[11px] text-emerald-600 font-semibold uppercase tracking-wide mt-0.5">Approved</p>
         </div>
         <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-center">
-          <p className="text-xl font-extrabold text-amber-700">{totalMissing}</p>
+          <p className="text-xl font-extrabold text-amber-700">{checklist.length - approved}</p>
           <p className="text-[11px] text-amber-600 font-semibold uppercase tracking-wide mt-0.5">Remaining</p>
         </div>
       </div>
@@ -238,35 +219,30 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
         </div>
       </div>
 
-      {/* ── Groups View ── */}
-      {groups.length > 0 ? (
+      {/* ── Documents: required, then those the groups add, then the rest ── */}
+      {sections.length > 0 ? (
         <div className="space-y-3">
-          {groups.map((group: any) => {
-            const expanded = isGroupExpanded(group._id);
-            const allDone  = group.summary.uploaded === group.summary.total && group.summary.total > 0;
+          {sections.map((section) => {
+            const expanded = isGroupExpanded(section._id);
+            const allDone  = section.approved === section.docs.length;
 
             return (
-              <div key={String(group._id)} className="border border-slate-200 rounded-xl overflow-hidden">
-
-                {/* Group header */}
+              <div key={section._id} className="border border-slate-200 rounded-xl overflow-hidden">
                 <button
-                  onClick={() => toggleGroup(group._id)}
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggleGroup(section._id)}
                   className="w-full flex items-center justify-between px-4 py-3 bg-slate-50 hover:bg-slate-100 transition-colors text-left"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="text-sm font-bold text-slate-700 truncate">{group.name}</span>
+                    <span className="text-sm font-bold text-slate-700 truncate">{section.name}</span>
                     <span className={`text-[11px] px-2 py-0.5 rounded-full border font-semibold whitespace-nowrap ${
                       allDone
                         ? "bg-emerald-50 border-emerald-200 text-emerald-700"
                         : "bg-white border-slate-200 text-slate-500"
                     }`}>
-                      {group.summary.uploaded}/{group.summary.total} uploaded
+                      {section.approved}/{section.docs.length} approved
                     </span>
-                    {group.summary.missing > 0 && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 font-semibold whitespace-nowrap">
-                        {group.summary.missing} remaining
-                      </span>
-                    )}
                   </div>
                   {expanded
                     ? <ChevronUp size={15} className="text-slate-400 shrink-0" />
@@ -274,87 +250,68 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
                   }
                 </button>
 
-                {/* Group docs */}
                 {expanded && (
                   <div className="divide-y divide-slate-100">
-                    {group.docs.length === 0 ? (
-                      <p className="text-xs text-slate-400 text-center py-6">No documents in this group.</p>
-                    ) : (
-                      group.docs.map((doc: any) => (
-                        <div
-                          key={String(doc._id)}
-                          className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 transition-colors"
-                        >
-                          {/* Doc info */}
-                          <div className="flex items-center gap-3 flex-1 min-w-0">
-                            <div className="w-7 h-7 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
-                              <FileText size={13} className="text-slate-500" />
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-slate-800 truncate">
-                                {doc.name}
-                                {doc.mandatory && (
-                                  <span className="ml-1 text-red-400 text-[11px]">*</span>
-                                )}
-                              </p>
-                              <p className="text-[11px] text-slate-400 mt-0.5">
-                                {doc.uploadedAt
-                                  ? `Uploaded ${fmtDate(doc.uploadedAt)}`
-                                  : doc.status === "missing" ? "Not uploaded" : ""}
-                                {doc.expiryDate && ` · Expires ${fmtDate(doc.expiryDate)}`}
-                              </p>
-                              {doc.rejectReason && (
-                                <p className="text-[11px] text-red-600 mt-0.5 italic truncate">
-                                  Rejected: {doc.rejectReason}
+                    {section.docs.map((doc) => {
+                      // With certificates, each certificate is reviewed instead of the document.
+                      const waiting = hasCertificates(doc) && !doc.hasFile ? null : waitingForReview(doc);
+                      return (
+                        <div key={doc._id} className="px-4 py-3 hover:bg-slate-50 transition-colors">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 flex-1 min-w-[12rem]">
+                              <div className="w-7 h-7 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
+                                <FileText size={13} className="text-slate-500" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-sm font-semibold text-slate-800 break-words">{doc.name}</p>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {[
+                                    doc.uploadedAt ? `Uploaded ${fmtDate(doc.uploadedAt)}` : doc.status === "missing" && "Not uploaded",
+                                    doc.expiryDate && `${doc.status === "expired" ? "Expired" : "Expires"} ${fmtDate(doc.expiryDate)}`,
+                                    doc.renewal?.status === "uploaded" && "A renewal is waiting for review",
+                                    doc.renewal?.status === "rejected" && "The renewal was rejected",
+                                  ].filter(Boolean).join(" · ")}
                                 </p>
+                                {doc.rejectReason && (
+                                  <p className="text-[11px] text-red-600 mt-0.5 italic break-words">Rejected: {doc.rejectReason}</p>
+                                )}
+                              </div>
+                            </div>
+
+                            <StatusBadge status={doc.expiring ? "expiring" : doc.status} />
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {doc.hasFile && (
+                                <Btn variant="ghost" size="sm" onClick={() => openFile(doc.docId!)}><Download size={12} /> View</Btn>
+                              )}
+                              {doc.renewal?.hasFile && (
+                                <Btn variant="ghost" size="sm" onClick={() => openFile(doc.renewal!.docId)}><Download size={12} /> View renewal</Btn>
+                              )}
+                              {canManage && (
+                                <>
+                                  {(!hasCertificates(doc) || doc.hasFile) && (
+                                    <Btn variant="ghost" size="sm" onClick={() => openUpload(doc)}><Upload size={12} /> Upload</Btn>
+                                  )}
+                                  {waiting && (
+                                    <>
+                                      <Btn variant="success" size="sm" onClick={() => setReview({ mode: "approve", doc })}>
+                                        <Check size={12} /> Approve
+                                      </Btn>
+                                      <Btn variant="danger" size="sm" onClick={() => setReview({ mode: "reject", doc })}>
+                                        <XCircle size={12} /> Reject
+                                      </Btn>
+                                    </>
+                                  )}
+                                </>
                               )}
                             </div>
                           </div>
-
-                          {/* Status badge */}
-                          <StatusBadge status={doc.status} />
-
-                          {/* Actions */}
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            {doc.hasFile && (
-                              <button
-                                type="button"
-                                onClick={() => openFile(doc.docId)}
-                                className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-slate-200 text-slate-600 hover:bg-white transition-colors"
-                              >
-                                📥 View
-                              </button>
-                            )}
-                            {canManage && (
-                              <>
-                                <Btn variant="ghost" size="sm" onClick={() => openUpload(doc, group._id)}>
-                                  <Upload size={12} />
-                                </Btn>
-                                {(doc.status === "uploaded" || doc.status === "pending") && (
-                                  <>
-                                    <Btn
-                                      variant="success"
-                                      size="sm"
-                                      onClick={() => handleApprove(doc.docId)}
-                                      disabled={approveM.isPending}
-                                    >
-                                      <Check size={12} /> Approve
-                                    </Btn>
-                                    <Btn
-                                      variant="danger"
-                                      size="sm"
-                                      onClick={() => openReject(doc)}
-                                    >
-                                      <XCircle size={12} /> Reject
-                                    </Btn>
-                                  </>
-                                )}
-                              </>
-                            )}
-                          </div>
+                          {hasCertificates(doc) && (
+                            <ComplianceCertificates clinicianId={clinicianId} entry={doc} canUpload={!!canManage} canReview={!!canManage} />
+                          )}
                         </div>
-                      ))
-                    )}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -362,77 +319,12 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
           })}
         </div>
       ) : (
-        /* ── Legacy docs fallback OR empty state ── */
-        legacyDocs.length > 0 ? (
-          <div className="space-y-2">
-            {legacyDocs.map((d: any) => (
-              <div
-                key={d._id}
-                className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-100 hover:bg-slate-50 transition-all"
-              >
-                <div className="flex items-center gap-3 flex-1 min-w-0">
-                  <div className="w-8 h-8 rounded-lg bg-slate-100 flex items-center justify-center shrink-0">
-                    <FileText size={15} className="text-slate-500" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-slate-800 truncate">{d.docName}</p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {d.uploadedAt ? `Uploaded ${fmtDate(d.uploadedAt)}` : d.status === "missing" ? "Not uploaded" : ""}
-                      {d.expiryDate && ` · Expires ${fmtDate(d.expiryDate)}`}
-                    </p>
-                    {d.rejectReason && (
-                      <p className="text-[11px] text-red-600 mt-0.5 italic truncate">
-                        Rejected: {d.rejectReason}
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <StatusBadge status={d.status} />
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {d.hasFile && (
-                    <button type="button" onClick={() => openFile(d._id)}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-slate-200 text-slate-600 hover:bg-white">
-                      📥 View
-                    </button>
-                  )}
-                  {canManage && (
-                    <>
-                      <Btn variant="ghost" size="sm" onClick={() => openUpload(d, null)}>
-                        <Upload size={12} />
-                      </Btn>
-                      {(d.status === "uploaded" || d.status === "pending") && (
-                        <>
-                          <Btn variant="success" size="sm"
-                            onClick={() => handleApprove(d._id)} disabled={approveM.isPending}>
-                            <Check size={12} /> Approve
-                          </Btn>
-                          <Btn variant="danger" size="sm" onClick={() => openReject(d)}>
-                            <XCircle size={12} /> Reject
-                          </Btn>
-                        </>
-                      )}
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
+        <div className="text-center py-12">
+          <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-3">
+            <ShieldCheck size={22} className="text-slate-400" />
           </div>
-        ) : (
-          <div className="text-center py-12">
-            <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-3">
-              <ShieldCheck size={22} className="text-slate-400" />
-            </div>
-            <p className="text-sm font-semibold text-slate-500 mb-1">No compliance groups assigned</p>
-            <p className="text-xs text-slate-400 mb-4">
-              Assign document groups to track this clinician's compliance requirements.
-            </p>
-            {canManage && (
-              <Btn variant="outline" size="sm" onClick={openAssignModal}>
-                <Settings size={13} /> Assign Groups
-              </Btn>
-            )}
-          </div>
-        )
+          <p className="text-sm font-semibold text-slate-500">No documents are required for this clinician type</p>
+        </div>
       )}
 
       {/* ══════════ ASSIGN GROUPS MODAL ══════════ */}
@@ -456,8 +348,8 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
           }
         >
           <p className="text-xs text-slate-500 mb-3">
-            Select document groups to assign. Documents inside each group will automatically
-            become required for this clinician.
+            Select document groups to assign. They add documents to this clinician's list; which
+            documents count towards the percentage is set in the document catalogue.
           </p>
 
           {assignError && (
@@ -512,26 +404,26 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
       )}
 
       {/* ══════════ UPLOAD MODAL ══════════ */}
-      {modal?.mode === "upload" && (
+      {uploadModal && (
         <ModalShell
-          title={modal.doc ? `Update — ${modal.doc.name || "Document"}` : "Add Document"}
-          onClose={() => setModal(null)}
+          title={uploadModal.doc ? `Update — ${uploadModal.doc.name}` : "Add Document"}
+          onClose={() => setUploadModal(null)}
           footer={
             <>
-              <Btn variant="ghost" onClick={() => setModal(null)} cls="flex-1">
+              <Btn variant="ghost" onClick={() => setUploadModal(null)} cls="flex-1">
                 Cancel
               </Btn>
               <Btn
                 onClick={submitUpload}
-                disabled={upsertM.isPending || !form.docName}
+                disabled={saveM.isPending || !form.docName}
                 cls="flex-1"
               >
-                {upsertM.isPending ? <Spinner /> : <Check size={14} />} Save
+                {saveM.isPending ? <Spinner /> : <Check size={14} />} Save
               </Btn>
             </>
           }
         >
-          {!modal.doc && (
+          {!uploadModal.doc && (
             <FormField
               label="Document name"
               value={form.docName}
@@ -539,21 +431,25 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
               required
             />
           )}
-          <FormField
-            label="Expiry date"
-            value={form.expiryDate}
-            onChange={(v) => setForm((f) => ({ ...f, expiryDate: v }))}
-            type="date"
-          />
+          {uploadModal.doc?.expirable !== false && (
+            <FormField
+              label="Expiry date"
+              value={form.expiryDate}
+              onChange={(v) => setForm((f) => ({ ...f, expiryDate: v }))}
+              type="date"
+            />
+          )}
           <div>
             <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">
               File
             </label>
             <input
               type="file"
+              accept={COMPLIANCE_ACCEPT}
               onChange={(e) => setFile(e.target.files?.[0] || null)}
               className="block w-full text-sm text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-blue-50 file:text-blue-700 file:font-bold file:text-xs hover:file:bg-blue-100"
             />
+            <p className="text-[11px] text-slate-500 mt-1.5">{COMPLIANCE_FILE_HINT}</p>
           </div>
           <FormField
             label="Notes"
@@ -562,48 +458,26 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
             textarea
             rows={3}
           />
-          {upsertM.isError && (
+          {saveM.isError && (
             <div className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-center gap-2 text-sm text-red-700">
               <AlertCircle size={14} className="shrink-0" />
-              {(upsertM.error as any)?.response?.data?.message || "Upload failed. Please try again."}
+              {(saveM.error as any)?.response?.data?.message || "Upload failed. Please try again."}
             </div>
           )}
         </ModalShell>
       )}
 
-      {/* ══════════ REJECT MODAL ══════════ */}
-      {modal?.mode === "reject" && (
-        <ModalShell
-          title="Reject Document"
-          onClose={() => setModal(null)}
-          footer={
-            <>
-              <Btn variant="ghost" onClick={() => setModal(null)} cls="flex-1">
-                Cancel
-              </Btn>
-              <Btn
-                variant="danger"
-                onClick={submitReject}
-                disabled={rejectM.isPending || !form.reason?.trim()}
-                cls="flex-1"
-              >
-                {rejectM.isPending ? <Spinner /> : <XCircle size={14} />} Reject
-              </Btn>
-            </>
-          }
-        >
-          <FormField
-            label="Rejection reason"
-            value={form.reason}
-            onChange={(v) => setForm((f) => ({ ...f, reason: v }))}
-            textarea
-            rows={4}
-            required
-          />
-        </ModalShell>
+      {/* ══════════ APPROVE / REJECT ══════════ */}
+      {review && (
+        <ReviewModal
+          mode={review.mode} name={review.doc.name} expirable={review.doc.expirable} dateRequired={review.doc.dateRequired}
+          expiryDate={waitingForReview(review.doc)?.expiryDate}
+          pending={approveM.isPending || rejectM.isPending}
+          onApprove={(expiryDate) => approveM.mutateAsync({ docId: waitingForReview(review.doc)!.docId, expiryDate })}
+          onReject={(reason) => rejectM.mutateAsync({ docId: waitingForReview(review.doc)!.docId, reason })}
+          onClose={() => setReview(null)}
+        />
       )}
     </div>
   );
 }
-
-
