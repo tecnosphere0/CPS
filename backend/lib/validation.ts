@@ -6,7 +6,7 @@
  */
 
 import { z } from "zod";
-import { BOOKING_STATUSES, COVER_REQUEST_STATUSES, SERVICE_CODES, SHIFT_STATUSES, isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
+import { BOOKING_STATUSES, COVER_REQUEST_STATUSES, EXPERIENCE_OPTIONS, GAP_REASONS, SERVICE_CODES, SHIFT_STATUSES, isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
 import { daysBetween } from "./dateOnly.js";
 import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
@@ -321,9 +321,41 @@ export const myRotaQuerySchema = z.object({
   month: month.optional(), year: year.optional(), scope: z.enum(["all", "month"]).optional(), all: z.string().max(5).optional(),
 });
 
-export const rotaGapsQuerySchema = z.object({ days: z.coerce.number().int().min(1).max(186).optional() });
+const searchText = z.string().trim().max(100).optional();
 
-export const coverRequestsQuerySchema = z.object({ status: z.enum(COVER_REQUEST_STATUSES).optional() });
+export const rotaGapsQuerySchema = z.object({
+  window: z.enum(["14d", "28d", "2m", "3m", "6m"]).optional(),
+  days: z.coerce.number().int().min(1).max(186).optional(),
+  ops_manager: recordId.optional(),
+  reason: z.enum(GAP_REASONS).optional(),
+});
+
+export const coverRequestsQuerySchema = z.object({ status: z.enum([...COVER_REQUEST_STATUSES, "all"]).optional() });
+
+export const coverDashboardQuerySchema = z.object({
+  window: z.enum(["1m", "6w", "2m", "3m"]).optional(), month: month.optional(), year: year.optional(), ops_manager: recordId.optional(),
+}).refine((q) => !q.month === !q.year, { message: "month and year go together", path: ["month"] });
+
+export const gapIdParamSchema = z.object({ id: z.guid() });
+
+export const gapCliniciansQuerySchema = z.object({
+  available_only: flag.optional(), system: searchText, type: searchText, cppe: z.enum(["enrolled", "completed", "exempt"]).optional(),
+  workstream: searchText, competency: searchText,
+});
+
+export const experienceOptionsSchema = z.object({
+  experience_options: z.array(z.enum(EXPERIENCE_OPTIONS)).max(50).transform((list) => [...new Set(list)]),
+});
+
+export const rotaSettingsSchema = z.object({ send_day: z.number().int().min(1).max(28).nullable() });
+
+const MAX_EXTERNAL_DAYS = 186;
+
+export const externalRotaQuerySchema = z.object({ from: isoDate, to: isoDate, client_id: recordId.optional() })
+  .refine((q) => q.to >= q.from, { message: "to must be on or after from", path: ["to"] })
+  .refine((q) => daysBetween(q.from, q.to) < MAX_EXTERNAL_DAYS, { message: `at most ${MAX_EXTERNAL_DAYS} days at a time`, path: ["to"] });
+
+export const confirmedShiftsQuerySchema = z.object({ month, year, clinician_id: recordId.optional() });
 
 export const rotaRecordsQuerySchema = z.object({ month: month.optional(), year: year.optional(), client_id: recordId.optional() });
 
@@ -337,7 +369,7 @@ export const createCoverRequestSchema = z.object({
   surgery_id: recordId.optional(),
   practice_id: recordId.optional(),
   reason: z.string().trim().max(500).optional(),
-  status: z.enum(COVER_REQUEST_STATUSES).optional(),
+  status: z.literal("open").optional(),
 });
 
 export const assignCoverRequestSchema = z.object({
@@ -375,7 +407,8 @@ export const bookCoverSchema = z.object({
 })).refine((b) => b.gap_id, { message: "gapId is required", path: ["gapId"] })
   .refine((b) => b.clinician_id, { message: "clinicianId is required", path: ["clinicianId"] });
 
-export const updateCoverStatusSchema = z.object({ status: z.enum(COVER_REQUEST_STATUSES) });
+/** Only booking the cover fills a request. */
+export const updateCoverStatusSchema = z.object({ status: z.enum(["open", "cancelled"]) });
 
 export const clockInSchema = z.object({
   planned_hours: z.union([z.number(), z.string()]).optional(),
@@ -533,7 +566,10 @@ export const confirmRotaSchema = z.object({ client_id: recordId, month, year, by
 export const sendRotaSchema = z.object({ month, year });
 
 export const sendRotaToClientSchema = sendRotaSchema.extend({
-  recipients: z.array(z.string().trim().toLowerCase().pipe(z.email())).min(1, "recipients are required").max(50),
+  /** The client has the month already and is sent it again. */
+  resend: flag.optional(),
+  /** All the contacts of the client when left out. */
+  recipients: z.array(z.string().trim().toLowerCase().pipe(z.email())).min(1, "choose at least one contact").max(50).optional(),
 });
 
 export const setAvailabilitySchema = z.object({

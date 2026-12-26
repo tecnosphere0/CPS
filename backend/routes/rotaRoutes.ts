@@ -16,6 +16,7 @@ import { z } from "zod";
 import {
   rotaMonthQuerySchema, myRotaQuerySchema, rotaGapsQuerySchema, coverRequestsQuerySchema, rotaRecordsQuerySchema,
   dailyBreakdownQuerySchema, generateRotaSchema, bulkRotaSchema, createShiftSchema, updateShiftSchema, bookCoverSchema,
+  gapIdParamSchema, gapCliniciansQuerySchema, coverDashboardQuerySchema, rotaSettingsSchema, confirmedShiftsQuerySchema,
   confirmRotaSchema, sendRotaSchema, sendRotaToClientSchema, updateTimesheetEntrySchema, rejectTimesheetSchema,
   checkRestrictedQuerySchema, checkComplianceQuerySchema,
 } from "../lib/validation.js";
@@ -39,11 +40,7 @@ import {
   createShift,
   updateShift,
   deleteShift,
-  getRotaGaps,
   assignCover,
-  sendRotaToClient,
-  sendRotaToClients,
-  getCoverRequests,
   getTimesheetForMonth,
   upsertTimesheetEntryForShift,
   updateTimesheetEntry,
@@ -57,9 +54,19 @@ import {
   checkMandatoryComplianceEntry,
   seedShiftsFromJson,
 } from "../controllers/rotaController.js";
-import { confirmRota, getDailyBreakdown, getRotaClinicians, getRotaConfirmations, getRotaPractices, getRotaSends } from "../controllers/rotaMonthController.js";
+import {
+  confirmRota, getConfirmedShifts, getDailyBreakdown, getMonthStatus, getRotaClinicians, getRotaConfirmations, getRotaPractices, getRotaSends,
+  getRotaSettings, monthlySendCron, saveRotaSettings, sendRotaToClient, sendRotaToClients,
+} from "../controllers/rotaMonthController.js";
+import { gapDetectionCron, getCoverDashboard, getCoverTracker, getGapClinicians, getGapTracker } from "../controllers/rotaGapController.js";
 
 const router: Router = Router();
+
+/* The scheduler calls these with CRON_SECRET, not with a login (Vercel Cron sends a GET). */
+router.get("/cron/gaps", gapDetectionCron);
+router.post("/cron/gaps", gapDetectionCron);
+router.get("/cron/send", monthlySendCron);
+router.post("/cron/send", monthlySendCron);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
@@ -76,6 +83,8 @@ const confirmer = allow(ROTA_ROLES.confirm);
 const sender = allow(ROTA_ROLES.send);
 const remover = allow(ROTA_ROLES.remove);
 const breakdownViewer = allow(ROTA_ROLES.dailyBreakdown);
+const gapViewer = allow(ROTA_ROLES.gaps);
+const settingsOwner = allow(ROTA_ROLES.settings);
 
 const clinicianOnly = [verifyToken, allowRoles("clinician")];
 
@@ -195,7 +204,97 @@ router.get("/", ...viewer, validateQuery(rotaMonthQuerySchema), getMonthlyRota);
  *       401:
  *         description: Unauthorized
  */
-router.get("/gaps", ...viewer, validateQuery(rotaGapsQuerySchema), getRotaGaps);
+router.get("/gaps", ...gapViewer, validateQuery(rotaGapsQuerySchema), getGapTracker);
+
+/**
+ * @swagger
+ * /api/v1/rota/gaps/{id}/clinicians:
+ *   get:
+ *     tags: [Cover Management]
+ *     summary: The clinicians who can fill a gap
+ *     description: The cover search of Module 03 for the day and times of the gap, without anyone who is restricted there, busy or on leave
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: available_only, schema: { type: boolean, default: true } }
+ *       - { in: query, name: system, schema: { type: string } }
+ *       - { in: query, name: type, schema: { type: string } }
+ *       - { in: query, name: cppe, schema: { type: string, enum: [enrolled, completed, exempt] } }
+ *       - { in: query, name: workstream, schema: { type: string } }
+ *       - { in: query, name: competency, schema: { type: string } }
+ *     responses:
+ *       200: { description: Clinicians }
+ *       403: { description: Insufficient permissions, or not the caller's own client }
+ *       404: { description: Gap not found }
+ */
+router.get("/gaps/:id/clinicians", ...editor, validateParams(gapIdParamSchema), validateQuery(gapCliniciansQuerySchema), getGapClinicians);
+
+/**
+ * @swagger
+ * /api/v1/rota/cover-dashboard:
+ *   get:
+ *     tags: [Cover Management]
+ *     summary: Hours needed and filled, in total and per ops manager
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: window, schema: { type: string, enum: [1m, 6w, 2m, 3m], default: 1m } }
+ *       - { in: query, name: month, schema: { type: integer } }
+ *       - { in: query, name: year, schema: { type: integer } }
+ *       - { in: query, name: ops_manager, description: The id of one, or "unassigned", schema: { type: string } }
+ *     responses:
+ *       200: { description: Cover figures }
+ */
+router.get("/cover-dashboard", ...gapViewer, validateQuery(coverDashboardQuerySchema), getCoverDashboard);
+
+/**
+ * @swagger
+ * /api/v1/rota/month-status:
+ *   get:
+ *     tags: [Rota Distribution]
+ *     summary: Per client, what was confirmed and sent for a month
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: month, required: true, schema: { type: integer } }
+ *       - { in: query, name: year, required: true, schema: { type: integer } }
+ *     responses:
+ *       200: { description: Clients }
+ */
+router.get("/month-status", ...viewer, validateQuery(rotaMonthQuerySchema), getMonthStatus);
+
+/**
+ * @swagger
+ * /api/v1/rota/settings:
+ *   get:
+ *     tags: [Rota Distribution]
+ *     summary: The day of the month on which the rota of the next month is sent
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Settings }
+ *   put:
+ *     tags: [Rota Distribution]
+ *     summary: Set the send day (super_admin); null turns automatic sending off
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Saved }
+ */
+router.get("/settings", ...viewer, getRotaSettings);
+router.put("/settings", ...settingsOwner, validateBody(rotaSettingsSchema), saveRotaSettings);
+
+/**
+ * @swagger
+ * /api/v1/rota/confirmed-shifts:
+ *   get:
+ *     tags: [Timesheets]
+ *     summary: Confirmed shifts of a month, to fill in a timesheet from
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: month, required: true, schema: { type: integer } }
+ *       - { in: query, name: year, required: true, schema: { type: integer } }
+ *       - { in: query, name: clinician_id, description: Ignored for a clinician, who gets their own, schema: { type: string } }
+ *     responses:
+ *       200: { description: Shifts }
+ */
+router.get("/confirmed-shifts", verifyToken, allowRoles("super_admin", "ops_manager", "finance", "clinician"), validateQuery(confirmedShiftsQuerySchema), getConfirmedShifts);
 
 /**
  * @swagger
@@ -375,7 +474,7 @@ router.get("/shift/:id", ...viewer, validateParams(idParamSchema), getRotaById);
  *       401:
  *         description: Unauthorized
  */
-router.get("/cover-requests", ...viewer, validateQuery(coverRequestsQuerySchema), getCoverRequests);
+router.get("/cover-requests", ...gapViewer, validateQuery(coverRequestsQuerySchema), getCoverTracker);
 
 /**
  * @swagger
@@ -990,8 +1089,8 @@ router.post("/confirmations", ...confirmer, validateBody(confirmRotaSchema), con
  *   post:
  *     tags:
  *       - Rota Distribution
- *     summary: Mark the rota as sent
- *     description: Mark the month's shifts of every confirmed client as sent. Sends no email.
+ *     summary: Send the rota to every confirmed client
+ *     description: Emails the month as a PDF to the contacts of each client whose rota is confirmed and was not sent yet. The reply lists who was skipped, and why.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -1034,7 +1133,7 @@ router.post("/send-to-clients", ...sender, validateBody(sendRotaSchema), sendRot
  *     tags:
  *       - Rota Distribution
  *     summary: Send rota to client
- *     description: Email a confirmed rota to contacts of the client, and record it in the send history and the contact history
+ *     description: Emails a confirmed rota as a PDF to contacts of the client (all of them without `recipients`), and records it in the send history and the contact history. Sent again, it is marked as updated.
  *     security:
  *       - bearerAuth: []
  *     parameters:
