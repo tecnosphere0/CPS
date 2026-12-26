@@ -147,14 +147,14 @@ describe("Module 06 / Step 1 — compliance data model", () => {
       expect(toDateColumn("")).toBeNull();
       await expect((ClinicianComplianceDoc as any).create({ docName: "DBS" })).rejects.toThrow(/clinician is required/);
       const c = await newClinician();
-      const res = await request(app).patch(`/api/clinicians/${c}/compliance/new`).set("Authorization", bearer(sa))
+      const res = await request(app).patch(`/api/v1/compliance/clinicians/${c}/documents/new`).set("Authorization", bearer(sa))
         .send({ docName: "DBS", expiryDate: "31/12/2027" });
       expect(res.status).toBe(400);
     });
 
     it("bulk upload reports a bad date for that item and saves the rest", async () => {
       const c = await newClinician();
-      const res = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(training)).send({
+      const res = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(training)).send({
         documents: [{ clinicianId: c, docName: "DBS", expiryDate: "soon" }, { clinicianId: c, docName: "NDA" }] });
       expect(res.status).toBe(201);
       expect(res.body.results.map((r: any) => r.ok)).toEqual([false, true]);
@@ -163,7 +163,7 @@ describe("Module 06 / Step 1 — compliance data model", () => {
     it("is linked again when its name changes", async () => {
       const c = await newClinician();
       const doc = await addDoc(c);
-      const res = await request(app).patch(`/api/clinicians/${c}/compliance/${doc._id}`).set("Authorization", bearer(sa)).send({ docName: "Passport" });
+      const res = await request(app).patch(`/api/v1/compliance/clinicians/${c}/documents/${doc._id}`).set("Authorization", bearer(sa)).send({ docName: "Passport" });
       expect(res.status).toBe(200);
       const passport = await (ComplianceDocument as any).findOne({ name: "Passport" }).lean();
       expect(res.body.doc).toMatchObject({ catalogueId: passport._id, docKey: passport._id });
@@ -196,13 +196,13 @@ describe("Module 06 / Step 1 — compliance data model", () => {
   });
 
   describe("catalogue (CMP 01)", () => {
-    const create = (body: any) => request(app).post("/api/compliance/documents").set("Authorization", bearer(sa)).send(body);
+    const create = (body: any) => request(app).post("/api/v1/compliance/catalogue").set("Authorization", bearer(sa)).send(body);
 
     it("stores the clinician types a document is required for; mandatory and applicableTo follow from it", async () => {
       const res = await create({ name: "Model Doc A", requiredFor: ["ip"] });
       expect(res.status).toBe(201);
       expect(res.body.doc).toMatchObject({ requiredFor: ["ip"], mandatory: true, applicableTo: ["ip"], defaultExpiryDays: null, expirable: null });
-      const put = await request(app).put(`/api/compliance/documents/${res.body.doc._id}`).set("Authorization", bearer(sa)).send({ mandatory: false });
+      const put = await request(app).put(`/api/v1/compliance/catalogue/${res.body.doc._id}`).set("Authorization", bearer(sa)).send({ mandatory: false });
       expect(put.body.doc).toMatchObject({ requiredFor: [], mandatory: false, applicableTo: ["Clinician"] });
     });
 
@@ -215,7 +215,7 @@ describe("Module 06 / Step 1 — compliance data model", () => {
     it("saves an entry whose expiry settings are still open, as the edit screen sends it back (pt22)", async () => {
       const gphc = await (ComplianceDocument as any).findOne({ name: "GPhC" }).lean();
       const { name, displayOrder, mandatory, expirable, active, defaultExpiryDays, defaultReminderDays } = gphc;
-      const res = await request(app).put(`/api/compliance/documents/${gphc._id}`).set("Authorization", bearer(sa))
+      const res = await request(app).put(`/api/v1/compliance/catalogue/${gphc._id}`).set("Authorization", bearer(sa))
         .send({ name, displayOrder, mandatory, expirable, active, defaultExpiryDays, defaultReminderDays, notes: "Checked" });
       expect(res.status).toBe(200);
       expect(res.body.doc).toMatchObject({ notes: "Checked", requiredFor: ALL_TYPES, preStartRequired: true, expirable: null, defaultExpiryDays: null });

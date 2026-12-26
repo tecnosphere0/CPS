@@ -88,13 +88,15 @@ describe("Module 03 / Step 4 — compliance", () => {
 
   it("review #1: a clinician cannot self-approve, flip mandatory, or set uploadedBy via upsert", async () => {
     const res = await request(app)
-      .patch(`/api/clinicians/${clinOwnId}/compliance/new`)
+      .patch(`/api/v1/compliance/clinicians/${clinOwnId}/documents/new`)
       .set("Authorization", bearer(clin))
       .send({ docName: "DBS", docKey: "dbs", status: "approved", mandatory: false, uploadedBy: "attacker", expiryDate: daysFromNow(365) });
     expect(res.status).toBe(200);
     expect(res.body.doc.status).not.toBe("approved");          // never approved via upsert
     expect(res.body.doc.mandatory).toBe(true);                 // clinician cannot flip mandatory
-    expect(String(res.body.doc.uploadedBy)).not.toBe("attacker"); // uploadedBy forced to self
+    const stored: any = await (ClinicianComplianceDoc as any).findById(idOf(res.body.doc)).lean();
+    expect(stored.uploadedBy).not.toBe("attacker");            // uploadedBy forced to self
+    expect(stored.expiryDate).toBeNull();
     const clinRec: any = await (Clinician as any).findById(clinOwnId).lean();
     expect(Number(clinRec.compliancePercentage)).toBeLessThan(100); // self-upload can't reach 100%
   });
@@ -102,7 +104,7 @@ describe("Module 03 / Step 4 — compliance", () => {
   it("CLN 04: compliance_training bulk upload links each doc to the correct clinician", async () => {
     const a = idOf(await (Clinician as any).create({ fullName: "Bulk A", clinicianType: "ip" }));
     const b = idOf(await (Clinician as any).create({ fullName: "Bulk B", clinicianType: "pharmacist" }));
-    const res = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(comp)).send({
+    const res = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(comp)).send({
       documents: [
         { clinicianId: a, docName: "DBS", fileUrl: "http://localhost:5000/uploads/a-dbs.pdf", expiryDate: daysFromNow(365) },
         { clinicianId: b, docName: "Indemnity", fileUrl: "http://localhost:5000/uploads/b-ind.pdf" },
@@ -121,12 +123,12 @@ describe("Module 03 / Step 4 — compliance", () => {
       fileUrl: "http://localhost:5000/uploads/own-dbs.pdf", mandatory: true, expiryDate: daysFromNow(365),
     });
     const res = await request(app)
-      .patch(`/api/clinicians/${clinOwnId}/compliance/${idOf(doc)}`)
+      .patch(`/api/v1/compliance/clinicians/${clinOwnId}/documents/${idOf(doc)}`)
       .set("Authorization", bearer(clin))
       .send({ docName: "NDA", docKey: "nda" });   // rename into another required type
     expect(res.status).toBe(200);
     expect(res.body.doc.status).toBe("uploaded");            // approval reset, pending re-review
-    expect(res.body.doc.approvedBy ?? null).toBeNull();      // approver cleared
+    expect((await (ClinicianComplianceDoc as any).findById(idOf(doc)).lean()).approvedBy).toBeNull(); // approver cleared
   });
 
   it("review (F2 dedup): one physical doc cannot satisfy two required types", async () => {
@@ -141,7 +143,7 @@ describe("Module 03 / Step 4 — compliance", () => {
 
   it("review (F3): an arbitrary external fileUrl is rejected (400), not recorded as uploaded", async () => {
     const res = await request(app)
-      .patch(`/api/clinicians/${clinOwnId}/compliance/new`)
+      .patch(`/api/v1/compliance/clinicians/${clinOwnId}/documents/new`)
       .set("Authorization", bearer(clin))
       .send({ docName: "Passport", fileUrl: "https://evil.example.com/steal.pdf" });
     expect(res.status).toBe(400);
@@ -149,7 +151,7 @@ describe("Module 03 / Step 4 — compliance", () => {
 
   it("review (F3): bulk upload skips an item whose fileUrl is external", async () => {
     const c = idOf(await (Clinician as any).create({ fullName: "Ext Bulk", clinicianType: "ip" }));
-    const res = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(comp)).send({
+    const res = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(comp)).send({
       documents: [{ clinicianId: c, docName: "DBS", fileUrl: "https://evil.example.com/x.pdf" }],
     });
     expect(res.status).toBe(201);
@@ -193,8 +195,8 @@ describe("Module 03 / Step 4 — compliance", () => {
   });
 
   it("RBAC: a clinician cannot read another clinician's compliance (403); bulk upload is refused to a clinician (403)", async () => {
-    expect((await request(app).get(`/api/clinicians/${clinOtherId}/compliance`).set("Authorization", bearer(clin))).status).toBe(403);
-    const bulk = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(clin))
+    expect((await request(app).get(`/api/v1/compliance/clinicians/${clinOtherId}/documents`).set("Authorization", bearer(clin))).status).toBe(403);
+    const bulk = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(clin))
       .send({ documents: [{ clinicianId: clinOtherId, docName: "DBS" }] });
     expect(bulk.status).toBe(403);
   });
@@ -216,23 +218,23 @@ describe("Module 03 / Step 4 — compliance", () => {
     });
 
     it("blob-upload-token requires authentication (401 without a token)", async () => {
-      const res = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).send({ contentType: "application/pdf" });
+      const res = await request(app).post(`/api/v1/compliance/clinicians/${c}/documents/blob-upload-token`).send({ contentType: "application/pdf" });
       expect(res.status).toBe(401);
     });
 
     it("blob-upload-token returns 409 (use multipart) when STORAGE_DRIVER is not blob", async () => {
       delete process.env.STORAGE_DRIVER; // default = local disk
-      const res = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf" });
+      const res = await request(app).post(`/api/v1/compliance/clinicians/${c}/documents/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf" });
       expect(res.status).toBe(409);
       expect(res.body.mode).toBe("multipart");
     });
 
     it("blob-upload-token (STORAGE_DRIVER=blob) rejects a disallowed type (400) and accepts an allowed one (200)", async () => {
       process.env.STORAGE_DRIVER = "blob";
-      const bad = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/x-msdownload", size: 1024 });
+      const bad = await request(app).post(`/api/v1/compliance/clinicians/${c}/documents/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/x-msdownload", size: 1024 });
       expect(bad.status).toBe(400);
 
-      const ok = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf", size: 1024 });
+      const ok = await request(app).post(`/api/v1/compliance/clinicians/${c}/documents/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf", size: 1024 });
       expect(ok.status).toBe(200);
       expect(ok.body.mode).toBe("blob");
       expect(ok.body.allowedContentTypes).toContain("application/pdf");
@@ -249,17 +251,15 @@ describe("Module 03 / Step 4 — compliance", () => {
       try {
         const blobUrl = "https://acme.public.blob.vercel-storage.com/dbs-2b7f.pdf";
         const res = await request(app)
-          .patch(`/api/clinicians/${c}/compliance/new`)
+          .patch(`/api/v1/compliance/clinicians/${c}/documents/new`)
           .set("Authorization", bearer(sa))
           .send({ docName: "DBS", docKey: "dbs", mandatory: true, fileUrl: blobUrl, fileName: "dbs.pdf", expiryDate: daysFromNow(365) });
         expect(res.status).toBe(200);
-        expect(res.body.doc.fileUrl).toBe(blobUrl);
-        expect(res.body.doc.status).toBe("uploaded");
-        expect(res.body.doc.bucket).toBe("blob");
+        expect(res.body.doc).toMatchObject({ status: "uploaded", hasFile: true });
 
         const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
         const saved = docs.find((d: any) => d.docName === "DBS");
-        expect(saved.fileUrl).toBe(blobUrl);
+        expect(saved).toMatchObject({ fileUrl: blobUrl, bucket: "blob" });
         // the record went through upsertDoc, which recalcs the live % on the clinician
         const clinRec: any = await (Clinician as any).findById(c).lean();
         expect(typeof clinRec.compliancePercentage).toBe("number");

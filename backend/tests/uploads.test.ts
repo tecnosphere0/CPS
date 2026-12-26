@@ -267,7 +267,7 @@ describe("AUTH 14: Upload Validation, Limits, and Ownership", () => {
     it("should refuse clinician attempting to attach or update another clinician's compliance record", async () => {
       // Clinician A attempts to PATCH clinician B's compliance record
       const res = await request(app)
-        .patch(`/api/clinicians/${clinicianBId}/compliance/new`)
+        .patch(`/api/v1/compliance/clinicians/${clinicianBId}/documents/new`)
         .set("Authorization", `Bearer ${clinicianAToken}`)
         .field("docName", "GPhC Certificate")
         .field("mandatory", "true")
