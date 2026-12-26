@@ -109,10 +109,6 @@ This document verifies the audit coverage across all 84 state-changing write end
 | `POST` | `/api/clinicians/:id/client-history` | **YES** | `CREATE_CLINICIAN_CLIENT_HISTORY` (clinicianController.ts) |
 | `PUT` | `/api/clinicians/:id/client-history/:recordId` | **YES** | `UPDATE_CLINICIAN_CLIENT_HISTORY` (clinicianController.ts) |
 | `PATCH` | `/api/clinicians/:id/client-history/:recordId/system-access` | **YES** | `UPDATE_SYSTEM_ACCESS` (clinicianController.ts) |
-| `PUT` | `/api/clinicians/:id/compliance-groups` | **YES** | `UPDATE_COMPLIANCE_GROUPS` (clinicianController.ts) |
-| `PATCH` | `/api/clinicians/:id/compliance/:docId` | **YES** | `UPDATE_CLINICIAN_DOC` (clinicianComplianceController.ts) |
-| `POST` | `/api/clinicians/:id/compliance/:docId/approve` | **YES** | `APPROVE_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
-| `POST` | `/api/clinicians/:id/compliance/:docId/reject` | **YES** | `REJECT_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
 | `PUT` | `/api/clinicians/:id/cppe` | **YES** | `UPDATE_CPPE` (clinicianController.ts) |
 | `POST` | `/api/clinicians/:id/leave` | **YES** | `CREATE_LEAVE` (leaveController.ts) |
 | `DELETE` | `/api/clinicians/:id/leave/:entryId` | **YES** | `DELETE_LEAVE` (leaveController.ts) |
@@ -130,13 +126,24 @@ This document verifies the audit coverage across all 84 state-changing write end
 | `PUT` | `/api/clinicians/:id/supervision/:logId` | **YES** | `UPDATE_SUPERVISION` / `MANUAL_OVERRIDE` (supervisionController.ts) |
 | `PATCH` | `/api/clinicians/:id/unrestrict` | **YES** | `UNRESTRICT_CLINICIAN` (clinicianController.ts) |
 | `PATCH` | `/api/clinicians/:id/user-login` | **YES** | `UPDATE_USER_LOGIN` (clinicianController.ts) |
-| `POST` | `/api/compliance/documents` | **YES** | `CREATE_COMPLIANCE_DOC` (complianceDocController.ts) |
-| `DELETE` | `/api/compliance/documents/:id` | **YES** | `DELETE_COMPLIANCE_DOC` (complianceDocController.ts) |
-| `PUT` | `/api/compliance/documents/:id` | **YES** | `UPDATE_COMPLIANCE_DOC` (complianceDocController.ts) |
-| `POST` | `/api/compliance/groups` | **YES** | `CREATE_COMPLIANCE_GROUP` (complianceDocController.ts) |
-| `DELETE` | `/api/compliance/groups/:id` | **YES** | `DELETE_COMPLIANCE_GROUP` (complianceDocController.ts) |
-| `PUT` | `/api/compliance/groups/:id` | **YES** | `UPDATE_COMPLIANCE_GROUP` (complianceDocController.ts) |
-| `POST` | `/api/compliance/groups/:id/duplicate` | **YES** | `DUPLICATE_COMPLIANCE_GROUP` (complianceDocController.ts) |
+| `POST` | `/api/v1/compliance/catalogue` | **YES** | `CREATE_COMPLIANCE_DOCUMENT` (complianceDocController.ts) |
+| `PUT` | `/api/v1/compliance/catalogue/:id` | **YES** | `UPDATE_COMPLIANCE_DOCUMENT` (complianceDocController.ts) |
+| `DELETE` | `/api/v1/compliance/catalogue/:id` | **YES** | `DELETE_COMPLIANCE_DOCUMENT` (complianceDocController.ts) |
+| `POST` | `/api/v1/compliance/groups` | **YES** | `CREATE_DOCUMENT_GROUP` (complianceDocController.ts) |
+| `PUT` | `/api/v1/compliance/groups/:id` | **YES** | `UPDATE_DOCUMENT_GROUP` (complianceDocController.ts) |
+| `DELETE` | `/api/v1/compliance/groups/:id` | **YES** | `DELETE_DOCUMENT_GROUP` (complianceDocController.ts) |
+| `POST` | `/api/v1/compliance/groups/:id/duplicate` | **YES** | `CREATE_DOCUMENT_GROUP` (complianceDocController.ts) |
+| `POST` | `/api/v1/compliance/bulk-upload` | **YES** | `BULK_UPLOAD_COMPLIANCE` (clinicianComplianceExtra.ts) |
+| `PUT` | `/api/v1/compliance/clinicians/:id/groups` | **YES** | `ASSIGN_COMPLIANCE_GROUPS` (clinicianComplianceController.ts) |
+| `PATCH` | `/api/v1/compliance/clinicians/:id/documents/:docId` | **YES** | `CREATE_CLINICIAN_COMPLIANCE_DOC` / `UPDATE_CLINICIAN_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
+| `DELETE` | `/api/v1/compliance/clinicians/:id/documents/:docId` | **YES** | `DELETE_CLINICIAN_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
+| `POST` | `/api/v1/compliance/clinicians/:id/documents/:docId/approve` | **YES** | `APPROVE_CLINICIAN_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
+| `POST` | `/api/v1/compliance/clinicians/:id/documents/:docId/reject` | **YES** | `REJECT_CLINICIAN_COMPLIANCE_DOC` (clinicianComplianceController.ts) |
+| `POST` | `/api/v1/compliance/clinicians/:id/documents/:docId/certificates` | **YES** | `CREATE_COMPLIANCE_CERTIFICATE` (complianceCertificateController.ts) |
+| `PATCH` | `/api/v1/compliance/clinicians/:id/documents/:docId/certificates/:certificateId` | **YES** | `UPDATE_COMPLIANCE_CERTIFICATE` (complianceCertificateController.ts) |
+| `DELETE` | `/api/v1/compliance/clinicians/:id/documents/:docId/certificates/:certificateId` | **YES** | `DELETE_COMPLIANCE_CERTIFICATE` (complianceCertificateController.ts) |
+| `POST` | `/api/v1/compliance/clinicians/:id/documents/:docId/certificates/:certificateId/approve` | **YES** | `APPROVE_COMPLIANCE_CERTIFICATE` (complianceCertificateController.ts) |
+| `POST` | `/api/v1/compliance/clinicians/:id/documents/:docId/certificates/:certificateId/reject` | **YES** | `REJECT_COMPLIANCE_CERTIFICATE` (complianceCertificateController.ts) |
 | `POST` | `/api/cover/:id/assign` | **YES** | `ASSIGN_COVER` (coverController.ts) |
 | `PUT` | `/api/cover/:id/status` | **YES** | `UPDATE_COVER_STATUS` (coverController.ts) |
 | `POST` | `/api/cover/create` | **YES** | `CREATE_COVER` (coverController.ts) |
