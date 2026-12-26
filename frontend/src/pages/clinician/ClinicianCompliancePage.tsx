@@ -17,8 +17,7 @@ const statusColor: Record<string, "success" | "warning" | "danger" | "blue" | "d
 interface ComplianceDoc {
   _id?: string;
   id?: string;
-  docType?: string;
-  name?: string;
+  docName?: string;
   status?: string;
   expiryDate?: string;
 }
@@ -35,10 +34,8 @@ export default function ClinicianCompliancePage() {
 
   const docs: ComplianceDoc[] = data?.documents || data?.docs || [];
 
-  const validCount = docs.filter((d) =>
-    ["valid", "approved", "uploaded"].includes(d.status || "")
-  ).length;
-  const pct = docs.length ? Math.round((validCount / docs.length) * 100) : 0;
+  const validCount = docs.filter((d) => d.status === "approved").length;
+  const pct = data?.percentage ?? 0;
 
   if (leaveLoading || isLoading) {
     return <LoadingFallback text="Loading compliance documents..." />;
@@ -56,16 +53,16 @@ export default function ClinicianCompliancePage() {
         <div className="mt-2 h-3 rounded-full bg-slate-100">
           <div className="h-3 rounded-full bg-emerald-600" style={{ width: `${pct}%` }} />
         </div>
-        <p className="text-xs text-slate-500 mt-1">{pct}% · {validCount}/{docs.length} documents</p>
+        <p className="text-xs text-slate-500 mt-1">{pct}% · {validCount} of {docs.length} uploaded documents approved</p>
       </div>
       <div className="space-y-3">
         {docs.map((doc) => (
           <div
-            key={doc._id || doc.id || doc.docType}
+            key={doc._id || doc.id || doc.docName}
             className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3"
           >
             <div>
-              <p className="font-semibold text-slate-800">{doc.docType || doc.name}</p>
+              <p className="font-semibold text-slate-800">{doc.docName}</p>
               {doc.expiryDate && (
                 <p className="text-xs text-slate-500">Expires {String(doc.expiryDate).slice(0, 10)}</p>
               )}

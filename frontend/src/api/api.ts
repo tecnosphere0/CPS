@@ -120,22 +120,22 @@ export const complianceAPI = {
 };
 
 export const complianceDocsAPI = {
-  getAll:   (params?: Record<string, unknown>): Promise<AxiosResponse>   => api.get("/compliance/documents", { params }),
-  getStats: (): Promise<AxiosResponse>         => api.get("/compliance/documents/stats"),
-  getById:  (id: string | number): Promise<AxiosResponse>       => api.get(`/compliance/documents/${id}`),
-  create:   (data: Record<string, unknown>): Promise<AxiosResponse>     => api.post("/compliance/documents", data),
-  update:   (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => api.put(`/compliance/documents/${id}`, data),
-  delete:   (id: string | number): Promise<AxiosResponse>       => api.delete(`/compliance/documents/${id}`),
+  getAll:   (params?: Record<string, unknown>): Promise<AxiosResponse>   => api.get("/v1/compliance/catalogue", { params }),
+  getStats: (): Promise<AxiosResponse>         => api.get("/v1/compliance/catalogue/stats"),
+  getById:  (id: string | number): Promise<AxiosResponse>       => api.get(`/v1/compliance/catalogue/${id}`),
+  create:   (data: Record<string, unknown>): Promise<AxiosResponse>     => api.post("/v1/compliance/catalogue", data),
+  update:   (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => api.put(`/v1/compliance/catalogue/${id}`, data),
+  delete:   (id: string | number): Promise<AxiosResponse>       => api.delete(`/v1/compliance/catalogue/${id}`),
 };
 
 export const documentGroupsAPI = {
-  getAll:       (params?: Record<string, unknown>): Promise<AxiosResponse>     => api.get("/compliance/groups", { params }),
-  getForEntity: (entityType: string): Promise<AxiosResponse> => api.get(`/compliance/groups/for-entity/${entityType}`),
-  getById:      (id: string | number): Promise<AxiosResponse>         => api.get(`/compliance/groups/${id}`),
-  create:       (data: Record<string, unknown>): Promise<AxiosResponse>       => api.post("/compliance/groups", data),
-  update:       (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse>   => api.put(`/compliance/groups/${id}`, data),
-  delete:       (id: string | number): Promise<AxiosResponse>         => api.delete(`/compliance/groups/${id}`),
-  duplicate:    (id: string | number, data?: Record<string, unknown>): Promise<AxiosResponse>   => api.post(`/compliance/groups/${id}/duplicate`, data),
+  getAll:       (params?: Record<string, unknown>): Promise<AxiosResponse>     => api.get("/v1/compliance/groups", { params }),
+  getForEntity: (entityType: string): Promise<AxiosResponse> => api.get(`/v1/compliance/groups/for-entity/${entityType}`),
+  getById:      (id: string | number): Promise<AxiosResponse>         => api.get(`/v1/compliance/groups/${id}`),
+  create:       (data: Record<string, unknown>): Promise<AxiosResponse>       => api.post("/v1/compliance/groups", data),
+  update:       (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse>   => api.put(`/v1/compliance/groups/${id}`, data),
+  delete:       (id: string | number): Promise<AxiosResponse>         => api.delete(`/v1/compliance/groups/${id}`),
+  duplicate:    (id: string | number, data?: Record<string, unknown>): Promise<AxiosResponse>   => api.post(`/v1/compliance/groups/${id}/duplicate`, data),
 };
 
 export const entityDocumentsAPI = {

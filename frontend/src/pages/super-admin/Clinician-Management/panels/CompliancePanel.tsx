@@ -13,6 +13,7 @@ import {
 } from "../../../../hooks/useClinicianCompliance";
 import { useDocumentGroups } from "../../../../hooks/useCompliance";
 import { Btn, FormField, Spinner, StatusBadge } from "./shared";
+import { clinicianService } from "../../../../services/api";
 import { toast } from "sonner";
 import { ModalShell } from "../../../../components/ui/ModalShell";
 import { fmtDate } from "../../../../lib/formatters";
@@ -33,7 +34,7 @@ interface UploadFormState {
 }
 
 export default function CompliancePanel({ clinicianId, canManage }: CompliancePanelProps) {
-  const { data: legacyData, isLoading: legacyLoading }   = useClinicianCompliance(clinicianId);
+  const { data: legacyData, isLoading: legacyLoading, error: loadError } = useClinicianCompliance(clinicianId);
   const { data: groupsData, isLoading: groupsLoading }   = useClinicianComplianceGroups(clinicianId);
   const { data: allGroupsData }                          = useDocumentGroups();
 
@@ -148,11 +149,29 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
     }
   };
 
+  const openFile = async (docId: string) => {
+    try {
+      await clinicianService.openComplianceFile(clinicianId, docId);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "Failed to open the file");
+    }
+  };
+
   /* ── Loading state ── */
   if (isLoading) {
     return (
       <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center">
         <Spinner cls="border-blue-600" />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm font-semibold text-slate-500">
+        {(loadError as any)?.response?.status === 403
+          ? "You can see compliance for your own staff only."
+          : "Failed to load compliance documents. Please try again."}
       </div>
     );
   }
@@ -281,7 +300,7 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
                               <p className="text-[11px] text-slate-400 mt-0.5">
                                 {doc.uploadedAt
                                   ? `Uploaded ${fmtDate(doc.uploadedAt)}`
-                                  : "Not uploaded"}
+                                  : doc.status === "missing" ? "Not uploaded" : ""}
                                 {doc.expiryDate && ` · Expires ${fmtDate(doc.expiryDate)}`}
                               </p>
                               {doc.rejectReason && (
@@ -297,15 +316,14 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
 
                           {/* Actions */}
                           <div className="flex items-center gap-1.5 shrink-0">
-                            {doc.fileUrl && (
-                              <a
-                                href={doc.fileUrl}
-                                target="_blank"
-                                rel="noreferrer"
+                            {doc.hasFile && (
+                              <button
+                                type="button"
+                                onClick={() => openFile(doc.docId)}
                                 className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-slate-200 text-slate-600 hover:bg-white transition-colors"
                               >
                                 📥 View
-                              </a>
+                              </button>
                             )}
                             {canManage && (
                               <>
@@ -359,7 +377,7 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-800 truncate">{d.docName}</p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      {d.uploadedAt ? `Uploaded ${fmtDate(d.uploadedAt)}` : "Not uploaded"}
+                      {d.uploadedAt ? `Uploaded ${fmtDate(d.uploadedAt)}` : d.status === "missing" ? "Not uploaded" : ""}
                       {d.expiryDate && ` · Expires ${fmtDate(d.expiryDate)}`}
                     </p>
                     {d.rejectReason && (
@@ -371,11 +389,11 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
                 </div>
                 <StatusBadge status={d.status} />
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {d.fileUrl && (
-                    <a href={d.fileUrl} target="_blank" rel="noreferrer"
+                  {d.hasFile && (
+                    <button type="button" onClick={() => openFile(d._id)}
                       className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-slate-200 text-slate-600 hover:bg-white">
                       📥 View
-                    </a>
+                    </button>
                   )}
                   {canManage && (
                     <>

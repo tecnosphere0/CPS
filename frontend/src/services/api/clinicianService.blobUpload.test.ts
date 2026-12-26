@@ -70,7 +70,7 @@ describe("uploadComplianceDocument — blob vs multipart branch", () => {
     const [pathname, file, opts] = upload.mock.calls[0];
     expect(pathname).toBe("dbs.pdf");
     expect(file instanceof File).toBe(true);
-    expect(opts.handleUploadUrl).toBe("http://api.test/api/clinicians/c1/compliance/blob-upload-token");
+    expect(opts.handleUploadUrl).toBe("http://api.test/api/v1/compliance/clinicians/c1/documents/blob-upload-token");
   });
 
   it("FALLBACK: a blob-upload failure falls back to multipart without data loss", async () => {
@@ -93,7 +93,7 @@ describe("uploadComplianceDocument — blob vs multipart branch", () => {
     expect(blobUpload).toHaveBeenCalledOnce();
     const [, , opts] = blobUpload.mock.calls[0];
     expect(opts.access).toBe("public");
-    expect(opts.handleUploadUrl).toContain("/clinicians/c1/compliance/blob-upload-token");
+    expect(opts.handleUploadUrl).toContain("/v1/compliance/clinicians/c1/documents/blob-upload-token");
     const body = patch.mock.calls[0][1];
     expect(body.fileUrl).toBe("https://x.public.blob.vercel-storage.com/real.pdf");
   });

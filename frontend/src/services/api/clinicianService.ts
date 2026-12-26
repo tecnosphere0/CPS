@@ -3,6 +3,8 @@ import { AxiosResponse } from "axios";
 import { upload as vercelBlobUpload } from "@vercel/blob/client";
 
 const base = "/clinicians";
+/** A clinician's compliance documents (Module 06). */
+const complianceOf = (id: string | number): string => `/v1/compliance/clinicians/${id}`;
 
 /**
  * Direct-to-Blob uploader injection point.
@@ -59,12 +61,12 @@ export const clinicianService = {
   unrestrict: (id: string | number): Promise<AxiosResponse>         => apiClient.patch(`${base}/${id}/unrestrict`),
 
   /* ── Tab 3 — Compliance docs (legacy flat list) ─────── */
-  getCompliance: (id: string | number): Promise<AxiosResponse> => apiClient.get(`${base}/${id}/compliance`),
+  getCompliance: (id: string | number): Promise<AxiosResponse> => apiClient.get(`${complianceOf(id)}/documents`),
 
   upsertComplianceDoc: (id: string | number, docId: string | number | null, formData: FormData | Record<string, unknown>): Promise<AxiosResponse> => {
     const isForm = typeof FormData !== "undefined" && formData instanceof FormData;
     return apiClient.patch(
-      `${base}/${id}/compliance/${docId || "new"}`,
+      `${complianceOf(id)}/documents/${docId || "new"}`,
       formData,
       isForm ? { headers: { "Content-Type": "multipart/form-data" } } : undefined
     );
@@ -74,7 +76,7 @@ export const clinicianService = {
      Keeps the multipart path for local/dev + small files; uploads straight to
      Blob only when the backend reports blob mode AND a blob uploader is wired. */
   getBlobUploadToken: (id: string | number, payload: Record<string, unknown>): Promise<AxiosResponse> =>
-    apiClient.post(`${base}/${id}/compliance/blob-upload-token`, payload),
+    apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, payload),
 
   uploadComplianceDocument: async (
     id: string | number,
@@ -85,7 +87,7 @@ export const clinicianService = {
     // 1) Ask the backend whether direct-to-blob is enabled (also validates type/size).
     let blobMode = false;
     try {
-      const pre = await apiClient.post(`${base}/${id}/compliance/blob-upload-token`, {
+      const pre = await apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, {
         contentType: file.type, size: file.size, pathname: file.name,
       });
       blobMode = (pre as AxiosResponse)?.data?.mode === "blob";
@@ -99,7 +101,7 @@ export const clinicianService = {
         const result = await _blobUpload(file.name, file, {
           access: "public",
           contentType: file.type,
-          handleUploadUrl: `${apiClient.defaults.baseURL || ""}${base}/${id}/compliance/blob-upload-token`,
+          handleUploadUrl: `${apiClient.defaults.baseURL || ""}${complianceOf(id)}/documents/blob-upload-token`,
           clientPayload: JSON.stringify({ docId: docId ?? null }),
         });
         return clinicianService.upsertComplianceDoc(id, docId, { ...meta, fileUrl: result.url, fileName: file.name });
@@ -116,17 +118,33 @@ export const clinicianService = {
   },
 
   approveComplianceDoc: (id: string | number, docId: string | number): Promise<AxiosResponse> =>
-    apiClient.post(`${base}/${id}/compliance/${docId}/approve`),
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/approve`),
 
   rejectComplianceDoc: (id: string | number, docId: string | number, reason: string): Promise<AxiosResponse> =>
-    apiClient.post(`${base}/${id}/compliance/${docId}/reject`, { reason }),
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/reject`, { reason }),
+
+  /** Opens the file of a document in a new tab, through a link made for this user that works for a short time. */
+  openComplianceFile: async (id: string | number, docId: string | number): Promise<void> => {
+    // The tab is opened by the click itself; after the request a browser would block it as a pop-up.
+    const tab = window.open("", "_blank");
+    if (tab) tab.opener = null;
+    try {
+      const { data } = await apiClient.post(`${complianceOf(id)}/documents/${docId}/file-link`, {});
+      const url = `${apiClient.defaults.baseURL || ""}${data.url}`;
+      if (tab) tab.location.href = url;
+      else window.location.assign(url);
+    } catch (err) {
+      tab?.close();
+      throw err;
+    }
+  },
 
   /* ── Tab 3 — Compliance Groups ──────────────────────── */
   getClinicianComplianceGroups: (id: string | number): Promise<AxiosResponse> =>
-    apiClient.get(`${base}/${id}/compliance-groups`),
+    apiClient.get(`${complianceOf(id)}/groups`),
 
   assignComplianceGroups: (id: string | number, groupIds: (string | number)[]): Promise<AxiosResponse> =>
-    apiClient.put(`${base}/${id}/compliance-groups`, { groupIds }),
+    apiClient.put(`${complianceOf(id)}/groups`, { groupIds }),
 
   /* ── Tab 4 — Client history ─────────────────────────── */
   getClientHistory: (id: string | number): Promise<AxiosResponse> => apiClient.get(`${base}/${id}/client-history`),

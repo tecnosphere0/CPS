@@ -20,7 +20,7 @@ import { useAppSelector } from "../../../hooks/redux";
 import BasicInfoPanel     from "./panels/BasicInfoPanel";
 import CompliancePanel    from "./panels/CompliancePanel";
 import ClientHistoryPanel from "./panels/ClientHistoryPanel";
-import { visibleTabsForRole, isLaterModuleTab, LATER_MODULE_OWNER } from "../../../config/clinicianRoleVisibility";
+import { canManageCompliance, visibleTabsForRole, isLaterModuleTab, LATER_MODULE_OWNER } from "../../../config/clinicianRoleVisibility";
 import AvailabilityControl from "../../../components/clinician/AvailabilityControl";
 import CalendarPanel      from "./panels/Timeline";
 import SupervisionPanel   from "./panels/SupervisionPanel";
@@ -178,7 +178,7 @@ export default function CliniciansDetailPage() {
           />
         );
       case "compliance":
-        return <CompliancePanel clinicianId={id} canManage={canManage} />;
+        return <CompliancePanel clinicianId={id} canManage={canManageCompliance(role)} />;
       case "history":
         return <ClientHistoryPanel clinicianId={id} canManage={canManage} pcns={pcns} practices={practices} />;
       case "projects":

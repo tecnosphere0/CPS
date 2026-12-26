@@ -164,13 +164,13 @@ const AppRouter = () => (
 
     {/* ── Compliance ────────────────────────────────────── */}
     <Route path="/dashboard/super-admin/compliance/documents"
-      element={<P roles={["super_admin", "ops_manager"]}><ComplianceDocumentsListPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training"]}><ComplianceDocumentsListPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/documents/:id"
-      element={<P roles={["super_admin", "ops_manager"]}><ComplianceDocumentDetailPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training"]}><ComplianceDocumentDetailPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/groups"
-      element={<P roles={["super_admin", "ops_manager"]}><ComplianceGroupsPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training", "ops_manager"]}><ComplianceGroupsPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/groups/:id"
-      element={<P roles={["super_admin", "ops_manager"]}><DocumentGroupDetailPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training", "ops_manager"]}><DocumentGroupDetailPage /></P>} />
 
     {/* ── Module 3 — Clinician Management ──────────────── */}
     <Route path="/dashboard/clinicians"

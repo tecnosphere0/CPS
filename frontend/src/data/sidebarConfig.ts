@@ -485,4 +485,15 @@ export const sidebarConfig: SidebarConfigType = {
 
 // Map canonical database roles to their respective sidebar navigation sections
 sidebarConfig.training = sidebarConfig.training_manager;
+// Compliance & Training edits the document catalogue (Module 06, section 4).
+sidebarConfig.compliance_training = [
+  ...sidebarConfig.training_manager,
+  {
+    section: "COMPLIANCE",
+    items: [
+      { icon: "FileText", label: "Compliance Documents", path: "/dashboard/super-admin/compliance/documents" },
+      { icon: "Layers",   label: "Compliance Groups",    path: "/dashboard/super-admin/compliance/groups"    },
+    ],
+  },
+];
 sidebarConfig.workforce = sidebarConfig.workforce_manager;

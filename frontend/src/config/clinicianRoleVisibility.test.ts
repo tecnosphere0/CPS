@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { visibleTabsForRole, canSeeLeaveBalance, isLaterModuleTab, LATER_MODULE_TAB_IDS, canSeeCoverSearch, canSeeCombinedLeaveBalance, canSetOwnAvailability } from "./clinicianRoleVisibility";
+import { visibleTabsForRole, canSeeLeaveBalance, isLaterModuleTab, LATER_MODULE_TAB_IDS, canSeeCoverSearch, canSeeCombinedLeaveBalance, canSetOwnAvailability, canManageCompliance } from "./clinicianRoleVisibility";
 
 const RENDERED = ["basic", "compliance", "history", "projects", "calendar", "supervision", "cppe", "onboarding", "scope"];
 
@@ -22,8 +22,8 @@ describe("clinician role-based tab visibility (§10 pt5/pt6 flagged defaults)", 
     expect(visibleTabsForRole("compliance_training", RENDERED)).toEqual(["basic", "compliance", "cppe", "scope"]);
   });
 
-  it("workforce sees only basic/scope/calendar", () => {
-    expect(visibleTabsForRole("workforce", RENDERED)).toEqual(["basic", "calendar", "scope"]);
+  it("workforce sees only basic/compliance/scope/calendar", () => {
+    expect(visibleTabsForRole("workforce", RENDERED)).toEqual(["basic", "compliance", "calendar", "scope"]);
   });
 
   it("an unknown role sees only basic", () => {
@@ -34,6 +34,11 @@ describe("clinician role-based tab visibility (§10 pt5/pt6 flagged defaults)", 
     expect(canSeeLeaveBalance("clinician")).toBe(false);
     expect(canSeeLeaveBalance("super_admin")).toBe(true);
     expect(canSeeLeaveBalance("ops_manager")).toBe(true);
+  });
+
+  it("Module 06 — only super_admin and compliance_training manage compliance", () => {
+    for (const r of ["super_admin", "compliance_training"]) expect(canManageCompliance(r)).toBe(true);
+    for (const r of ["director", "ops_manager", "workforce", "finance", "clinician", undefined]) expect(canManageCompliance(r)).toBe(false);
   });
 
   it("later-module tabs are flagged (empty state until their module ships)", () => {

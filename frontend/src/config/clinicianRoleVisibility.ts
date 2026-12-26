@@ -32,7 +32,7 @@ const MANAGEMENT = ["super_admin", "director", "ops_manager"];
  * - management + clinician (own record only): all rendered tabs
  * - finance: none (§10 pt6 ASSUMPTION — finance not named for clinician profiles)
  * - compliance_training: basic/compliance/scope/cppe
- * - workforce: basic/scope/calendar
+ * - workforce: basic/compliance/scope/calendar
  */
 export function visibleTabsForRole(role: string | undefined, rendered: string[]): string[] {
   const r = String(role || "").toLowerCase();
@@ -41,7 +41,7 @@ export function visibleTabsForRole(role: string | undefined, rendered: string[])
   if (r === "compliance_training" || r === "training")
     return rendered.filter((t) => ["basic", "compliance", "scope", "cppe"].includes(t));
   if (r === "workforce" || r === "workforce_manager")
-    return rendered.filter((t) => ["basic", "scope", "calendar"].includes(t));
+    return rendered.filter((t) => ["basic", "compliance", "scope", "calendar"].includes(t));
   if (r === "finance") return []; // §10 pt6 ASSUMPTION (flagged)
   return rendered.filter((t) => t === "basic");
 }
@@ -69,6 +69,11 @@ export function canSeeCombinedLeaveBalance(role: string | undefined): boolean {
 export function canSetOwnAvailability(role: string | undefined): boolean {
   const r = String(role || "").toLowerCase();
   return r === "clinician" || MGMT.includes(r);
+}
+
+/** Module 06 section 4: review, upload for a clinician, assign groups and edit the catalogue. */
+export function canManageCompliance(role: string | undefined): boolean {
+  return ["super_admin", "compliance_training", "training"].includes(String(role || "").toLowerCase());
 }
 
 export function isLaterModuleTab(id: string): boolean {
