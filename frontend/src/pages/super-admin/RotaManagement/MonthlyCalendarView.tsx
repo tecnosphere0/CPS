@@ -424,7 +424,6 @@ export default function MonthlyCalendarView({
           open={coverOpen}
           onClose={() => { setCoverOpen(false); setGapShift(null); }}
           gapShift={gapShift}
-          onAssign={() => window.location.reload()}
         />
       )}
     </div>

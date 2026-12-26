@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { useAssignCover } from "../../../hooks/useRota";
-import { rotaService } from "../../../services/api/rotaService";
+import { useAssignCover, useComplianceCheck, useRotaPractices } from "../../../hooks/useRota";
 import { toast } from "sonner";
 import {
   X,
@@ -9,7 +8,6 @@ import {
   Clock,
   AlertCircle,
   Loader2,
-  CheckSquare,
   ChevronRight,
 } from "lucide-react";
 
@@ -49,15 +47,6 @@ const EXP_LEVELS = [
   { value: "advanced",     label: "Advanced",     sub: "5+ yrs specialist"},
 ];
 
-const COMPLIANCE_ITEMS = [
-  { id: "dpa",       label: "Data Protection Awareness" },
-  { id: "nda",       label: "Non-Disclosure Agreement"  },
-  { id: "indemnity", label: "Professional Indemnity"    },
-  { id: "dbs",       label: "DBS Check"                 },
-  { id: "gphc",      label: "GPhC Registration"         },
-  { id: "training",  label: "Mandatory Training"        },
-];
-
 /* ── Component ──────────────────────────────────────────────────────── */
 export default function CoverBookingModal({ open, onClose, gapShift, onAssign }: CoverBookingModalProps) {
   const assignCover = useAssignCover();
@@ -65,22 +54,24 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
   const [clinicianId,   setClinicianId]   = useState<string>("");
   const [startTime,     setStartTime]     = useState<string>((gapShift?.start_time ?? "09:00").slice(0, 5));
   const [endTime,       setEndTime]       = useState<string>((gapShift?.end_time   ?? "17:00").slice(0, 5));
-  const [serviceCode,   setServiceCode]   = useState<string>("GP");
+  const [serviceCode,   setServiceCode]   = useState<string>("");
   const [coverReason,   setCoverReason]   = useState<string>("");
   const [accessRequest, setAccessRequest] = useState<boolean>(false);
   const [notes,         setNotes]         = useState<string>("");
   const [expLevel,      setExpLevel]      = useState<string>("intermediate");
 
-  /* ── Per-item compliance checklist ── */
-  const [compliance, setCompliance] = useState<Record<string, boolean>>(
-    Object.fromEntries(COMPLIANCE_ITEMS.map((i) => [i.id, false]))
-  );
-  const allCompliant = Object.values(compliance).every(Boolean);
-  const toggleCompliance = (id: string) => setCompliance((p) => ({ ...p, [id]: !p[id] }));
+  /* ── The service code is that of the practice; without a type on the practice it is picked here (ROT 04) ── */
+  const { data: practices } = useRotaPractices();
+  const practice = (practices ?? []).find((p: any) => String(p._id ?? p.id) === String(gapShift?.practice_id));
+  const practiceType: string = practice?.practiceType || "";
+  const code = practiceType || serviceCode;
 
-  /* ── Restriction check state ── */
-  const [restrictionCheck,    setRestrictionCheck]    = useState<{ blocked: boolean; reason?: string } | null>(null);
-  const [isCheckingRestriction, setIsCheckingRestriction] = useState<boolean>(false);
+  /* ── Pre-start checklist of the clinician: it stops confirming the booking, not saving it (ROT 06) ── */
+  const { data: checklist } = useComplianceCheck(clinicianId, { enabled: isValidUUID(clinicianId) });
+  const missing: string[] = checklist?.data?.missing ?? [];
+
+  /* ── Why the booking was blocked. The API checks it: only then the attempt is logged and raises the alert (ROT 05) ── */
+  const [blocked, setBlocked] = useState<{ title: string; reason: string } | null>(null);
 
   const title = useMemo(() => {
     if (!gapShift) return "Assign Cover";
@@ -89,42 +80,11 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
     });
   }, [gapShift]);
 
-  /* ── Restriction check ── */
-  const checkRestrictions = async () => {
-    if (!clinicianId || !isValidUUID(clinicianId)) {
-      setRestrictionCheck({ blocked: true, reason: "Please enter a valid clinician UUID." });
-      return false;
-    }
-    setIsCheckingRestriction(true);
-    setRestrictionCheck(null);
-    try {
-      const res    = await rotaService.checkRestrictedClinician(clinicianId, gapShift?.practice_id ?? "");
-      const result = res.data?.data ?? {};
-      if (result.blocked) {
-        setRestrictionCheck({ blocked: true, reason: result.reason ?? "Clinician is restricted at this practice." });
-        return false;
-      }
-      setRestrictionCheck({ blocked: false });
-      return true;
-    } catch {
-      setRestrictionCheck({ blocked: true, reason: "Failed to verify clinician restrictions." });
-      return false;
-    } finally {
-      setIsCheckingRestriction(false);
-    }
-  };
-
   /* ── Submit ── */
   const handleAssign = async () => {
+    setBlocked(null);
     if (!isValidUUID(clinicianId)) {
-      setRestrictionCheck({ blocked: true, reason: "Please enter a valid clinician UUID." });
-      return;
-    }
-    const canProceed = await checkRestrictions();
-    if (!canProceed) return;
-    if (!allCompliant) {
-      /* Scroll to checklist — just highlight, don't block */
-      document.getElementById("compliance-section")?.scrollIntoView({ behavior: "smooth" });
+      setBlocked({ title: "Clinician not found", reason: "Please enter a valid clinician UUID." });
       return;
     }
     assignCover.mutate(
@@ -133,7 +93,7 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
         clinicianId,
         startTime,
         endTime,
-        serviceCode,
+        serviceCode:        code,
         coverReason:        coverReason,
         accessRequestNeeded: accessRequest,
         workstreamsNotes:   notes,
@@ -141,12 +101,16 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
         experienceLevel:    expLevel,
       },
       {
-        onSuccess: () => {
-          toast.success("Cover assigned successfully");
+        onSuccess: (data: any) => {
+          toast.success(data?.message || "Cover assigned successfully");
           onClose();
           onAssign?.();
         },
-        onError: (err: any) => toast.error(err.response?.data?.message || "Failed to assign cover")
+        onError: (err: any) => {
+          const reply = err.response?.data;
+          if (err.response?.status === 403 && reply?.data?.level) setBlocked({ title: "Booking Blocked — Restricted Clinician", reason: reply.data.reason });
+          else toast.error(reply?.message || "Failed to assign cover");
+        }
       }
     );
   };
@@ -181,7 +145,7 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
           <div className="mt-3 flex items-center gap-2 rounded-xl bg-orange-50 border border-orange-200 px-3 py-2">
             <AlertCircle size={14} className="text-orange-600 shrink-0" />
             <p className="text-xs font-semibold text-orange-800">
-              Gap: {gapShift.hours_to_cover}h at {gapShift.practice_id}
+              Gap: {gapShift.hours_to_cover}h at {practice?.name ?? gapShift.practice_id}
             </p>
           </div>
         </div>
@@ -196,32 +160,25 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
             <div className="relative">
               <input
                 value={clinicianId}
-                onChange={(e) => { setClinicianId(e.target.value); setRestrictionCheck(null); }}
+                onChange={(e) => { setClinicianId(e.target.value); setBlocked(null); assignCover.reset(); }}
+                disabled={assignCover.isPending}
                 className={inputCls}
                 placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
               />
-              {isCheckingRestriction && (
-                <Loader2 size={15} className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-blue-500" />
-              )}
             </div>
 
             {/* Restriction warning */}
-            {restrictionCheck?.blocked && (
+            {blocked && (
               <div className="mt-2 flex items-start gap-2 rounded-xl bg-red-50 border border-red-200 p-3">
                 <Shield size={15} className="text-red-600 shrink-0 mt-0.5" />
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-bold text-red-800">Booking Blocked — Restricted Clinician</p>
-                  <p className="text-xs text-red-700 mt-0.5">{restrictionCheck.reason}</p>
+                  <p className="text-xs font-bold text-red-800">{blocked.title}</p>
+                  <p className="text-xs text-red-700 mt-0.5">{blocked.reason}</p>
                 </div>
-                <button type="button" onClick={() => setRestrictionCheck(null)} className="rounded-lg p-1 text-red-400 hover:bg-red-100 transition-colors">
+                <button type="button" onClick={() => setBlocked(null)} className="rounded-lg p-1 text-red-400 hover:bg-red-100 transition-colors">
                   <X size={13} />
                 </button>
               </div>
-            )}
-            {restrictionCheck && !restrictionCheck.blocked && (
-              <p className="mt-1.5 text-xs text-emerald-600 font-semibold flex items-center gap-1">
-                <CheckSquare size={12} /> Clinician cleared — no restrictions
-              </p>
             )}
           </div>
 
@@ -240,20 +197,23 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
           {/* Service code */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Service Code <span className="text-slate-400 font-normal">(Practice type)</span>
+              Service Code <span className="text-slate-400 font-normal">
+                {practiceType ? "(from the practice type)" : "(this practice has no practice type yet)"}
+              </span>
             </label>
             <div className="grid grid-cols-3 gap-2">
-              {SERVICE_CODES.map(({ code, active, label }) => (
+              {SERVICE_CODES.map(({ code: value, active, label }) => (
                 <button
-                  key={code}
+                  key={value}
                   type="button"
-                  onClick={() => setServiceCode(code)}
+                  disabled={!!practiceType}
+                  onClick={() => setServiceCode(value)}
                   className={[
-                    "rounded-xl border px-2 py-2.5 text-xs font-semibold transition-all hover:scale-[1.02] active:scale-95",
-                    serviceCode === code ? active + " shadow-sm" : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50",
+                    "rounded-xl border px-2 py-2.5 text-xs font-semibold transition-all enabled:hover:scale-[1.02] enabled:active:scale-95 disabled:cursor-not-allowed",
+                    code === value ? active + " shadow-sm" : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50",
                   ].join(" ")}
                 >
-                  <p className="font-extrabold">{code}</p>
+                  <p className="font-extrabold">{value}</p>
                   <p className="text-[10px] opacity-70 mt-0.5 leading-tight">{label}</p>
                 </button>
               ))}
@@ -297,36 +257,22 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
             </div>
           </div>
 
-          {/* Compliance checklist */}
-          <div id="compliance-section">
-            <div className="flex items-center justify-between mb-2">
-              <label className="text-xs font-bold text-slate-700">
-                Compliance Checklist <span className="text-red-500">*</span>
-              </label>
-              {allCompliant
-                ? <span className="text-[11px] font-bold text-emerald-600 flex items-center gap-1"><CheckSquare size={12} /> All clear</span>
-                : <span className="text-[11px] font-semibold text-orange-500">{Object.values(compliance).filter(Boolean).length}/{COMPLIANCE_ITEMS.length} checked</span>
-              }
-            </div>
+          {/* Pre-start checklist */}
+          {checklist && (
             <div className={[
-              "rounded-xl border p-3 space-y-2 transition-colors",
-              !allCompliant ? "border-orange-200 bg-orange-50" : "border-emerald-200 bg-emerald-50",
+              "rounded-xl border p-3 text-xs",
+              missing.length ? "border-orange-200 bg-orange-50 text-orange-800" : "border-emerald-200 bg-emerald-50 text-emerald-700",
             ].join(" ")}>
-              {COMPLIANCE_ITEMS.map(({ id, label }) => (
-                <label key={id} className="flex items-center gap-2.5 cursor-pointer group">
-                  <input
-                    type="checkbox"
-                    checked={compliance[id]}
-                    onChange={() => toggleCompliance(id)}
-                    className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-100 cursor-pointer"
-                  />
-                  <span className={`text-xs font-medium transition-colors ${compliance[id] ? "text-emerald-700 line-through opacity-70" : "text-slate-700 group-hover:text-slate-900"}`}>
-                    {label}
-                  </span>
-                </label>
-              ))}
+              <p className="font-bold">
+                {missing.length ? "Pre-start documents missing: the cover is saved as provisional" : "No pre-start documents missing"}
+              </p>
+              {missing.length > 0 && (
+                <ul className="mt-1.5 list-disc pl-4 space-y-0.5">
+                  {missing.map((name) => <li key={name}>{name}</li>)}
+                </ul>
+              )}
             </div>
-          </div>
+          )}
 
           {/* System access */}
           <label className="flex items-start gap-2.5 cursor-pointer group">
@@ -355,10 +301,10 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
           </div>
 
           {/* API error */}
-          {assignCover.isError && (
+          {assignCover.isError && !blocked && (
             <div className="flex items-center gap-2 rounded-xl bg-red-50 border border-red-200 px-3 py-2.5 text-xs text-red-700">
               <AlertCircle size={14} className="shrink-0" />
-              {String((assignCover.error as any)?.message ?? "Failed to assign cover")}
+              {String((assignCover.error as any)?.response?.data?.message ?? (assignCover.error as any)?.message ?? "Failed to assign cover")}
             </div>
           )}
         </div>
@@ -366,7 +312,7 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
         {/* ── Footer ── */}
         <div className="px-5 pb-5 pt-4 border-t border-slate-100 shrink-0 flex items-center justify-between gap-2">
           <p className="text-[11px] text-slate-400">
-            {!allCompliant && <span className="text-orange-500 font-semibold">Complete checklist to assign</span>}
+            {!code && <span className="text-orange-500 font-semibold">Pick a service code to assign</span>}
           </p>
           <div className="flex items-center gap-2">
             <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 hover:border-slate-300 transition-all active:scale-95">
@@ -375,11 +321,11 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
             <button
               type="button"
               onClick={handleAssign}
-              disabled={assignCover.isPending || isCheckingRestriction || !clinicianId.trim()}
+              disabled={assignCover.isPending || !clinicianId.trim() || !code}
               className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-orange-700 hover:shadow-md transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {assignCover.isPending || isCheckingRestriction
-                ? <><Loader2 size={14} className="animate-spin" />{isCheckingRestriction ? "Checking…" : "Assigning…"}</>
+              {assignCover.isPending
+                ? <><Loader2 size={14} className="animate-spin" />Assigning…</>
                 : <><UserCheck size={14} /> Assign Cover</>
               }
             </button>

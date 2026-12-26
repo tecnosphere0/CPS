@@ -205,10 +205,6 @@ export default function GapReportView() {
             setGapShift(null);
           }}
           gapShift={gapShift}
-          onAssign={() => {
-            // Refresh data after cover assignment
-            window.location.reload();
-          }}
         />
       )}
     </div>

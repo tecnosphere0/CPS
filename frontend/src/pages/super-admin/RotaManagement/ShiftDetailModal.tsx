@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useDeleteRota, useUpdateRota } from "../../../hooks/useRota";
+import { useDeleteRota, useRotaPractices, useUpdateRota } from "../../../hooks/useRota";
 import { useAuth } from "../../../context/AuthContext";
 import { canDeleteShift, canEditRota } from "../../../config/rotaRoleVisibility";
 import {
@@ -30,6 +30,8 @@ interface Shift {
   id?: string | number;
   status?: string;
   workstreams_notes?: string;
+  practice_id?: string;
+  service_code?: string | null;
   date?: string;
   start_time?: string;
   end_time?: string;
@@ -51,14 +53,23 @@ export default function ShiftDetailModal({ open, onClose, shift, readOnly = fals
   const [status,        setStatus]        = useState<string>(String(shift?.status || "working"));
   const [notes,         setNotes]         = useState<string>(String(shift?.workstreams_notes || ""));
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const [serviceCode,   setServiceCode]   = useState<string>("");
+
+  // Cover takes the service code of the practice (ROT 04). It is asked for when the practice has no type yet.
+  const { data: practices } = useRotaPractices();
+  const practice = (practices ?? []).find((p: any) => String(p._id ?? p.id) === String(shift?.practice_id));
+  const askServiceCode = status === "cover" && shift?.status !== "cover" && !!practice && !practice.practiceType && !shift?.service_code;
 
   useEffect(() => {
     if (shift) {
       setStatus(String(shift.status || "working"));
       setNotes(String(shift.workstreams_notes || ""));
       setConfirmDelete(false);
+      setServiceCode("");
+      update.reset();
+      del.reset();
     }
-  }, [shift]);
+  }, [shift]); // eslint-disable-line
 
   const title = useMemo(() => {
     if (!shift?.date) return "Shift Details";
@@ -138,6 +149,23 @@ export default function ShiftDetailModal({ open, onClose, shift, readOnly = fals
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {askServiceCode && !effectiveReadOnly && (
+            <div>
+              <label htmlFor="cover-service-code" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Service code of the cover <span className="font-normal text-slate-400">(this practice has no practice type yet)</span>
+              </label>
+              <select
+                id="cover-service-code"
+                value={serviceCode}
+                onChange={(e) => setServiceCode(e.target.value)}
+                className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 focus:border-blue-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+              >
+                <option value="">Select…</option>
+                {["PCN", "GP", "EA"].map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
             </div>
           )}
 
@@ -225,14 +253,14 @@ export default function ShiftDetailModal({ open, onClose, shift, readOnly = fals
                 type="button"
                 onClick={() => {
                   update.mutate(
-                    { id: shift.id as string | number, data: { status, workstreams_notes: notes } },
+                    { id: shift.id as string | number, data: { status, workstreams_notes: notes, ...(askServiceCode && { service_code: serviceCode }) } },
                     {
-                      onSuccess: () => { toast.success("Shift updated successfully"); onClose?.(); },
+                      onSuccess: (data: any) => { toast.success(data?.message || "Shift updated successfully"); onClose?.(); },
                       onError: (err: any) => toast.error(err.response?.data?.message || "Failed to update shift")
                     }
                   );
                 }}
-                disabled={update.isPending}
+                disabled={update.isPending || (askServiceCode && !serviceCode)}
                 className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-slate-800 hover:shadow-md transition-all active:scale-95 disabled:opacity-60"
               >
                 {update.isPending

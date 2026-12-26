@@ -35,6 +35,13 @@ const TABS: Tab[] = [
   { key: "diary",   label: "Clinician Diary", Icon: Users         },
 ];
 
+/** Shifts of a pattern that were left out and that somebody has to look at. */
+const NOT_MADE = [
+  ["restricted", "for a restricted clinician"],
+  ["double_booking", "because of a double booking"],
+  ["other_leave", "on other leave"],
+];
+
 export default function RotaPage() {
   const confirm = useConfirm();
   const { user } = useAuth();
@@ -48,7 +55,12 @@ export default function RotaPage() {
   const [year,  setYear]  = useState<number>(now.getFullYear());
   const onError = (err: any) => toast.error(err?.response?.data?.message || err?.message || "Action failed");
   const generate = useGenerateRota({
-    onSuccess: (r: any) => toast.success(`${r?.data?.created ?? 0} shifts added to the rota`),
+    onSuccess: (r: any) => {
+      const added = `${r?.data?.created ?? 0} shifts added to the rota`;
+      const notMade = NOT_MADE.filter(([key]) => r?.data?.skipped_by_reason?.[key]).map(([key, label]) => `${r.data.skipped_by_reason[key]} ${label}`);
+      if (notMade.length) toast.warning(`${added}. Not made: ${notMade.join(", ")}`);
+      else toast.success(added);
+    },
     onError,
   });
   const sendToClients = useSendRotaToClients({

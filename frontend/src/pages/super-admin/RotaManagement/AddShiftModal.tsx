@@ -53,13 +53,6 @@ const calcHours = (start: string, end: string) => {
   return diff > 0 ? Math.round((diff / 60) * 100) / 100 : null;
 };
 
-const serviceCodeFromContract = (contract: string) => {
-  const v = String(contract || "").toUpperCase();
-  if (v.includes("EA")) return "EA";
-  if (v.includes("GP")) return "GP";
-  return "PCN";
-};
-
 const WEEKDAYS = [1, 2, 3, 4, 5];
 
 /** Monday to Friday, unless the form is opened on a day of the weekend: then that day. */
@@ -100,7 +93,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
   const [rateFromMapping,     setRateFromMapping]     = useState(false);
   const [status,              setStatus]              = useState("working");
   const [clinicalSystem,      setClinicalSystem]      = useState("");
-  const [serviceCode,         setServiceCode]         = useState("PCN");
+  const [serviceCode,         setServiceCode]         = useState("");
   const [notes,               setNotes]               = useState("");
   const { user } = useAuth();
   const [confirmDelete,       setConfirmDelete]       = useState(false);
@@ -110,7 +103,11 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
   /* ── derived ── */
   const selectedClinician = clinicians.find(c => String(c._id ?? c.id) === String(selectedClinicianId));
   const selectedPractice  = practices.find(p => String(p._id ?? p.id) === String(selectedPracticeId));
+  // Cover takes its service code from the practice (ROT 04); without a type on the practice it is picked here.
+  const coverCode = status === "cover" ? selectedPractice?.practiceType || "" : "";
   const totalHours = calcHours(shiftStart, shiftEnd);
+  // A shift that was saved without times keeps none until both are filled in (it counts as the whole day).
+  const untimed = isEditMode && !(editShift.start_time || editShift.shift_start) && !(editShift.end_time || editShift.shift_end) && !shiftStart && !shiftEnd;
   const totalCost  = hourlyRate && totalHours ? Math.round(Number(hourlyRate) * totalHours * 100) / 100 : null;
 
   /* ── project mappings ── */
@@ -149,8 +146,8 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
       setDateFrom(d);
       setDateTo(d);
       setDaysOfWeek([new Date(d + "T00:00:00").getDay()].filter(n => !isNaN(n)));
-      setShiftStart(String(editShift.start_time || editShift.shift_start || "09:00").slice(0, 5));
-      setShiftEnd(String(editShift.end_time || editShift.shift_end || "17:00").slice(0, 5));
+      setShiftStart(String(editShift.start_time || editShift.shift_start || "").slice(0, 5));
+      setShiftEnd(String(editShift.end_time || editShift.shift_end || "").slice(0, 5));
       setHourlyRate(editShift.hourly_rate != null ? String(editShift.hourly_rate) : "");
       setRateFromMapping(false);
       setStatus(editShift.status || "working");
@@ -172,7 +169,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
       setRateFromMapping(false);
       setStatus("working");
       setClinicalSystem("");
-      setServiceCode("PCN");
+      setServiceCode("");
       setNotes("");
     }
   }, [open, isEditMode]); // eslint-disable-line
@@ -182,7 +179,6 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
     if (!selectedClinician || isEditMode) return;
     const system = selectedClinician.scope_of_practice ?? selectedClinician.scopeOfPractice ?? "";
     if (system && CLINICAL_SYSTEMS.includes(system)) setClinicalSystem(system);
-    setServiceCode(serviceCodeFromContract(selectedClinician.contractType || selectedClinician.contract_type));
     setClinicianSearch(selectedClinician.fullName || selectedClinician.name || "");
     if (!rateFromMapping) {
       const rate = selectedClinician.hourly_rate ?? selectedClinician.hourlyRate ?? "";
@@ -234,8 +230,9 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
     if (!dateFrom)                      { setValidationError("Please select a start date."); return; }
     if (!dateTo)                        { setValidationError("Please select an end date."); return; }
     if (dateTo < dateFrom)              { setValidationError("End date must be on or after start date."); return; }
-    if (!totalHours || totalHours <= 0) { setValidationError("Shift end time must be after start time."); return; }
+    if (!untimed && (!totalHours || totalHours <= 0)) { setValidationError("Shift end time must be after start time."); return; }
     if (!["gap", "cancelled"].includes(status) && !selectedClinicianId) { setValidationError("Please select a clinician, or set the status to Gap."); return; }
+    if (status === "cover" && !coverCode && !serviceCode) { setValidationError("This practice has no practice type. Please select the service code of the cover."); return; }
     if (!isEditMode && daysOfWeek.length === 0) { setValidationError("Please select at least one day."); return; }
 
     if (isEditMode) {
@@ -244,17 +241,16 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
         data: {
           status,
           date:            dateFrom,
-          start_time:      shiftStart,
-          end_time:        shiftEnd,
+          ...(!untimed && { start_time: shiftStart, end_time: shiftEnd }),
           hourly_rate:     hourlyRate ? Number(hourlyRate) : null,
           clinical_system: clinicalSystem || null,
-          service_code:    serviceCode || null,
+          service_code:    coverCode || serviceCode || null,
           workstreams_notes: notes,
           practice_id:     selectedPracticeId,
           clinician_id:    status === "gap" ? null : (selectedClinicianId || null),
         },
       }, {
-        onSuccess: () => { toast.success("Shift updated successfully"); onClose?.(); },
+        onSuccess: (data: any) => { toast.success(data?.message || "Shift updated successfully"); onClose?.(); },
         onError: (err: any) => toast.error(err?.response?.data?.message || err?.message || "Update failed"),
       });
     } else {
@@ -272,13 +268,16 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
         hourly_rate:     hourlyRate ? Number(hourlyRate) : null,
         status,
         clinical_system: clinicalSystem || null,
-        service_code:    serviceCode || null,
+        service_code:    coverCode || serviceCode || null,
         notes,
       }, {
         onSuccess: (data: any) => {
           const count = data?.data?.created_count ?? "";
           const practice = selectedPractice?.name ?? "";
-          toast.success([count ? `${count} shift${count !== 1 ? "s" : ""} added` : "Shifts added", practice ? `at ${practice}` : ""].filter(Boolean).join(" "));
+          const added = [count ? `${count} shift${count !== 1 ? "s" : ""} added` : "Shifts added", practice ? `at ${practice}` : ""].filter(Boolean).join(" ");
+          // The API names the pre-start documents that are missing: the shifts are provisional then.
+          if (String(data?.message || "").includes("provisional")) toast.warning(`${added}. ${data.message}`);
+          else toast.success(added);
           onClose?.();
         },
         onError: (err: any) => toast.error(err?.response?.data?.message || err?.message || "Failed to create shifts"),
@@ -296,7 +295,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
   if (!open) return null;
 
   const isPending = create.isPending || update.isPending;
-  const canSubmit = !isPending && !!selectedPracticeId && !!dateFrom && !!dateTo && !!totalHours && (isEditMode || daysOfWeek.length > 0);
+  const canSubmit = !isPending && !!selectedPracticeId && !!dateFrom && !!dateTo && (untimed || !!totalHours) && (isEditMode || daysOfWeek.length > 0);
 
   return (
     <>
@@ -361,6 +360,8 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
                   setSelectedPracticeId(String(p._id || p.id || ""));
                   setPracticeSearch(p.name || "");
                   setPracticeOpen(false);
+                  const samePractice = isEditMode && String(p._id || p.id || "") === String(editShift.practice_id || "");
+                  setServiceCode((samePractice ? editShift.service_code : p.practiceType) || "");
                   if (p.clinicalSystem && CLINICAL_SYSTEMS.includes(p.clinicalSystem)) setClinicalSystem(p.clinicalSystem);
                 }}
               />
@@ -450,8 +451,8 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
                   </select>
                 </Field>
                 <Field label="Service Code">
-                  <select value={serviceCode} onChange={e => setServiceCode(e.target.value)} className={FIELD_CLASS}>
-                    {isEditMode && <option value="">Not set</option>}
+                  <select value={coverCode || serviceCode} disabled={!!coverCode} onChange={e => setServiceCode(e.target.value)} className={`${FIELD_CLASS} disabled:opacity-60`}>
+                    <option value="">Not set</option>
                     {SERVICE_CODES.map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                 </Field>
