@@ -1,5 +1,8 @@
 import dotenv from "dotenv";
 import pkg from "pg";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 
 dotenv.config();
 
@@ -241,6 +244,25 @@ async function ensureProjectMappingsTable() {
     "idx_project_mappings_clinician",
     `CREATE INDEX idx_project_mappings_clinician ON project_mappings(clinician_id);`
   );
+}
+
+// ─── Module 06 compliance tables ──────────────────────────────────────────────
+// The Prisma migration is the one definition of the catalogue, the clinicians' documents (as
+// extended), certificates, reminders sent and the file access log. A database that has not had it
+// runs the same file here.
+const COMPLIANCE_MIGRATION = path.join("prisma", "migrations", "20261226000000_module06_compliance_data_model", "migration.sql");
+
+async function ensureComplianceDataModel() {
+  if (await tableExists("compliance_file_access_log")) return;
+
+  // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
+    .map((dir) => path.join(dir, COMPLIANCE_MIGRATION))
+    .find((p) => fs.existsSync(p));
+  if (!file) throw new Error(`Compliance migration file not found: ${COMPLIANCE_MIGRATION}`);
+  await rawQuery(fs.readFileSync(file, "utf8"));
+  console.log("[DB MIGRATE] Module 06 compliance data model applied");
 }
 
 // ─── Main schema setup ────────────────────────────────────────────────────────
@@ -486,6 +508,7 @@ export async function ensureSchema() {
     await createIndexSafe("idx_revoked_tokens_expires_at", `CREATE INDEX idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);`);
 
     await ensureProjectMappingsTable();
+    await ensureComplianceDataModel();
 
     console.log("[DB] Schema ensured — all tables ready");
   } catch (err: any) {

@@ -49,33 +49,148 @@ model clients {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model clinician_compliance_docs {
-  id                                                 String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  clinician_id                                       String?     @db.Uuid
+  id                                                 String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id                                       String?                      @db.Uuid
   doc_name                                           String
   doc_key                                            String?
-  status                                             String?     @default("missing")
+  status                                             String?                      @default("missing")
   file_url                                           String?
   file_name                                          String?
   storage_path                                       String?
   bucket                                             String?
-  expiry_date                                        DateTime?   @db.Date
-  mandatory                                          Boolean?    @default(true)
-  uploaded_by                                        String?     @default("clinician")
-  uploaded_at                                        DateTime?   @db.Timestamptz(6)
-  approved_by                                        String?     @db.Uuid
-  approved_at                                        DateTime?   @db.Timestamptz(6)
-  rejected_by                                        String?     @db.Uuid
-  rejected_at                                        DateTime?   @db.Timestamptz(6)
+  expiry_date                                        DateTime?                    @db.Date
+  mandatory                                          Boolean?                     @default(true)
+  uploaded_by                                        String?                      @default("clinician")
+  uploaded_at                                        DateTime?                    @db.Timestamptz(6)
+  approved_by                                        String?                      @db.Uuid
+  approved_at                                        DateTime?                    @db.Timestamptz(6)
+  rejected_by                                        String?                      @db.Uuid
+  rejected_at                                        DateTime?                    @db.Timestamptz(6)
   reject_reason                                      String?
   notes                                              String?
-  created_at                                         DateTime?   @default(now()) @db.Timestamptz(6)
-  users_clinician_compliance_docs_approved_byTousers User?      @relation("clinician_compliance_docs_approved_byTousers", fields: [approved_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  clinicians                                         clinicians? @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  users_clinician_compliance_docs_rejected_byTousers User?      @relation("clinician_compliance_docs_rejected_byTousers", fields: [rejected_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  created_at                                         DateTime?                    @default(now()) @db.Timestamptz(6)
+  catalogue_id                                       String?                      @db.Uuid
+  no_file_on_record                                  Boolean                      @default(false)
+  updated_at                                         DateTime?                    @default(now()) @db.Timestamptz(6)
+  compliance_catalogue                               compliance_catalogue?        @relation(fields: [catalogue_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  compliance_certificates                            compliance_certificates[]
+  compliance_reminders_sent                          compliance_reminders_sent[]
+  compliance_file_access_log                         compliance_file_access_log[]
+  users_clinician_compliance_docs_approved_byTousers User?                        @relation("clinician_compliance_docs_approved_byTousers", fields: [approved_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  clinicians                                         clinicians?                  @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_clinician_compliance_docs_rejected_byTousers User?                        @relation("clinician_compliance_docs_rejected_byTousers", fields: [rejected_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
+  @@index([catalogue_id], map: "idx_ccd_catalogue")
   @@index([clinician_id], map: "idx_ccd_clinician")
   @@index([expiry_date], map: "idx_ccd_expiry")
   @@index([status], map: "idx_ccd_status")
+}
+
+/// Module 06 (CMP 01): the catalogue of clinician documents. required_for is empty for an optional
+/// document. The unique index on lower(name) is in the migration; Prisma cannot describe it.
+model compliance_catalogue {
+  id                                           String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                                         String
+  aliases                                      String[]                    @default([])
+  description                                  String                      @default("")
+  category                                     String                      @default("other")
+  required_for                                 String[]                    @default([])
+  pre_start_required                           Boolean                     @default(false)
+  expires                                      Boolean?
+  default_validity_days                        Int?
+  default_reminder_days                        Int?
+  reminder_days                                Int[]                       @default([30, 14, 7, 0])
+  display_order                                Int                         @default(0)
+  active                                       Boolean                     @default(true)
+  auto_send_on_booking                         Boolean                     @default(false)
+  clinician_can_upload                         Boolean                     @default(true)
+  visible_to_clinician                         Boolean                     @default(true)
+  template_file_url                            String                      @default("")
+  template_file_name                           String                      @default("")
+  notes                                        String                      @default("")
+  created_by                                   String?                     @db.Uuid
+  updated_by                                   String?                     @db.Uuid
+  created_at                                   DateTime                    @default(now()) @db.Timestamptz(6)
+  updated_at                                   DateTime                    @default(now()) @db.Timestamptz(6)
+  users_compliance_catalogue_created_byTousers User?                       @relation("compliance_catalogue_created_byTousers", fields: [created_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  users_compliance_catalogue_updated_byTousers User?                       @relation("compliance_catalogue_updated_byTousers", fields: [updated_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  clinician_compliance_docs                    clinician_compliance_docs[]
+}
+
+/// Module 06 (CMP 04): certificates under Mandatory Training, each with its own file, expiry and review.
+model compliance_certificates {
+  id                                               String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  document_id                                      String                       @db.Uuid
+  name                                             String
+  status                                           String                       @default("uploaded")
+  file_url                                         String?
+  file_name                                        String?
+  storage_path                                     String?
+  bucket                                           String?
+  expiry_date                                      DateTime?                    @db.Date
+  no_file_on_record                                Boolean                      @default(false)
+  uploaded_by                                      String?
+  uploaded_at                                      DateTime?                    @db.Timestamptz(6)
+  approved_by                                      String?                      @db.Uuid
+  approved_at                                      DateTime?                    @db.Timestamptz(6)
+  rejected_by                                      String?                      @db.Uuid
+  rejected_at                                      DateTime?                    @db.Timestamptz(6)
+  reject_reason                                    String?
+  created_at                                       DateTime                     @default(now()) @db.Timestamptz(6)
+  updated_at                                       DateTime                     @default(now()) @db.Timestamptz(6)
+  clinician_compliance_docs                        clinician_compliance_docs    @relation(fields: [document_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users_compliance_certificates_approved_byTousers User?                        @relation("compliance_certificates_approved_byTousers", fields: [approved_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_compliance_certificates_rejected_byTousers User?                        @relation("compliance_certificates_rejected_byTousers", fields: [rejected_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  compliance_file_access_log                       compliance_file_access_log[]
+
+  @@index([document_id], map: "idx_compliance_certificates_document")
+  @@index([expiry_date], map: "idx_compliance_certificates_expiry")
+}
+
+/// Module 06 (CMP 07, CMP 08): one row for each reminder point sent, so none is sent twice.
+model compliance_reminders_sent {
+  id                        String                    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  document_id               String                    @db.Uuid
+  audience                  String                    @default("clinician")
+  reminder_point            Int
+  expiry_date               DateTime                  @db.Date
+  sent_on                   DateTime                  @db.Date
+  created_at                DateTime                  @default(now()) @db.Timestamptz(6)
+  clinician_compliance_docs clinician_compliance_docs @relation(fields: [document_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([document_id, audience, expiry_date, reminder_point], map: "compliance_reminders_sent_once_key")
+}
+
+/// Module 06 (CMP 11): who opened which file, and when.
+model compliance_file_access_log {
+  id                        String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id                   String                     @db.Uuid
+  document_id               String?                    @db.Uuid
+  certificate_id            String?                    @db.Uuid
+  clinician_id              String?                    @db.Uuid
+  doc_name                  String
+  file_name                 String?
+  action                    String                     @default("open")
+  accessed_at               DateTime                   @default(now()) @db.Timestamptz(6)
+  users                     User                       @relation("compliance_file_access_log_userTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  clinician_compliance_docs clinician_compliance_docs? @relation(fields: [document_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  compliance_certificates   compliance_certificates?   @relation(fields: [certificate_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  clinicians                clinicians?                @relation(fields: [clinician_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([document_id], map: "idx_compliance_file_access_document")
+  @@index([user_id, accessed_at], map: "idx_compliance_file_access_user")
+}
+
+/// Module 06: the app_records rows as they were before the move. Not read by any code.
+model compliance_app_records_legacy {
+  model      String
+  id         String
+  data       Json
+  created_at DateTime? @db.Timestamptz(6)
+  updated_at DateTime? @db.Timestamptz(6)
+  moved_at   DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@id([model, id])
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
@@ -93,9 +208,9 @@ model clinician_leave_entries {
   notes                                            String?
   created_by                                       String?     @db.Uuid
   created_at                                       DateTime?   @default(now()) @db.Timestamptz(6)
-  users_clinician_leave_entries_approved_byTousers User?      @relation("clinician_leave_entries_approved_byTousers", fields: [approved_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinician_leave_entries_approved_byTousers User?       @relation("clinician_leave_entries_approved_byTousers", fields: [approved_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
   clinicians                                       clinicians? @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  users_clinician_leave_entries_created_byTousers  User?      @relation("clinician_leave_entries_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinician_leave_entries_created_byTousers  User?       @relation("clinician_leave_entries_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([clinician_id], map: "idx_cle_clinician")
   @@index([start_date, end_date], map: "idx_cle_dates")
@@ -114,7 +229,7 @@ model clinician_scope_of_practice {
   created_at          DateTime   @default(now()) @db.Timestamptz(6)
   updated_at          DateTime   @default(now()) @db.Timestamptz(6)
   clinicians          clinicians @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  users               User?     @relation(fields: [updated_by], references: [id], onUpdate: NoAction)
+  users               User?      @relation(fields: [updated_by], references: [id], onUpdate: NoAction)
 
   @@index([clinician_id], map: "idx_scope_clinician")
 }
@@ -131,8 +246,8 @@ model clinician_supervision_logs {
   created_by                                            String?     @db.Uuid
   created_at                                            DateTime?   @default(now()) @db.Timestamptz(6)
   clinicians                                            clinicians? @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  users_clinician_supervision_logs_created_byTousers    User?      @relation("clinician_supervision_logs_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users_clinician_supervision_logs_supervisor_idTousers User?      @relation("clinician_supervision_logs_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinician_supervision_logs_created_byTousers    User?       @relation("clinician_supervision_logs_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinician_supervision_logs_supervisor_idTousers User?       @relation("clinician_supervision_logs_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([clinician_id], map: "idx_csl_clinician")
   @@index([session_date], map: "idx_csl_date")
@@ -179,13 +294,14 @@ model clinicians {
   leave_balances                        Json?                        @default("[]")
   xero_contact_id                       String?
   clinician_compliance_docs             clinician_compliance_docs[]
+  compliance_file_access_log            compliance_file_access_log[]
   clinician_leave_entries               clinician_leave_entries[]
   clinician_scope_of_practice           clinician_scope_of_practice?
   clinician_supervision_logs            clinician_supervision_logs[]
-  users_clinicians_created_byTousers    User?                       @relation("clinicians_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users_clinicians_ops_lead_idTousers   User?                       @relation("clinicians_ops_lead_idTousers", fields: [ops_lead_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users_clinicians_supervisor_idTousers User?                       @relation("clinicians_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users_clinicians_user_idTousers       User?                       @relation("clinicians_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_created_byTousers    User?                        @relation("clinicians_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_ops_lead_idTousers   User?                        @relation("clinicians_ops_lead_idTousers", fields: [ops_lead_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_supervisor_idTousers User?                        @relation("clinicians_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_user_idTousers       User?                        @relation("clinicians_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   restricted_clinicians                 restricted_clinicians[]
 
   @@index([is_active], map: "idx_clinicians_active")
@@ -312,9 +428,9 @@ model restricted_clinicians {
   remove_reason                                 String     @default("")
   created_at                                    DateTime   @default(now()) @db.Timestamptz(6)
   updated_at                                    DateTime   @default(now()) @db.Timestamptz(6)
-  users_restricted_clinicians_added_byTousers   User?     @relation("restricted_clinicians_added_byTousers", fields: [added_by], references: [id], onUpdate: NoAction)
+  users_restricted_clinicians_added_byTousers   User?      @relation("restricted_clinicians_added_byTousers", fields: [added_by], references: [id], onUpdate: NoAction)
   clinicians                                    clinicians @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  users_restricted_clinicians_removed_byTousers User?     @relation("restricted_clinicians_removed_byTousers", fields: [removed_by], references: [id], onUpdate: NoAction)
+  users_restricted_clinicians_removed_byTousers User?      @relation("restricted_clinicians_removed_byTousers", fields: [removed_by], references: [id], onUpdate: NoAction)
 
   @@index([clinician_id, is_active], map: "idx_restricted_clinician")
   @@index([entity_type, entity_id, is_active], map: "idx_restricted_entity")
@@ -487,7 +603,7 @@ model timesheets {
   xero_accrec_invoice_id String?
   xero_accpay_invoice_id String?
   timesheet_entries      timesheet_entries[]
-  users                  User?              @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users                  User?               @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@unique([clinician_id, month, year])
   @@index([clinician_id, year, month], map: "idx_timesheets_clinician_period")
@@ -495,27 +611,31 @@ model timesheets {
   @@index([status], map: "idx_timesheets_status")
 }
 
-
 model User {
-  id             String    @id @default(uuid()) @db.Uuid
-  fullName       String    @map("full_name")
-  email          String    @unique
-  emailHash      String?   @unique @map("email_hash") @db.VarChar(255)
-  emailEncrypted String?   @map("email_encrypted")
-  passwordHash   String    @map("password_hash")
-  role         Role
-  isActive     Boolean   @default(true) @map("is_active")
-  tokenVersion Int       @default(0) @map("token_version")
-  passwordResetTokenHash      String?   @map("password_reset_token_hash") @db.VarChar(255)
-  passwordResetTokenExpiresAt DateTime? @map("password_reset_token_expires_at") @db.Timestamptz(6)
-  lastLoginAt   DateTime? @map("last_login_at")
-  deactivatedAt DateTime? @map("deactivated_at")
-  deactivatedBy String?   @map("deactivated_by") @db.Uuid
-  createdAt    DateTime  @default(now()) @map("created_at")
-  auditLogs    AuditLog[]
+  id                          String     @id @default(uuid()) @db.Uuid
+  fullName                    String     @map("full_name")
+  email                       String     @unique
+  emailHash                   String?    @unique @map("email_hash") @db.VarChar(255)
+  emailEncrypted              String?    @map("email_encrypted")
+  passwordHash                String     @map("password_hash")
+  role                        Role
+  isActive                    Boolean    @default(true) @map("is_active")
+  tokenVersion                Int        @default(0) @map("token_version")
+  passwordResetTokenHash      String?    @map("password_reset_token_hash") @db.VarChar(255)
+  passwordResetTokenExpiresAt DateTime?  @map("password_reset_token_expires_at") @db.Timestamptz(6)
+  lastLoginAt                 DateTime?  @map("last_login_at")
+  deactivatedAt               DateTime?  @map("deactivated_at")
+  deactivatedBy               String?    @map("deactivated_by") @db.Uuid
+  createdAt                   DateTime   @default(now()) @map("created_at")
+  auditLogs                   AuditLog[]
 
   clinician_compliance_docs_clinician_compliance_docs_approved_byTousers     clinician_compliance_docs[]   @relation("clinician_compliance_docs_approved_byTousers")
   clinician_compliance_docs_clinician_compliance_docs_rejected_byTousers     clinician_compliance_docs[]   @relation("clinician_compliance_docs_rejected_byTousers")
+  compliance_catalogue_created_by                                            compliance_catalogue[]        @relation("compliance_catalogue_created_byTousers")
+  compliance_catalogue_updated_by                                            compliance_catalogue[]        @relation("compliance_catalogue_updated_byTousers")
+  compliance_certificates_approved                                           compliance_certificates[]     @relation("compliance_certificates_approved_byTousers")
+  compliance_certificates_rejected                                           compliance_certificates[]     @relation("compliance_certificates_rejected_byTousers")
+  compliance_file_access_log                                                 compliance_file_access_log[]  @relation("compliance_file_access_log_userTousers")
   clinician_leave_entries_clinician_leave_entries_approved_byTousers         clinician_leave_entries[]     @relation("clinician_leave_entries_approved_byTousers")
   clinician_leave_entries_clinician_leave_entries_created_byTousers          clinician_leave_entries[]     @relation("clinician_leave_entries_created_byTousers")
   clinician_scope_of_practice                                                clinician_scope_of_practice[]
@@ -534,7 +654,6 @@ model User {
   @@map("users")
 }
 
-
 model xero_audit_log {
   id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenant_id    String?
@@ -544,7 +663,7 @@ model xero_audit_log {
   status       String
   performed_by String?   @db.Uuid
   created_at   DateTime? @default(now()) @db.Timestamptz(6)
-  users        User?    @relation(fields: [performed_by], references: [id], onUpdate: NoAction)
+  users        User?     @relation(fields: [performed_by], references: [id], onUpdate: NoAction)
 }
 
 model xero_connections {
@@ -557,9 +676,8 @@ model xero_connections {
   connected_by  String?   @db.Uuid
   connected_at  DateTime? @default(now()) @db.Timestamptz(6)
   updated_at    DateTime? @default(now()) @db.Timestamptz(6)
-  users         User?    @relation(fields: [connected_by], references: [id], onUpdate: NoAction)
+  users         User?     @relation(fields: [connected_by], references: [id], onUpdate: NoAction)
 }
-
 
 enum Role {
   super_admin
@@ -570,7 +688,6 @@ enum Role {
   workforce
   clinician
 }
-
 
 model AuditLog {
   id        String   @id @default(uuid()) @db.Uuid
@@ -618,7 +735,6 @@ model RolePermission {
   @@index([roleId], map: "idx_role_permissions_role_id")
   @@map("role_permissions")
 }
-
 
 model AuthRateLimit {
   key            String    @id @db.VarChar(255)
