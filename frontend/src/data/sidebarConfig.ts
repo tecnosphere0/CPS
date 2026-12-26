@@ -170,6 +170,7 @@ export const sidebarConfig: SidebarConfigType = {
         { icon: "FileSignature", label: "Contracts",            path: "/dashboard/contracts"     },
         { icon: "AlertTriangle", label: "Complaints",           path: "/dashboard/complaints"    },
         { icon: "UserCheck",     label: "Clinician Management", path: "/dashboard/clinicians"    },
+        { icon: "Calendar",      label: "Rota",                 path: "/dashboard/rota"          },
         { icon: "PieChart",      label: "Monthly Reports",      path: "/dashboard/reports"       },
         { icon: "Bell",          label: "Notifications",        path: "/dashboard/notifications" },
       ],
@@ -276,6 +277,7 @@ export const sidebarConfig: SidebarConfigType = {
       items: [
         { icon: "Clock",      label: "Approve Timesheets",    path: "/dashboard/timesheets"    },
         { icon: "GitCompare", label: "Variance Analysis",     path: "/dashboard/variance"      },
+        { icon: "Calendar",   label: "Rota",                  path: "/dashboard/rota"          },
         { icon: "RefreshCw",  label: "Cover Hours",           path: "/dashboard/cover-hours"   },
         { icon: "Activity",   label: "Working Hour Patterns", path: "/dashboard/hour-patterns" },
       ],

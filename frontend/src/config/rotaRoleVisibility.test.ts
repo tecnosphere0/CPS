@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ROTA_VIEW_ROLES, canDeleteShift, canEditRota, canGenerateRota, canSendRota } from "./rotaRoleVisibility";
+import { ROTA_VIEW_ROLES, canConfirmRota, canDeleteShift, canEditRota, canGenerateRota, canSendRota, canSetSendDate, canViewBreakdown, canViewGaps } from "./rotaRoleVisibility";
 
 const ROLES = ["super_admin", "ops_manager", "workforce", "director", "finance", "compliance_training", "training", "clinician", ""];
 const allowed = (can: (role: string) => boolean) => ROLES.filter(can);
@@ -14,6 +14,12 @@ describe("rota controls per role (Module 05 §10 pt12)", () => {
     expect(allowed(canGenerateRota)).toEqual(["super_admin", "ops_manager"]);
     expect(allowed(canSendRota)).toEqual(["super_admin", "ops_manager"]);
     expect(canEditRota("workforce_manager")).toBe(true);
+  });
+  it("finance does not see the gap screens or the daily breakdown; workforce confirms; the send date is an admin setting", () => {
+    expect(allowed(canViewGaps)).toEqual(["super_admin", "ops_manager", "workforce", "director"]);
+    expect(allowed(canViewBreakdown)).toEqual(["super_admin", "ops_manager", "workforce", "director"]);
+    expect(allowed(canConfirmRota)).toEqual(["super_admin", "ops_manager", "workforce"]);
+    expect(allowed(canSetSendDate)).toEqual(["super_admin"]);
   });
   it("only super_admin deletes a past shift", () => {
     const on = (date: string) => allowed((r) => canDeleteShift(r, date, "2027-02-02"));

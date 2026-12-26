@@ -1,337 +1,265 @@
-import React, { useState, useMemo } from "react";
-import { useAssignCover, useComplianceCheck, useRotaPractices } from "../../../hooks/useRota";
+import React, { ReactNode, useId, useState } from "react";
+import { UserCheck } from "lucide-react";
 import { toast } from "sonner";
-import {
-  X,
-  UserCheck,
-  Shield,
-  Clock,
-  AlertCircle,
-  Loader2,
-  ChevronRight,
-} from "lucide-react";
+import { useAssignCover, useGapClinicians, useRotaPractices, type GapClinician } from "../../../hooks/useRota";
+import { useDebounce } from "../../../hooks/useDebounce";
+import { Button } from "../../../components/ui/Button";
+import { Input } from "../../../components/ui/Input";
+import { Label } from "../../../components/ui/label";
+import { Textarea } from "../../../components/ui/textarea";
+import { CoverDialog, ErrorMessage, ExperienceTags, FIELD, FIELD_LABEL, FilterSelect, labelOptions, Loading, QueryError, TOUCH } from "./CoverParts";
+import { CLINICIAN_TYPES, clinicianFilters, clinicianTypeLabel, count, formatDay, formatHours, formatTimes, serverMessage, timesProblem } from "./coverHelpers";
 
-/* ── Interfaces ─────────────────────────────────────────────────────── */
-export interface GapShift {
+export interface CoverTarget {
+  /** Sent as gapId: the id of the gap's shift, or of the gap when it has no shift. */
   id: string;
   practice_id: string;
+  practice_name?: string | null;
   date: string;
-  start_time: string;
-  end_time: string;
-  hours_to_cover: number;
+  start_time: string | null;
+  end_time: string | null;
+  hours: number | null;
+  clinical_system?: string | null;
+  experience_options?: string[];
 }
 
 export interface CoverBookingModalProps {
   open: boolean;
   onClose: () => void;
-  gapShift: GapShift | null;
+  gap: CoverTarget | null;
   onAssign?: () => void;
 }
 
-/* ── Helpers ────────────────────────────────────────────────────────── */
-const isValidUUID = (uuid: string): boolean =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uuid);
+const CLINICAL_SYSTEMS = ["EMIS", "SystmOne", "Vision", "AccuRx", "ICE"];
+const CPPE_STATUSES = { enrolled: "Enrolled", completed: "Completed", exempt: "Exempt" };
+const SERVICE_CODES: Record<string, string> = { PCN: "Primary Care Network", GP: "General practice", EA: "Enhanced access" };
+const LEGEND = "mb-2 text-sm font-semibold text-slate-700";
 
-/* ── Static style maps — NO dynamic Tailwind strings ────────────────── */
-const SERVICE_STYLES: Record<string, { active: string; label: string }> = {
-  PCN: { active: "border-purple-300 bg-purple-50 text-purple-800", label: "Primary Care Network" },
-  GP:  { active: "border-blue-300 bg-blue-50 text-blue-800",       label: "General Practice"    },
-  EA:  { active: "border-indigo-300 bg-indigo-50 text-indigo-800", label: "Enhanced Access"      },
-};
-const SERVICE_CODES = Object.entries(SERVICE_STYLES).map(([code, s]) => ({ code, ...s }));
+/** Each gap starts with an empty form. */
+export default function CoverBookingModal({ open, gap, ...props }: CoverBookingModalProps) {
+  return open && gap ? <BookingDialog key={gap.id} gap={gap} {...props} /> : null;
+}
 
-const EXP_LEVELS = [
-  { value: "junior",       label: "Junior",       sub: "0–2 yrs"         },
-  { value: "intermediate", label: "Intermediate", sub: "2–5 yrs"         },
-  { value: "senior",       label: "Senior",       sub: "5+ yrs"          },
-  { value: "advanced",     label: "Advanced",     sub: "5+ yrs specialist"},
-];
+function BookingDialog({ gap, onClose, onAssign }: { gap: CoverTarget; onClose: () => void; onAssign?: () => void }) {
+  const id = useId();
+  const [availableOnly, setAvailableOnly] = useState(true);
+  const [system, setSystem] = useState("");
+  const [type, setType] = useState("");
+  const [cppe, setCppe] = useState("");
+  const [workstream, setWorkstream] = useState("");
+  const [competency, setCompetency] = useState("");
+  const [clinicianId, setClinicianId] = useState("");
+  const [wantsConfirmed, setWantsConfirmed] = useState(false);
+  const [chosenCode, setChosenCode] = useState("");
+  const [notes, setNotes] = useState("");
+  const [start, setStart] = useState(gap.start_time?.slice(0, 5) ?? "");
+  const [end, setEnd] = useState(gap.end_time?.slice(0, 5) ?? "");
+  const [reason, setReason] = useState("");
+  const [needsAccess, setNeedsAccess] = useState(false);
 
-/* ── Component ──────────────────────────────────────────────────────── */
-export default function CoverBookingModal({ open, onClose, gapShift, onAssign }: CoverBookingModalProps) {
-  const assignCover = useAssignCover();
+  const search = useGapClinicians(gap.id, clinicianFilters({
+    available_only: availableOnly, system, type, cppe, workstream: useDebounce(workstream, 350), competency: useDebounce(competency, 350),
+  }));
+  const clinicians = search.data?.clinicians ?? [];
+  // A clinician whom the filters took off the list is no longer chosen.
+  const clinician = clinicians.find((c) => c.id === clinicianId);
+  const mustBeProvisional = clinician?.can_confirm === false;
+  const confirmed = wantsConfirmed && !mustBeProvisional;
 
-  const [clinicianId,   setClinicianId]   = useState<string>("");
-  const [startTime,     setStartTime]     = useState<string>((gapShift?.start_time ?? "09:00").slice(0, 5));
-  const [endTime,       setEndTime]       = useState<string>((gapShift?.end_time   ?? "17:00").slice(0, 5));
-  const [serviceCode,   setServiceCode]   = useState<string>("");
-  const [coverReason,   setCoverReason]   = useState<string>("");
-  const [accessRequest, setAccessRequest] = useState<boolean>(false);
-  const [notes,         setNotes]         = useState<string>("");
-  const [expLevel,      setExpLevel]      = useState<string>("intermediate");
+  const practices = useRotaPractices();
+  const practice = practices.data?.find((p) => String(p._id) === gap.practice_id);
+  const serviceCode: string = practice?.practiceType || chosenCode;
 
-  /* ── The service code is that of the practice; without a type on the practice it is picked here (ROT 04) ── */
-  const { data: practices } = useRotaPractices();
-  const practice = (practices ?? []).find((p: any) => String(p._id ?? p.id) === String(gapShift?.practice_id));
-  const practiceType: string = practice?.practiceType || "";
-  const code = practiceType || serviceCode;
-
-  /* ── Pre-start checklist of the clinician: it stops confirming the booking, not saving it (ROT 06) ── */
-  const { data: checklist } = useComplianceCheck(clinicianId, { enabled: isValidUUID(clinicianId) });
-  const missing: string[] = checklist?.data?.missing ?? [];
-
-  /* ── Why the booking was blocked. The API checks it: only then the attempt is logged and raises the alert (ROT 05) ── */
-  const [blocked, setBlocked] = useState<{ title: string; reason: string } | null>(null);
-
-  const title = useMemo(() => {
-    if (!gapShift) return "Assign Cover";
-    return new Date(gapShift.date).toLocaleDateString("en-GB", {
-      weekday: "long", day: "numeric", month: "long", year: "numeric",
+  const book = useAssignCover({
+    onSuccess: (reply: any) => {
+      toast.success(reply?.message || "Cover booked");
+      onClose();
+      onAssign?.();
+    },
+  });
+  const setStatus = (toConfirmed: boolean) => { setWantsConfirmed(toConfirmed); book.reset(); };
+  const submit = () => {
+    if (!clinician) return;
+    book.mutate({
+      gapId: gap.id, clinicianId: clinician.id, serviceCode, bookingStatus: confirmed ? "confirmed" : "provisional", workstreamsNotes: notes.trim(),
+      ...(start && { startTime: start, endTime: end }), coverReason: reason.trim(), accessRequestNeeded: needsAccess,
     });
-  }, [gapShift]);
-
-  /* ── Submit ── */
-  const handleAssign = async () => {
-    setBlocked(null);
-    if (!isValidUUID(clinicianId)) {
-      setBlocked({ title: "Clinician not found", reason: "Please enter a valid clinician UUID." });
-      return;
-    }
-    assignCover.mutate(
-      {
-        gapId:              gapShift?.id,
-        clinicianId,
-        startTime,
-        endTime,
-        serviceCode:        code,
-        coverReason:        coverReason,
-        accessRequestNeeded: accessRequest,
-        workstreamsNotes:   notes,
-        projectCode:        "COVER",
-        experienceLevel:    expLevel,
-      },
-      {
-        onSuccess: (data: any) => {
-          toast.success(data?.message || "Cover assigned successfully");
-          onClose();
-          onAssign?.();
-        },
-        onError: (err: any) => {
-          const reply = err.response?.data;
-          if (err.response?.status === 403 && reply?.data?.level) setBlocked({ title: "Booking Blocked — Restricted Clinician", reason: reply.data.reason });
-          else toast.error(reply?.message || "Failed to assign cover");
-        }
-      }
-    );
   };
 
-  if (!open || !gapShift) return null;
-
-  const inputCls = "h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm text-slate-900 placeholder-slate-400 transition-all focus:border-blue-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100";
+  const wrongTimes = timesProblem(start, end);
+  const missing = [!clinician && "a clinician", !serviceCode && "a service code"].filter(Boolean).join(" and ");
+  const systems = gap.clinical_system && !CLINICAL_SYSTEMS.includes(gap.clinical_system) ? [gap.clinical_system, ...CLINICAL_SYSTEMS] : CLINICAL_SYSTEMS;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm" onClick={onClose} />
-
-      <div className="relative w-full max-w-lg rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/5 max-h-[90vh] flex flex-col">
-        {/* ── Header ── */}
-        <div className="px-5 pt-5 pb-4 border-b border-slate-100 shrink-0">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="h-9 w-9 rounded-xl bg-orange-500 flex items-center justify-center shrink-0 shadow-md">
-                <UserCheck size={17} className="text-white" />
-              </div>
-              <div>
-                <p className="text-sm font-bold text-slate-900">Assign Cover</p>
-                <p className="text-xs text-slate-400 mt-0.5">{title}</p>
-              </div>
-            </div>
-            <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors">
-              <X size={15} />
-            </button>
+    <CoverDialog
+      onClose={onClose}
+      title="Find cover"
+      description={[gap.practice_name || practice?.name || "Practice not named", formatDay(gap.date), formatTimes(gap.start_time, gap.end_time), formatHours(gap.hours)].join(", ")}
+      footer={
+        <>
+          {book.isError && clinician && <ErrorMessage>{serverMessage(book.error, "The cover could not be booked. Try again.")}</ErrorMessage>}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <p id={`${id}-missing`} className="mr-auto basis-full text-sm text-slate-600 empty:hidden sm:basis-auto">{missing ? `Choose ${missing} to book.` : wrongTimes}</p>
+            <Button variant="outline" className={TOUCH} onClick={onClose}>Cancel</Button>
+            <Button className={TOUCH} onClick={submit} disabled={!!missing || !!wrongTimes} isLoading={book.isPending} aria-describedby={`${id}-missing`}>
+              {!book.isPending && <UserCheck size={16} aria-hidden />} Book cover
+            </Button>
           </div>
+        </>
+      }
+    >
+      {(gap.clinical_system || !!gap.experience_options?.length) && (
+        <dl className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2">
+          {gap.clinical_system && <div><dt className="font-semibold text-slate-700">Clinical system of the practice</dt><dd>{gap.clinical_system}</dd></div>}
+          {!!gap.experience_options?.length && (
+            <div><dt className="mb-1 font-semibold text-slate-700">Experience needed</dt><dd><ExperienceTags options={gap.experience_options} /></dd></div>
+          )}
+        </dl>
+      )}
 
-          {/* Gap info strip */}
-          <div className="mt-3 flex items-center gap-2 rounded-xl bg-orange-50 border border-orange-200 px-3 py-2">
-            <AlertCircle size={14} className="text-orange-600 shrink-0" />
-            <p className="text-xs font-semibold text-orange-800">
-              Gap: {gapShift.hours_to_cover}h at {practice?.name ?? gapShift.practice_id}
-            </p>
+      <div role="group" aria-label="Filter the clinicians" className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <FilterSelect label="Clinical system" value={system} onChange={setSystem}>
+            <option value="">Any system</option>
+            {systems.map((name) => <option key={name}>{name}</option>)}
+          </FilterSelect>
+          <FilterSelect label="Clinician type" value={type} onChange={setType}>
+            <option value="">Any type</option>
+            {labelOptions(CLINICIAN_TYPES)}
+          </FilterSelect>
+          <FilterSelect label="CPPE" value={cppe} onChange={setCppe}>
+            <option value="">Any CPPE status</option>
+            {labelOptions(CPPE_STATUSES)}
+          </FilterSelect>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor={`${id}-workstream`} className={FIELD_LABEL}>Workstream</Label>
+            <Input id={`${id}-workstream`} value={workstream} onChange={(e) => setWorkstream(e.target.value)} className={FIELD} />
+          </div>
+          <div>
+            <Label htmlFor={`${id}-competency`} className={FIELD_LABEL}>Competency</Label>
+            <Input id={`${id}-competency`} value={competency} onChange={(e) => setCompetency(e.target.value)} className={FIELD} />
           </div>
         </div>
+        <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-slate-900">
+          <input type="checkbox" className="h-5 w-5 shrink-0 accent-blue-600" checked={availableOnly} onChange={(e) => setAvailableOnly(e.target.checked)} />
+          Only clinicians who marked themselves available at this time
+        </label>
+      </div>
 
-        {/* ── Scrollable body ── */}
-        <div className="overflow-y-auto flex-1 px-5 py-4 space-y-5">
-          {/* Clinician ID */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Clinician UUID <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <input
-                value={clinicianId}
-                onChange={(e) => { setClinicianId(e.target.value); setBlocked(null); assignCover.reset(); }}
-                disabled={assignCover.isPending}
-                className={inputCls}
-                placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-              />
-            </div>
-
-            {/* Restriction warning */}
-            {blocked && (
-              <div className="mt-2 flex items-start gap-2 rounded-xl bg-red-50 border border-red-200 p-3">
-                <Shield size={15} className="text-red-600 shrink-0 mt-0.5" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs font-bold text-red-800">{blocked.title}</p>
-                  <p className="text-xs text-red-700 mt-0.5">{blocked.reason}</p>
-                </div>
-                <button type="button" onClick={() => setBlocked(null)} className="rounded-lg p-1 text-red-400 hover:bg-red-100 transition-colors">
-                  <X size={13} />
-                </button>
+      <fieldset className="min-w-0">
+        <legend className={LEGEND}>Clinician</legend>
+        <p className="mb-2 text-sm text-slate-600">Clinicians who are restricted at this practice, or who work or are off at this time, are not in this list.</p>
+        {search.isPending && <Loading text="Looking for clinicians" />}
+        {search.isError && <QueryError query={search} text="The clinicians could not be loaded." />}
+        {search.data && (
+          <>
+            <p role="status" className="mb-2 text-sm font-semibold text-slate-700">
+              {search.isPlaceholderData ? "Updating the list" : `${count(search.data.total, "clinician")} found`}
+            </p>
+            {clinicians.length === 0 && availableOnly && (
+              <div className="space-y-2 text-sm text-slate-700">
+                <p>Clinicians who did not mark this time as available may still be able to work.</p>
+                <Button variant="outline" className={TOUCH} onClick={() => setAvailableOnly(false)}>Show all clinicians who are free</Button>
               </div>
             )}
-          </div>
+            {clinicians.length === 0 && !availableOnly && <p className="text-sm text-slate-700">Try fewer filters.</p>}
+            {clinicians.length > 0 && (
+              <div className="max-h-72 divide-y divide-slate-200 overflow-y-auto rounded-xl border border-slate-300">
+                {clinicians.map((c) => (
+                  <Choice key={c.id} name={`${id}-clinician`} checked={c.id === clinicianId} onChange={() => { setClinicianId(c.id); book.reset(); }}>
+                    <ClinicianDetails clinician={c} />
+                  </Choice>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </fieldset>
 
-          {/* Time */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">Start time</label>
-              <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} className={inputCls} />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">End time</label>
-              <input type="time" value={endTime}   onChange={(e) => setEndTime(e.target.value)}   className={inputCls} />
-            </div>
-          </div>
+      <fieldset>
+        <legend className={LEGEND}>Booking status</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Choice boxed name={`${id}-status`} checked={!confirmed} onChange={() => setStatus(false)}>Provisional</Choice>
+          <Choice boxed name={`${id}-status`} checked={confirmed} onChange={() => setStatus(true)} disabled={mustBeProvisional} describedBy={`${id}-provisional`}>Confirmed</Choice>
+        </div>
+        <p id={`${id}-provisional`} className="mt-2 text-sm text-slate-700 empty:hidden">
+          {mustBeProvisional && `${clinician.fullName} can only be booked as provisional: the pre-start checklist is not complete.`}
+        </p>
+      </fieldset>
 
-          {/* Service code */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Service Code <span className="text-slate-400 font-normal">
-                {practiceType ? "(from the practice type)" : "(this practice has no practice type yet)"}
-              </span>
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {SERVICE_CODES.map(({ code: value, active, label }) => (
-                <button
-                  key={value}
-                  type="button"
-                  disabled={!!practiceType}
-                  onClick={() => setServiceCode(value)}
-                  className={[
-                    "rounded-xl border px-2 py-2.5 text-xs font-semibold transition-all enabled:hover:scale-[1.02] enabled:active:scale-95 disabled:cursor-not-allowed",
-                    code === value ? active + " shadow-sm" : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50",
-                  ].join(" ")}
-                >
-                  <p className="font-extrabold">{value}</p>
-                  <p className="text-[10px] opacity-70 mt-0.5 leading-tight">{label}</p>
-                </button>
+      {practices.isPending ? <Loading text="Loading the practice type" />
+        : practices.isError ? <QueryError query={practices} text="The practice type could not be loaded." />
+        : practice?.practiceType ? (
+          <p className="text-sm text-slate-700"><span className="font-semibold">Service code:</span> {serviceCode}, from the practice type</p>
+        ) : (
+          <fieldset>
+            <legend className={LEGEND}>Service code (this practice has no practice type, so choose one)</legend>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {Object.entries(SERVICE_CODES).map(([code, name]) => (
+                <Choice key={code} boxed name={`${id}-code`} checked={chosenCode === code} onChange={() => setChosenCode(code)}>
+                  <span className="font-semibold">{code}</span> <span className="text-slate-600">{name}</span>
+                </Choice>
               ))}
             </div>
-          </div>
+          </fieldset>
+        )}
 
-          {/* Cover reason */}
+      <fieldset>
+        <legend className={LEGEND}>Times of the cover</legend>
+        <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">Cover Reason</label>
-            <textarea
-              value={coverReason}
-              onChange={(e) => setCoverReason(e.target.value)}
-              rows={2}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 resize-none transition-all focus:border-blue-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
-              placeholder="Reason for cover assignment…"
-            />
+            <Label htmlFor={`${id}-start`} className={FIELD_LABEL}>Start</Label>
+            <Input id={`${id}-start`} type="time" value={start} onChange={(e) => { setStart(e.target.value); book.reset(); }} aria-describedby={`${id}-times`} className={FIELD} />
           </div>
-
-          {/* Experience level */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
-              Experience Level <span className="text-slate-400 font-normal">(for matching)</span>
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              {EXP_LEVELS.map(({ value, label, sub }) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setExpLevel(value)}
-                  className={[
-                    "rounded-xl border px-3 py-2.5 text-left text-xs transition-all hover:scale-[1.02] active:scale-95",
-                    expLevel === value
-                      ? "border-violet-300 bg-violet-50 text-violet-800 font-bold shadow-sm"
-                      : "border-slate-200 bg-white text-slate-600 font-semibold hover:border-slate-300 hover:bg-slate-50",
-                  ].join(" ")}
-                >
-                  <p>{label}</p>
-                  <p className="text-[10px] opacity-60 mt-0.5">{sub}</p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Pre-start checklist */}
-          {checklist && (
-            <div className={[
-              "rounded-xl border p-3 text-xs",
-              missing.length ? "border-orange-200 bg-orange-50 text-orange-800" : "border-emerald-200 bg-emerald-50 text-emerald-700",
-            ].join(" ")}>
-              <p className="font-bold">
-                {missing.length ? "Pre-start documents missing: the cover is saved as provisional" : "No pre-start documents missing"}
-              </p>
-              {missing.length > 0 && (
-                <ul className="mt-1.5 list-disc pl-4 space-y-0.5">
-                  {missing.map((name) => <li key={name}>{name}</li>)}
-                </ul>
-              )}
-            </div>
-          )}
-
-          {/* System access */}
-          <label className="flex items-start gap-2.5 cursor-pointer group">
-            <input
-              type="checkbox"
-              checked={accessRequest}
-              onChange={(e) => setAccessRequest(e.target.checked)}
-              className="w-4 h-4 mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-100 cursor-pointer"
-            />
-            <div>
-              <p className="text-xs font-bold text-slate-700 group-hover:text-slate-900 transition-colors">System access request needed</p>
-              <p className="text-[11px] text-slate-400 mt-0.5">Check if clinician needs system access for this practice</p>
-            </div>
-          </label>
-
-          {/* Notes */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">Additional Notes</label>
-            <textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              rows={2}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 resize-none transition-all focus:border-blue-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
-              placeholder="Additional notes…"
-            />
-          </div>
-
-          {/* API error */}
-          {assignCover.isError && !blocked && (
-            <div className="flex items-center gap-2 rounded-xl bg-red-50 border border-red-200 px-3 py-2.5 text-xs text-red-700">
-              <AlertCircle size={14} className="shrink-0" />
-              {String((assignCover.error as any)?.response?.data?.message ?? (assignCover.error as any)?.message ?? "Failed to assign cover")}
-            </div>
-          )}
-        </div>
-
-        {/* ── Footer ── */}
-        <div className="px-5 pb-5 pt-4 border-t border-slate-100 shrink-0 flex items-center justify-between gap-2">
-          <p className="text-[11px] text-slate-400">
-            {!code && <span className="text-orange-500 font-semibold">Pick a service code to assign</span>}
-          </p>
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50 hover:border-slate-300 transition-all active:scale-95">
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleAssign}
-              disabled={assignCover.isPending || !clinicianId.trim() || !code}
-              className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-orange-700 hover:shadow-md transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {assignCover.isPending
-                ? <><Loader2 size={14} className="animate-spin" />Assigning…</>
-                : <><UserCheck size={14} /> Assign Cover</>
-              }
-            </button>
+            <Label htmlFor={`${id}-end`} className={FIELD_LABEL}>End</Label>
+            <Input id={`${id}-end`} type="time" value={end} onChange={(e) => { setEnd(e.target.value); book.reset(); }} aria-describedby={`${id}-times`} className={FIELD} />
           </div>
         </div>
+        <p id={`${id}-times`} role="status" className="mt-2 text-sm text-amber-900 empty:hidden">{wrongTimes}</p>
+      </fieldset>
+
+      <div>
+        <Label htmlFor={`${id}-reason`} className={FIELD_LABEL}>Reason for the cover (optional)</Label>
+        <Input id={`${id}-reason`} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} className={FIELD} />
       </div>
-    </div>
+      <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm text-slate-900">
+        <input type="checkbox" className="h-5 w-5 shrink-0 accent-blue-600" checked={needsAccess} onChange={(e) => setNeedsAccess(e.target.checked)} />
+        System access request needed
+      </label>
+
+      <div>
+        <Label htmlFor={`${id}-notes`} className={FIELD_LABEL}>Notes (optional)</Label>
+        <Textarea id={`${id}-notes`} rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} className={FIELD} />
+      </div>
+    </CoverDialog>
+  );
+}
+
+function Choice({ name, checked, onChange, disabled, describedBy, boxed, children }: {
+  name: string; checked: boolean; onChange: () => void; disabled?: boolean; describedBy?: string; boxed?: boolean; children: ReactNode;
+}) {
+  return (
+    <label className={`flex min-h-11 items-start gap-3 px-3 py-2.5 text-sm ${boxed ? "rounded-xl border border-slate-300" : ""} ${
+      disabled ? "cursor-not-allowed bg-slate-100 text-slate-600" : `cursor-pointer text-slate-900 ${checked ? "bg-blue-50" : "hover:bg-slate-50"}`
+    }`}>
+      <input type="radio" name={name} checked={checked} onChange={onChange} disabled={disabled} aria-describedby={describedBy} className="mt-0.5 h-5 w-5 shrink-0 accent-blue-600" />
+      <span className="min-w-0 break-words">{children}</span>
+    </label>
+  );
+}
+
+function ClinicianDetails({ clinician }: { clinician: GapClinician }) {
+  return (
+    <>
+      <span className="block font-semibold">{clinician.fullName}</span>
+      <span className="block text-slate-600">{clinicianTypeLabel(clinician.clinicianType)}</span>
+      {clinician.worked_here_before && <span className="block text-emerald-800">Has worked here before</span>}
+      {!clinician.can_confirm && (
+        <span className="block text-amber-900">Can only be booked as provisional. Missing: {clinician.missing.join(", ")}</span>
+      )}
+    </>
   );
 }

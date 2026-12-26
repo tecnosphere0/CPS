@@ -2,6 +2,8 @@ import React, { useMemo, useState } from "react";
 import { Bell, Check, CheckCheck, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import DataTable from "../../components/ui/DataTable";
+import { Button } from "../../components/ui/Button";
+import { notificationLabel, ukDateTime } from "../../components/rota/rotaHome";
 import {
   useNotifications,
   useMarkNotificationRead,
@@ -9,16 +11,14 @@ import {
   AppNotification,
 } from "../../hooks/useNotifications";
 
-const timeAgo = (iso?: string): string => {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return "—";
-  return d.toLocaleString();
-};
+/** Types that need somebody to act; they get the warning icon. */
+const WARNING_TYPES = new Set([
+  "hubspot_sync_failure", "rota_gap", "cover_unfilled", "restricted_booking_attempt", "rota_not_confirmed", "rota_not_sent",
+]);
 
 export function NotificationsPage() {
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const { data, isLoading, isFetching } = useNotifications({ unread: unreadOnly, limit: 200 });
+  const { data, isLoading, isFetching, isError, error, refetch } = useNotifications({ unread: unreadOnly, limit: 200 });
   const markRead = useMarkNotificationRead();
   const markAll = useMarkAllNotificationsRead();
 
@@ -47,12 +47,12 @@ export function NotificationsPage() {
       header: "Notification",
       render: (row: AppNotification) => (
         <div className="flex items-start gap-2.5">
-          <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${row.type === "hubspot_sync_failure" ? "bg-red-50 text-red-600" : "bg-blue-50 text-blue-600"}`}>
-            {row.type === "hubspot_sync_failure" ? <AlertTriangle size={14} /> : <Bell size={14} />}
+          <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${WARNING_TYPES.has(row.type) ? "bg-red-50 text-red-600" : "bg-blue-50 text-blue-600"}`}>
+            {WARNING_TYPES.has(row.type) ? <AlertTriangle size={14} /> : <Bell size={14} />}
           </div>
           <div className="min-w-0">
-            <p className={`text-sm ${row.read ? "text-slate-500" : "font-semibold text-slate-800"}`}>{row.message || row.type}</p>
-            <p className="text-[11px] text-slate-400 font-mono">{row.type}</p>
+            <p className={`text-sm ${row.read ? "text-slate-500" : "font-semibold text-slate-800"}`}>{row.message || notificationLabel(row.type)}</p>
+            <p className="text-xs text-slate-500">{notificationLabel(row.type)}</p>
           </div>
         </div>
       ),
@@ -69,7 +69,7 @@ export function NotificationsPage() {
     {
       id: "time",
       header: "When",
-      render: (row: AppNotification) => <span className="text-xs text-slate-500">{timeAgo(row.createdAt)}</span>,
+      render: (row: AppNotification) => <span className="text-xs text-slate-500">{ukDateTime(row.createdAt) || "—"}</span>,
     },
     {
       id: "status",
@@ -88,8 +88,8 @@ export function NotificationsPage() {
         row.read ? null : (
           <button
             onClick={() => handleMark(row)}
-            aria-label={`Mark notification "${row.message || row.type}" as read`}
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            aria-label={`Mark notification "${row.message || notificationLabel(row.type)}" as read`}
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             <Check size={15} />
           </button>
@@ -104,8 +104,8 @@ export function NotificationsPage() {
           <div className="w-10 h-10 rounded-xl bg-blue-600 flex items-center justify-center text-white"><Bell size={18} /></div>
           <div>
             <h1 className="text-lg font-bold text-slate-800">Notifications</h1>
-            <p className="text-xs text-slate-400">
-              {unreadCount > 0 ? `${unreadCount} unread` : "All caught up"}
+            <p className="text-xs text-slate-500">
+              {isError ? "Could not be loaded" : unreadCount > 0 ? `${unreadCount} unread` : "All caught up"}
             </p>
           </div>
           {unreadCount > 0 && (
@@ -114,35 +114,42 @@ export function NotificationsPage() {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setUnreadOnly(v => !v)}
             aria-pressed={unreadOnly}
-            className={`rounded-xl border px-3 py-2 text-[13px] font-medium transition-colors ${unreadOnly ? "border-blue-400 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
+            className={`min-h-10 rounded-xl border px-3 py-2 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${unreadOnly ? "border-blue-400 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}
           >
             {unreadOnly ? "Showing unread" : "Show unread only"}
           </button>
           <button
             onClick={handleMarkAll}
             disabled={markAll.isPending || unreadCount === 0}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-[13px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-all"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2 text-[13px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
           >
             <CheckCheck size={14} /> Mark all read
           </button>
         </div>
       </div>
 
-      <DataTable
-        columns={columns}
-        data={notifications}
-        rowKey={(row: AppNotification) => row.id}
-        loading={isLoading || isFetching}
-        loadingText="Loading notifications…"
-        emptyTitle="No notifications"
-        emptyDescription={unreadOnly ? "No unread notifications." : "You're all caught up."}
-        initialPageSize={20}
-        pageSizeOptions={[20, 50, 100]}
-      />
+      {isError ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-800">
+          {(error as any)?.response?.data?.message || "The notifications could not be loaded."}
+          <Button variant="outline" className="sm:min-h-10" isLoading={isFetching} onClick={() => refetch()}>Try again</Button>
+        </div>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={notifications}
+          rowKey={(row: AppNotification) => row.id}
+          loading={isLoading || isFetching}
+          loadingText="Loading notifications…"
+          emptyTitle="No notifications"
+          emptyDescription={unreadOnly ? "No unread notifications." : "You're all caught up."}
+          initialPageSize={20}
+          pageSizeOptions={[20, 50, 100]}
+        />
+      )}
     </div>
   );
 }

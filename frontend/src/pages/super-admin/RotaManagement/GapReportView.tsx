@@ -1,212 +1,151 @@
 import React, { useState } from "react";
-import { useGapReport, useCoverRequests } from "../../../hooks/useRota";
-import CoverBookingModal, { GapShift } from "./CoverBookingModal";
+import { AlertTriangle, CheckCircle2, Pencil, UserPlus } from "lucide-react";
+import { useGapTracker, type GapWindow, type RotaGap } from "../../../hooks/useRota";
 import { useAuth } from "../../../context/AuthContext";
 import { canEditRota } from "../../../config/rotaRoleVisibility";
-import { Building2, Users, Calendar, Clock, AlertTriangle, CheckCircle, Mail, Send } from "lucide-react";
+import EmptyState from "../../../components/shared/EmptyState";
+import { Button } from "../../../components/ui/Button";
+import CoverBookingModal, { type CoverTarget } from "./CoverBookingModal";
+import GapChangeDialog from "./GapChangeDialog";
+import { BandBadge, CoverTable, FilterSelect, labelOptions, Loading, OpsManagerSelect, QueryError, StatTile, TOUCH, type CoverColumn } from "./CoverParts";
+import {
+  BAND_LABELS, count, formatDay, formatHours, formatMoment, formatMonth, formatTimes, GAP_WINDOWS, groupGapsByMonth, REASON_LABELS,
+  gapToChange, type GapToChange, REQUEST_STATUS_LABELS, targetOfGap,
+} from "./coverHelpers";
+
+const BANDS = Object.keys(BAND_LABELS) as RotaGap["urgency_band"][];
+
+const COLUMNS: CoverColumn<RotaGap>[] = [
+  {
+    label: "Date and time",
+    cell: (gap) => (
+      <>
+        <span className="block whitespace-nowrap font-bold text-slate-900">{formatDay(gap.date)}</span>
+        <span className="block text-slate-700">{formatTimes(gap.start_time, gap.end_time)}</span>
+        <span className="block text-slate-600">{formatHours(gap.hours)}</span>
+      </>
+    ),
+  },
+  {
+    label: "Practice and client",
+    cell: (gap) => (
+      <>
+        <span className="block font-semibold text-slate-900">{gap.practice_name || "Practice not named"}</span>
+        {gap.client_name && gap.client_name !== gap.practice_name && <span className="block text-slate-600">{gap.client_name}</span>}
+      </>
+    ),
+  },
+  {
+    label: "Reason",
+    cell: (gap) => (
+      <>
+        <span className="block text-slate-900">{REASON_LABELS[gap.reason]}</span>
+        {gap.clinician_name && <span className="block text-slate-600">{gap.clinician_name} is off</span>}
+      </>
+    ),
+  },
+  { label: "Ops manager", cell: (gap) => gap.responsible_ops_manager_name },
+  {
+    label: "Urgency",
+    cell: (gap) => (
+      <>
+        <BandBadge band={gap.urgency_band} />
+        {gap.within_48h && (
+          <span className="mt-1 flex items-center gap-1 whitespace-nowrap text-xs font-bold text-red-800">
+            <AlertTriangle size={13} className="shrink-0" aria-hidden /> Within 48 hours
+          </span>
+        )}
+      </>
+    ),
+  },
+  {
+    label: "Cover request",
+    cell: ({ cover_request: request }) => request ? (
+      <>
+        <span className="block text-slate-900">{REQUEST_STATUS_LABELS[request.status] ?? request.status}</span>
+        <span className="block text-slate-600">{request.email_sent_at ? `Email sent ${formatMoment(request.email_sent_at)}` : "Email not sent"}</span>
+      </>
+    ) : <span className="text-slate-600">No request yet</span>,
+  },
+];
 
 export default function GapReportView() {
   const canEdit = canEditRota(useAuth().user?.role);
-  const [days, setDays] = useState<number>(14);
-  const { data, isLoading, isError, error } = useGapReport(days);
-  const { data: coverRequests } = useCoverRequests();
-  const [coverOpen, setCoverOpen] = useState<boolean>(false);
-  const [gapShift, setGapShift] = useState<GapShift | null>(null);
-  
-  const gaps: any[] = data?.data?.gaps || data?.gaps || [];
-  const coverRequestsData: any[] = coverRequests?.data?.requests || [];
-  const openCoverRequests = Array.isArray(coverRequestsData) ? coverRequestsData.filter(req => req.status === 'open') : [];
+  const [period, setPeriod] = useState<GapWindow>("14d");
+  const [opsManager, setOpsManager] = useState("");
+  const [reason, setReason] = useState("");
+  const [target, setTarget] = useState<CoverTarget | null>(null);
 
-  const urgentCount = gaps.filter((g) => g.urgent).length;
+  const [changing, setChanging] = useState<GapToChange | null>(null);
 
-  // Status configuration for visual indicators
-  const getStatusConfig = (status: string) => {
-    const configs: Record<string, { bg: string, text: string, label: string, icon: string }> = {
-      working: { bg: 'bg-blue-50', text: 'text-blue-700', label: 'Working', icon: '📋' },
-      annual_leave: { bg: 'bg-green-50', text: 'text-green-700', label: 'Annual Leave', icon: '🏖️' },
-      sick: { bg: 'bg-red-50', text: 'text-red-700', label: 'Sick', icon: '🤒' },
-      cppe_training: { bg: 'bg-purple-50', text: 'text-purple-700', label: 'CPPE', icon: '🎓' },
-      cover: { bg: 'bg-yellow-50', text: 'text-yellow-700', label: 'Cover', icon: '👥' },
-      gap: { bg: 'bg-orange-50', text: 'text-orange-700', label: 'Gap', icon: '⚠️' },
-      cancelled: { bg: 'bg-slate-50', text: 'text-slate-700', label: 'Cancelled', icon: '❌' }
-    };
-    return configs[status] || configs.gap;
+  const query = useGapTracker({ window: period, ...(opsManager && { ops_manager: opsManager }), ...(reason && { reason }) });
+  const { data } = query;
+  const months = data ? groupGapsByMonth(data.gaps, data.by_month) : [];
+
+  const actions = (gap: RotaGap) => {
+    if (!gap.can_edit) return null;
+    const change = gapToChange(gap);
+    const name = `${gap.practice_name || "this gap"} on ${formatDay(gap.date)}`;
+    return (
+      <div className="flex flex-wrap gap-2 xl:flex-col">
+        <Button className={`flex-1 whitespace-nowrap sm:flex-none ${TOUCH}`} onClick={() => setTarget(targetOfGap(gap))} aria-label={`Find cover for ${name}`}>
+          <UserPlus size={16} aria-hidden /> Find cover
+        </Button>
+        {change && (
+          <Button variant="outline" className={`flex-1 whitespace-nowrap sm:flex-none ${TOUCH}`} onClick={() => setChanging(change)} aria-label={`Change the gap at ${name}`}>
+            <Pencil size={16} aria-hidden /> Change
+          </Button>
+        )}
+      </div>
+    );
   };
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
-      {/* Header with CPS Requirements Summary */}
-      <div className="px-6 py-5 border-b border-slate-100">
-        <div className="flex items-center justify-between gap-4 flex-wrap">
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 flex items-center justify-center shadow-md">
-                <AlertTriangle size={18} className="text-white" />
-              </div>
-              <div>
-                <div className="text-lg font-bold text-slate-800">Gap Report</div>
-                <div className="text-xs text-slate-500 mt-0.5">Unfilled shifts in next {days} days</div>
-              </div>
-            </div>
-            {!isLoading && urgentCount > 0 && (
-              <div className="flex items-center gap-1.5 rounded-full bg-red-100 px-3 py-1.5 border border-red-200">
-                <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-                <span className="text-xs font-semibold text-red-700">{urgentCount} urgent</span>
-              </div>
-            )}
-            {openCoverRequests.length > 0 && (
-              <div className="flex items-center gap-1.5 rounded-full bg-blue-100 px-3 py-1.5 border border-blue-200">
-                <span className="h-2 w-2 rounded-full bg-blue-500" />
-                <span className="text-xs font-semibold text-blue-700">{openCoverRequests.length} requests</span>
-              </div>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-500 font-medium">Show next</span>
-            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
-              {[7, 14, 30, 60].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => setDays(d)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-all duration-200 hover:scale-105 ${
-                    days === d
-                      ? "bg-white text-slate-900 shadow-sm border border-slate-300"
-                      : "text-slate-500 hover:text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {d}d
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+    <section aria-labelledby="gap-tracker-title" className="space-y-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+      <div>
+        <h2 id="gap-tracker-title" className="text-lg font-bold text-slate-900">Rota gap tracker</h2>
+        <p className="text-sm text-slate-600">Shifts that nobody is booked for yet, month by month.</p>
       </div>
 
-      {openCoverRequests.length > 0 && (
-        <div className="px-5 py-4 bg-blue-50 border-b border-blue-200">
-          <h3 className="text-sm font-semibold text-blue-900 mb-3">Open Cover Requests</h3>
-          <div className="space-y-2">
-            {openCoverRequests.slice(0, 5).map((req) => (
-              <div key={req.id} className="flex items-center justify-between bg-white p-3 rounded-lg border border-blue-200">
-                <div className="flex-1">
-                  <div className="text-xs font-medium text-blue-800">
-                    {req.practice_name} - {String(req.date || "").slice(0, 10)}
-                  </div>
-                  <div className="text-xs text-blue-600">
-                    {req.hours_needed}h needed
-                  </div>
-                </div>
-                {canEdit && <button
-                  type="button"
-                  onClick={() => {
-                    setGapShift({
-                      id: req.shift_id || req.gap_id,
-                      practice_id: req.practice_id,
-                      date: req.date,
-                      start_time: req.start_time,
-                      end_time: req.end_time,
-                      hours_to_cover: req.hours_needed
-                    });
-                    setCoverOpen(true);
-                  }}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
-                >
-                  Assign Cover
-                </button>}
-              </div>
-            ))}
-            {openCoverRequests.length > 5 && (
-              <div className="text-xs text-blue-600 text-center">
-                +{openCoverRequests.length - 5} more requests
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      <div className="px-5 py-4">
-        {isLoading ? (
-          <div className="flex items-center justify-center h-48 text-sm text-slate-400">
-            <svg className="h-4 w-4 animate-spin mr-2" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"/>
-            </svg>
-            Loading gaps…
-          </div>
-        ) : isError ? (
-          <div className="p-6 text-sm text-red-600">{String((error as any)?.message || "Failed")}</div>
-        ) : gaps.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-48 text-slate-400">
-            <svg className="h-10 w-10 mb-3 text-slate-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <p className="text-sm font-medium text-slate-600">No gaps in next {days} days</p>
-            <p className="text-xs text-slate-400 mt-1">All shifts are covered</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-sm">
-              <thead>
-                <tr className="bg-slate-50 border-b border-slate-200">
-                  <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Date</th>
-                  <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Practice</th>
-                  <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Hours</th>
-                  <th className="text-left px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Priority</th>
-                  <th className="text-right px-5 py-3 text-xs font-semibold text-slate-500 uppercase tracking-wider">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {gaps.map((g: any) => (
-                  <tr key={g.id} className="group hover:bg-slate-50 transition-colors">
-                    <td className="px-5 py-3 text-sm text-slate-800 font-medium">
-                      {String(g.date || "").slice(0, 10)}
-                    </td>
-                    <td className="px-5 py-3 text-sm text-slate-600">{String(g.practice_id || "—")}</td>
-                    <td className="px-5 py-3 text-sm text-slate-600">{g.hours != null ? `${g.hours}h` : "—"}</td>
-                    <td className="px-5 py-3">
-                      {g.urgent ? (
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-red-100 px-2.5 py-1 text-xs font-semibold text-red-700">
-                          <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
-                          Urgent
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-500">
-                          Normal
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-5 py-3 text-right">
-                      {canEdit && <button
-                        type="button"
-                        onClick={() => { setGapShift(g); setCoverOpen(true); }}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-blue-700 hover:shadow active:scale-95 group-hover:shadow-md"
-                      >
-                        <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                        </svg>
-                        Assign cover
-                      </button>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <FilterSelect label="Period" value={period} onChange={(value) => setPeriod(value as GapWindow)}>{labelOptions(GAP_WINDOWS)}</FilterSelect>
+        <OpsManagerSelect value={opsManager} onChange={setOpsManager} managers={data?.ops_managers ?? []} />
+        <FilterSelect label="Reason" value={reason} onChange={setReason}>
+          <option value="">All reasons</option>
+          {labelOptions(REASON_LABELS)}
+        </FilterSelect>
       </div>
 
-      {gapShift && (
-        <CoverBookingModal
-          key={gapShift.id}
-          open={coverOpen}
-          onClose={() => {
-            setCoverOpen(false);
-            setGapShift(null);
-          }}
-          gapShift={gapShift}
-        />
+      {query.isPending && <Loading text="Loading gaps" />}
+      {query.isError && <QueryError query={query} text="The gaps could not be loaded." />}
+
+      {data && (
+        <>
+          <p role="status" className="text-sm font-semibold text-slate-700">
+            {query.isPlaceholderData ? "Updating the list" : `${count(data.total, "gap")} found`}
+          </p>
+
+          <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-5">
+            <StatTile label={<span className="font-bold text-red-800">Within 48 hours</span>} value={data.urgent} className="col-span-2 border-red-300 bg-red-50 lg:col-span-1" />
+            {BANDS.map((band) => <StatTile key={band} label={<BandBadge band={band} />} value={data.by_band[band] ?? 0} />)}
+          </dl>
+
+          {months.length === 0 && <EmptyState icon={CheckCircle2} title="No gaps for this period and these filters" />}
+
+          {months.map(({ month, total, hours, gaps }) => (
+            <section key={month} aria-labelledby={`gaps-${month}`} className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <h3 id={`gaps-${month}`} className="text-base font-bold text-slate-900">{formatMonth(month)}</h3>
+                <p className="text-sm text-slate-600">{count(total, "gap")}, {formatHours(hours)}</p>
+              </div>
+              <CoverTable caption={`Gaps in ${formatMonth(month)}`} columns={COLUMNS} rows={gaps} rowKey={(gap) => gap.gap_id} action={canEdit ? actions : undefined} />
+            </section>
+          ))}
+        </>
       )}
-    </div>
+
+      <CoverBookingModal open={!!target} onClose={() => setTarget(null)} gap={target} />
+      {changing && <GapChangeDialog gap={changing} onClose={() => setChanging(null)} />}
+    </section>
   );
 }

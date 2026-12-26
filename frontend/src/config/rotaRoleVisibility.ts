@@ -6,8 +6,8 @@
  *
  *   super_admin         → everything, and the only role that deletes past shifts.
  *   ops_manager         → views all; generates, edits, sends their own clients' rota.
- *   workforce           → views all; edits shifts, fills cover.
- *   director / finance  → read only.
+ *   workforce           → views all; edits shifts, fills cover, confirms the rota.
+ *   director            → read only. finance → read only, without the gap screens and the daily breakdown.
  *   compliance_training → no access. clinician → own rota, in the clinician portal.
  */
 const norm = (role?: string): string => {
@@ -18,12 +18,27 @@ const norm = (role?: string): string => {
 /** For the route guard, which compares role names as they are. */
 export const ROTA_VIEW_ROLES = ["super_admin", "ops_manager", "workforce", "workforce_manager", "director", "finance"];
 
+/** The same for the daily breakdown page. */
+export const ROTA_GAP_ROLES = ROTA_VIEW_ROLES.filter((role) => role !== "finance");
+
 /** Create and edit shifts, and book cover. */
 export const canEditRota = (role?: string): boolean => ["super_admin", "ops_manager", "workforce"].includes(norm(role));
 
 export const canGenerateRota = (role?: string): boolean => ["super_admin", "ops_manager"].includes(norm(role));
 
 export const canSendRota = canGenerateRota;
+
+/** Both people confirm: the Workforce VA and the ops manager (pt13). */
+export const canConfirmRota = canEditRota;
+
+/** The date the rota is sent on. ASSUMPTION: an admin setting, until Module 14 has the settings screen. */
+export const canSetSendDate = (role?: string): boolean => norm(role) === "super_admin";
+
+/** Rota Gap Tracker, Cover Tracker and cover gap dashboard (ROT 08): not for finance. */
+export const canViewGaps = (role?: string): boolean => ["super_admin", "ops_manager", "workforce", "director"].includes(norm(role));
+
+/** The daily breakdown shows names with leave and sickness (pt14). */
+export const canViewBreakdown = canViewGaps;
 
 /** `date` and `today` are YYYY-MM-DD; today is the UK date, as on the server. */
 export const canDeleteShift = (role: string | undefined, date: string, today: string = londonToday()): boolean =>

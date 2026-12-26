@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient, UseQueryResult, UseMutationResult, keepPreviousData } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, QueryClient, UseQueryResult, UseMutationResult, keepPreviousData } from "@tanstack/react-query";
 import { rotaService } from "../services/api/rotaService";
 import { QK } from "../lib/queryKeys";
 
@@ -8,6 +8,14 @@ const keyRota = (id: string | number) => (QK.ROTA ? QK.ROTA(id) : ["rota", "shif
 const keyCompliance = (id: string | number) => ["rota", "compliance", id];
 const keyRestricted = (clinicianId: string | number, practiceId: string | number) => ["rota", "restricted", clinicianId, practiceId];
 const unwrap = (response: any) => response.data?.data ?? response.data;
+
+/** What is on screen is out of date when somebody else changed it first: the server then answers 404 or 409. */
+const refreshAfterConflict = (qc: QueryClient, err: any) => {
+  if ([404, 409].includes(err?.response?.status)) qc.invalidateQueries({ queryKey: ["rota"] });
+};
+
+/** Gaps and cover also change without this user: by the job, by approved leave and by other people. */
+const GAPS_STALE_AFTER = 1000 * 30;
 
 export interface RotaParams {
   month?: number | string;
@@ -131,11 +139,12 @@ export const useClinicianTimesheet = (clinicianId: string | number, month: numbe
     enabled: !!clinicianId && !!month && !!year,
   });
 
-export const useRota = (id: string | number): UseQueryResult<RotaShift, Error> =>
-  useQuery({
+export const useRota = (id: string | number, options: any = {}): UseQueryResult<RotaShift, Error> =>
+  useQuery<RotaShift, Error>({
     queryKey: keyRota(id),
     queryFn: () => rotaService.getRotaById(id).then((r: any) => r.data),
     enabled: !!id,
+    ...options,
   });
 
 export const useClinicianRota = (clinicianId: string | number, month: number | string, year: number | string, params: any = {}): UseQueryResult<any, Error> =>
@@ -152,6 +161,240 @@ export const useGapReport = (days: number = 14): UseQueryResult<any, Error> =>
     queryKey: QK.ROTA_GAPS ? QK.ROTA_GAPS({ days }) : ["rota", "gaps", { days }],
     queryFn: () => rotaService.getGapReport(days).then((r: any) => r.data),
   });
+
+/* ─── Gaps and cover (ROT 08 to ROT 11) ──────────────────────────────────── */
+
+export type GapWindow = "14d" | "28d" | "2m" | "3m" | "6m";
+export type CoverWindow = "1m" | "6w" | "2m" | "3m";
+
+export interface RotaGap {
+  /** What the booking of cover is sent with: the id of the gap's shift, or of the gap when it has no shift. */
+  id: string;
+  gap_id: string;
+  shift_id: string | null;
+  date: string;
+  start_time: string | null;
+  end_time: string | null;
+  hours: number | null;
+  practice_id: string;
+  practice_name: string | null;
+  client_id: string | null;
+  client_name: string | null;
+  clinical_system: string | null;
+  reason: "approved_leave" | "sick" | "vacancy";
+  /** Who is off; null for a vacancy. */
+  clinician_name: string | null;
+  urgency_band: "red" | "amber" | "yellow" | "grey";
+  hours_until: number;
+  within_48h: boolean;
+  urgency: "critical" | "urgent" | "normal";
+  responsible_ops_manager: string | null;
+  responsible_ops_manager_name: string;
+  /** Null for a gap that somebody raised by hand, without a shift or a base pattern. */
+  base_pattern_id?: string | null;
+  cover_request: { id: string; status: string; email_sent_at: string | null; experience_options: string[] } | null;
+  /** False for an ops manager on a client of somebody else. */
+  can_edit: boolean;
+}
+
+export interface GapTracker {
+  from: string; to: string; total: number;
+  /** Within 48 hours, and within 24 hours. */
+  urgent: number; critical: number;
+  by_band: Record<RotaGap["urgency_band"], number>;
+  by_month: { month: string; total: number; hours: number }[];
+  ops_managers: { id: string; name: string }[];
+  gaps: RotaGap[];
+}
+
+export const useGapTracker = (params: { window: GapWindow; ops_manager?: string; reason?: string }, options: any = {}): UseQueryResult<GapTracker, Error> =>
+  useQuery<GapTracker, Error>({
+    placeholderData: keepPreviousData,
+    queryKey: ["rota", "gaps", params],
+    queryFn: () => rotaService.getGapTracker(params).then(unwrap),
+    staleTime: GAPS_STALE_AFTER,
+    ...options,
+  });
+
+export interface CoverRequestRow {
+  id: string; gap_id: string; shift_id: string | null; base_pattern_id?: string | null; status: string;
+  raised_at: string; email_sent_at: string | null; experience_options: string[];
+  date: string; start_time: string | null; end_time: string | null; hours_needed: number | null;
+  practice_id: string; practice_name: string | null; clinical_system: string | null; reason: RotaGap["reason"];
+  responsible_ops_manager_name: string;
+  hours_until: number;
+  /** ROT 09: still open 24 hours before the shift. */
+  unfilled_alert: boolean;
+  filled_by_name: string | null; filled_at: string | null;
+  can_edit: boolean;
+}
+
+export interface CoverTracker { status: string; total: number; alerts: number; experience_choices: string[]; requests: CoverRequestRow[] }
+
+/** Requests for shifts from today on; status is open, filled, cancelled or all. */
+export const useCoverTracker = (params: { status?: string } = {}, options: any = {}): UseQueryResult<CoverTracker, Error> =>
+  useQuery<CoverTracker, Error>({
+    placeholderData: keepPreviousData,
+    queryKey: ["rota", "cover-requests", "tracker", params],
+    queryFn: () => rotaService.getCoverTracker(params).then(unwrap),
+    staleTime: GAPS_STALE_AFTER,
+    ...options,
+  });
+
+export const useSetExperienceOptions = (options: any = {}): UseMutationResult<any, Error, { id: string; experience_options: string[] }> => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, experience_options }) => rotaService.setExperienceOptions(id, experience_options).then(unwrap),
+    onSuccess: (...args: any[]) => {
+      qc.invalidateQueries({ queryKey: ["rota", "cover-requests"] });
+      options.onSuccess?.(...args);
+    },
+    onError: options.onError,
+  });
+};
+
+/** Closes a cover request that is not needed any more, or opens it again. */
+export const useSetCoverStatus = (options: any = {}): UseMutationResult<any, Error, { id: string; status: "open" | "cancelled" }> => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, status }) => rotaService.setCoverStatus(id, status).then((r: any) => r.data),
+    onSuccess: (...args: any[]) => {
+      qc.invalidateQueries({ queryKey: ["rota"] });
+      options.onSuccess?.(...args);
+    },
+    onError: (err: Error, vars: any, ctx: any) => {
+      refreshAfterConflict(qc, err);
+      options.onError?.(err, vars, ctx);
+    },
+  });
+};
+
+export interface CoverFigures {
+  hours_needed: number; hours_filled: number; hours_not_filled: number;
+  /** Null when no hours are needed. */
+  percent_covered: number | null; percent_not_covered: number | null;
+  slots: number; slots_filled: number; open_gaps: number;
+  /** Part of hours_not_filled: slots of a month for which no rota has been generated yet. */
+  hours_not_generated: number;
+}
+
+export interface CoverDashboard extends CoverFigures {
+  from: string; to: string;
+  by_ops_manager: (CoverFigures & { id: string | null; name: string })[];
+  by_reason: Record<RotaGap["reason"], { gaps: number; hours: number }>;
+  ops_managers: { id: string; name: string }[];
+}
+
+/** `ops_manager` is an id or "unassigned". A month and year take the place of the window. */
+export const useCoverDashboard = (params: { window?: CoverWindow; month?: number; year?: number; ops_manager?: string }): UseQueryResult<CoverDashboard, Error> =>
+  useQuery({
+    placeholderData: keepPreviousData,
+    queryKey: ["rota", "cover-dashboard", params],
+    queryFn: () => rotaService.getCoverDashboard(params).then(unwrap),
+    staleTime: GAPS_STALE_AFTER,
+  });
+
+export interface GapClinician {
+  id: string; fullName: string; clinicianType: string;
+  /** False when the pre-start checklist is incomplete: the booking can only be saved as provisional. */
+  can_confirm: boolean; missing: string[];
+  worked_here_before: boolean;
+}
+
+export interface GapClinicianFilters { available_only?: boolean; system?: string; type?: string; cppe?: string; workstream?: string; competency?: string }
+
+/** Clinicians who can cover the gap. Restricted clinicians and people who work or are off at that time are left out. */
+export const useGapClinicians = (
+  gapId: string | null, filters: GapClinicianFilters
+): UseQueryResult<{ clinicians: GapClinician[]; total: number }, Error> =>
+  useQuery({
+    placeholderData: keepPreviousData,
+    queryKey: ["rota", "gap-clinicians", gapId, filters],
+    queryFn: () => rotaService.getGapClinicians(gapId!, filters as Record<string, unknown>).then(unwrap),
+    enabled: !!gapId,
+  });
+
+/* ─── Daily breakdown (ROT 02) ───────────────────────────────────────────── */
+
+export interface Absence { clinician_id: string; clinician_name: string; practices: { id: string; name: string | null }[] }
+export interface DailyBreakdown {
+  date: string;
+  counts: { annual_leave: number; sick: number; cppe_training: number };
+  annual_leave: Absence[]; sick: Absence[]; cppe_training: Absence[];
+}
+
+export const useDailyBreakdown = (date: string, options: any = {}): UseQueryResult<DailyBreakdown, Error> =>
+  useQuery<DailyBreakdown, Error>({
+    placeholderData: keepPreviousData,
+    queryKey: ["rota", "daily-breakdown", date],
+    queryFn: () => rotaService.getDailyBreakdown(date).then(unwrap),
+    ...options,
+  });
+
+/* ─── Confirm and send (ROT 03) ──────────────────────────────────────────── */
+
+export interface MonthClient {
+  client_id: string; client_type: "PCN" | "Practice"; client_name: string;
+  shifts: number; provisional_shifts: number;
+  workforce_confirmed_at: string | null; workforce_confirmed_by_name: string | null;
+  ops_confirmed_at: string | null; ops_confirmed_by_name: string | null;
+  /** That side confirmed, but the rota was changed after it: it has to confirm again. */
+  workforce_changed_since: boolean; ops_changed_since: boolean;
+  is_confirmed: boolean;
+  responsible_ops_manager_name: string;
+  has_contacts: boolean;
+  /** Only for the roles that send. */
+  contact_emails?: string[];
+  /** Newest first. */
+  sends: { id: string; sent_at: string; sent_by_name: string | null; sent_by_type: "user" | "job"; recipient_emails?: string[]; is_update: boolean }[];
+  /** Null when it is not known what the client was sent. */
+  changed_since_send: boolean | null;
+  can_edit: boolean;
+}
+
+export interface MonthStatus {
+  month: number; year: number;
+  /** The day of each month on which the rota of the next month is sent. */
+  send_day: number | null;
+  /** The day the job sends this month's rota; null when no send day is set, or when that date had passed when it was. */
+  send_date: string | null;
+  clients: MonthClient[];
+}
+
+export const useMonthStatus = (month: number, year: number): UseQueryResult<MonthStatus, Error> =>
+  useQuery({
+    placeholderData: keepPreviousData,
+    queryKey: ["rota", "month-status", month, year],
+    queryFn: () => rotaService.getMonthStatus(month, year).then(unwrap),
+  });
+
+/** `by` is only for a super_admin, who says whether they confirm for "ops" or "workforce". */
+export const useConfirmRota = (options: any = {}): UseMutationResult<any, Error, { client_id: string; month: number; year: number; by?: "ops" | "workforce" }> => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data) => rotaService.confirmRota(data).then((r: any) => r.data),
+    onSuccess: (...args: any[]) => {
+      qc.invalidateQueries({ queryKey: ["rota"] });
+      options.onSuccess?.(...args);
+    },
+    onError: options.onError,
+  });
+};
+
+export const useRotaSettings = (options: any = {}): UseQueryResult<{ send_day: number | null }, Error> =>
+  useQuery<{ send_day: number | null }, Error>({ queryKey: ["rota", "settings"], queryFn: () => rotaService.getRotaSettings().then(unwrap), ...options });
+
+export const useSaveRotaSettings = (options: any = {}): UseMutationResult<any, Error, number | null> => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (sendDay: number | null) => rotaService.saveRotaSettings(sendDay).then((r: any) => r.data),
+    onSuccess: (...args: any[]) => {
+      qc.invalidateQueries({ queryKey: ["rota"] });
+      options.onSuccess?.(...args);
+    },
+    onError: options.onError,
+  });
+};
 
 export const useCoverRequests = (params: any = {}): UseQueryResult<any, Error> =>
   useQuery({
@@ -227,6 +470,7 @@ export const useUpdateRota = (options: any = {}): UseMutationResult<any, Error, 
       options.onSuccess?.(result, { id }, ctx);
     },
     onError: (err: Error, vars: any, ctx: any) => {
+      refreshAfterConflict(qc, err);
       options.onError?.(err, vars, ctx);
     },
   });
@@ -260,6 +504,7 @@ export const useDeleteRota = (options: any = {}): UseMutationResult<any, Error, 
       options.onSuccess?.(_result, id, ctx);
     },
     onError: (err: Error, vars: any, ctx: any) => {
+      refreshAfterConflict(qc, err);
       options.onError?.(err, vars, ctx);
     },
   });
@@ -275,6 +520,7 @@ export const useAssignCover = (options: any = {}): UseMutationResult<any, Error,
       options.onSuccess?.(result, vars, ctx);
     },
     onError: (err: Error, vars: any, ctx: any) => {
+      refreshAfterConflict(qc, err);
       options.onError?.(err, vars, ctx);
     },
   });
@@ -310,6 +556,7 @@ export const useSendRotaToClient = (options: any = {}): UseMutationResult<any, E
       options.onSuccess?.(result, vars, ctx);
     },
     onError: (err: Error, vars: any, ctx: any) => {
+      refreshAfterConflict(qc, err);
       options.onError?.(err, vars, ctx);
     },
   });

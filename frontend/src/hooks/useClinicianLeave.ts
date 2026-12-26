@@ -27,6 +27,7 @@ export const useAddLeave = (id: string): UseMutationResult<LeaveData, Error, Par
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: QK.CLINICIAN_LEAVE(id) });
       qc.invalidateQueries({ queryKey: QK.CLINICIAN(id) });
+      qc.invalidateQueries({ queryKey: ["rota"] }); // leave turns shifts into gaps
       qc.invalidateQueries({ queryKey: QK.CLINICIANS });
     },
   });
@@ -40,6 +41,7 @@ export const useUpdateLeave = (id: string): UseMutationResult<LeaveData, Error, 
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: QK.CLINICIAN_LEAVE(id) });
       qc.invalidateQueries({ queryKey: QK.CLINICIAN(id) });
+      qc.invalidateQueries({ queryKey: ["rota"] }); // leave turns shifts into gaps
     },
   });
 };
@@ -52,6 +54,7 @@ export const useDeleteLeave = (id: string): UseMutationResult<any, Error, string
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: QK.CLINICIAN_LEAVE(id) });
       qc.invalidateQueries({ queryKey: QK.CLINICIAN(id) });
+      qc.invalidateQueries({ queryKey: ["rota"] }); // leave turns shifts into gaps
     },
   });
 };

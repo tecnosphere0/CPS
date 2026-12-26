@@ -1,5 +1,5 @@
 import { lazy, Suspense, ReactNode } from "react";
-import { ROTA_VIEW_ROLES } from "../config/rotaRoleVisibility";
+import { ROTA_GAP_ROLES, ROTA_VIEW_ROLES } from "../config/rotaRoleVisibility";
 import { Routes, Route, Navigate } from "react-router-dom";
 import ProtectedRoute from "../components/ProtectedRoute";
 import { FINANCE_DASHBOARD_ROLES } from "../data/sidebarConfig";
@@ -73,6 +73,7 @@ const ClinicianCertificatesPage = lazy(() => import("../pages/clinician/Clinicia
 
 // ── Module 5 — Rota Management
 const RotaPage = lazy(() => import("../pages/super-admin/RotaManagement/RotaPage"));
+const DailyBreakdownPage = lazy(() => import("../pages/super-admin/RotaManagement/DailyBreakdownPage"));
 
 //  NEW — Timesheet Queue + Detail (admin approval flow)
 const TimesheetQueuePage = lazy(() => import("../pages/super-admin/RotaManagement/TimesheetQueuePage"));
@@ -164,6 +165,8 @@ const AppRouter = () => (
       element={<P roles={["super_admin", "director", "ops_manager", "finance"]}><MeetingsTrackerPage /></P>} />
 
     {/* ── Notifications (CLI 13) — admin-audience alerts (e.g. HubSpot sync failure) ── */}
+    <Route path="/dashboard/notifications"
+      element={<P roles={["super_admin", "director", "ops_manager", "workforce", "workforce_manager"]}><NotificationsPage /></P>} />
     <Route path="/dashboard/super-admin/notifications"
       element={<P roles={["super_admin", "director", "ops_manager"]}><NotificationsPage /></P>} />
 
@@ -214,11 +217,13 @@ const AppRouter = () => (
 
     {/* Legacy sidebar aliases → working routes */}
     <Route path="/dashboard/timesheets" element={<Navigate to="/dashboard/super-admin/timesheets" replace />} />
-    <Route path="/dashboard/cover" element={<Navigate to="/dashboard/rota-gaps" replace />} />
+    <Route path="/dashboard/cover" element={<Navigate to="/dashboard/rota?tab=cover" replace />} />
 
     {/* ── Module 5 — Rota Management ───────────────────── */}
     <Route path="/dashboard/rota"
       element={<P roles={ROTA_VIEW_ROLES}><RotaPage /></P>} />
+    <Route path="/dashboard/rota/daily"
+      element={<P roles={ROTA_GAP_ROLES}><DailyBreakdownPage /></P>} />
     <Route path="/dashboard/rota-gaps"
       element={<Navigate to="/dashboard/rota?tab=gaps" replace />} />
 
