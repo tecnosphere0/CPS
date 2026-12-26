@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient, UseQueryResult, UseMutationResult } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient, UseQueryResult, UseMutationResult } from "@tanstack/react-query";
 import { clinicianService } from "../services/api";
 import { QK } from "../lib/queryKeys";
 import type { BulkDraft, PlannedRow } from "../lib/complianceBulk";
+import { activeFilters, NO_FILTERS, type ComplianceFilters } from "../lib/complianceOverview";
 
 export interface ComplianceData {
   [key: string]: any;
@@ -43,13 +44,46 @@ export const useApproveClinicianDoc = (id: string) =>
 export const useRejectClinicianDoc = (id: string) =>
   useComplianceMutation<{ docId: string; reason: string }>(id, ({ docId, reason }) => clinicianService.rejectComplianceDoc(id, docId, reason));
 
-/* ── Bulk upload (CMP 03) and the chase list (CMP 12) ── */
-/** The active clinicians, each with their percentage. */
-export const useComplianceClinicians = (): UseQueryResult<any[], Error> =>
-  useQuery<any[], Error>({
-    queryKey: QK.COMPLIANCE_CLINICIANS,
-    queryFn:  () => clinicianService.getComplianceClinicians().then((r: { data: any }) => r.data.clinicians),
+/* ── Overview, expiry view and report (CMP 09), and the uploads to review ── */
+interface Named { _id: string; name: string }
+export interface ComplianceListRow {
+  _id: string; fullName: string; clinicianType: string; opsLeadName: string; percentage: number; required: number; valid: number;
+  /** Only when the list is filtered by a document. */
+  document?: { name: string; status: string; expiring: boolean; expiryDate: string | null };
+}
+export interface ReportRow extends ComplianceListRow { shortfalls: Array<{ document: string; status: string; expiryDate: string | null }> }
+export interface ComplianceReport {
+  asOf: string; filters: Record<string, string | null>; overallPercentage: number;
+  totalClinicians: number; fullyCompliantCount: number; notCompliantCount: number; fullyCompliant: ReportRow[]; notCompliant: ReportRow[];
+}
+interface AboutClinician { clinicianId: string; clinicianName: string; clinicianType: string; opsLeadName: string; document: string; expiryDate: string | null }
+export interface ExpiringDocument extends AboutClinician { catalogueId: string; daysLeft: number }
+export interface WaitingDocument extends AboutClinician { docId: string; certificate: string | null; uploadedAt: string }
+
+export const useComplianceFilterOptions = () =>
+  useQuery<{ opsManagers: Named[]; clients: Named[]; clinicianTypes: string[]; documents: Named[] }, Error>({
+    queryKey: QK.COMPLIANCE_FILTERS,
+    queryFn:  () => clinicianService.getComplianceFilters().then((r) => r.data),
   });
+
+/** What is on screen stays there while the answer for other filters is on its way. */
+const useFiltered = <T>(key: (filters: object) => readonly unknown[], fetch: (filters: Partial<ComplianceFilters>) => Promise<{ data: any }>, pick: (data: any) => T, filters: ComplianceFilters) => {
+  const set = activeFilters(filters);
+  return useQuery<T, Error>({ queryKey: key(set), queryFn: () => fetch(set).then((r) => pick(r.data)), placeholderData: keepPreviousData });
+};
+
+export const useComplianceList = (filters: ComplianceFilters) =>
+  useFiltered<ComplianceListRow[]>(QK.COMPLIANCE_LIST, clinicianService.getComplianceList, (d) => d.clinicians, filters);
+export const useComplianceExpiry = (filters: ComplianceFilters) =>
+  useFiltered<Array<{ key: string; documents: ExpiringDocument[] }>>(QK.COMPLIANCE_EXPIRY, clinicianService.getComplianceExpiry, (d) => d.bands, filters);
+export const useComplianceReport = (filters: ComplianceFilters) =>
+  useFiltered<ComplianceReport>(QK.COMPLIANCE_REPORT, clinicianService.getComplianceReport, (d) => d, filters);
+export const useReviewQueue = (filters: ComplianceFilters) =>
+  useFiltered<WaitingDocument[]>(QK.COMPLIANCE_REVIEW_QUEUE, clinicianService.getReviewQueue, (d) => d.documents, filters);
+
+/* ── Bulk upload (CMP 03) and the chase list (CMP 12) ── */
+/** The current clinicians, each with their percentage. */
+export const useComplianceClinicians = () => useComplianceList(NO_FILTERS);
 
 export interface ChasedDocument {
   docId: string; catalogueId: string; document: string; status: string; expiryDate: string | null;

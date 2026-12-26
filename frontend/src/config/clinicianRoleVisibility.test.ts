@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { visibleTabsForRole, canSeeLeaveBalance, isLaterModuleTab, LATER_MODULE_TAB_IDS, canSeeCoverSearch, canSeeCombinedLeaveBalance, canSetOwnAvailability, canManageCompliance } from "./clinicianRoleVisibility";
+import { visibleTabsForRole, canSeeLeaveBalance, isLaterModuleTab, LATER_MODULE_TAB_IDS, canSeeCoverSearch, canSeeCombinedLeaveBalance, canSetOwnAvailability, canManageCompliance, COMPLIANCE_VIEW_ROLES } from "./clinicianRoleVisibility";
+import { sidebarConfig } from "../data/sidebarConfig";
 
 const RENDERED = ["basic", "compliance", "history", "projects", "calendar", "supervision", "cppe", "onboarding", "scope"];
 
@@ -39,6 +40,13 @@ describe("clinician role-based tab visibility (§10 pt5/pt6 flagged defaults)", 
   it("Module 06 — only super_admin and compliance_training manage compliance", () => {
     for (const r of ["super_admin", "compliance_training"]) expect(canManageCompliance(r)).toBe(true);
     for (const r of ["director", "ops_manager", "workforce", "finance", "clinician", undefined]) expect(canManageCompliance(r)).toBe(false);
+  });
+
+  it("Module 06 — finance and clinicians do not get the compliance overview; everyone who does has it in the menu", () => {
+    for (const r of ["finance", "clinician"]) expect(COMPLIANCE_VIEW_ROLES).not.toContain(r);
+    const inMenu = (role: string) => sidebarConfig[role].flatMap((s) => s.items).some((i) => i.path === "/dashboard/compliance");
+    for (const r of COMPLIANCE_VIEW_ROLES) expect([r, inMenu(r)]).toEqual([r, true]);
+    for (const r of ["finance", "clinician"]) expect([r, inMenu(r)]).toEqual([r, false]);
   });
 
   it("later-module tabs are flagged (empty state until their module ships)", () => {

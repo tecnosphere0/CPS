@@ -2,6 +2,7 @@ import apiClient from "./client";
 import { AxiosResponse } from "axios";
 import { upload as vercelBlobUpload } from "@vercel/blob/client";
 import type { BulkDraft } from "../../lib/complianceBulk";
+import type { ComplianceFilters } from "../../lib/complianceOverview";
 
 const base = "/clinicians";
 /** A clinician's compliance documents (Module 06). */
@@ -158,8 +159,21 @@ export const clinicianService = {
   rejectCertificate: (id: string, docId: string, certificateId: string, reason: string): Promise<AxiosResponse> =>
     apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/reject`, { reason }),
 
+  /* ── Overview, expiry view and report (CMP 09), and the uploads to review ── */
+  getComplianceFilters: (): Promise<AxiosResponse> => apiClient.get("/v1/compliance/filters"),
+  getComplianceList: (params: Partial<ComplianceFilters>): Promise<AxiosResponse> => apiClient.get("/v1/compliance/clinicians", { params }),
+  getComplianceExpiry: (params: Partial<ComplianceFilters>): Promise<AxiosResponse> => apiClient.get("/v1/compliance/expiry", { params }),
+  getComplianceReport: (params: Partial<ComplianceFilters>): Promise<AxiosResponse> => apiClient.get("/v1/compliance/report", { params }),
+  getReviewQueue: (params: Partial<ComplianceFilters>): Promise<AxiosResponse> => apiClient.get("/v1/compliance/review-queue", { params }),
+  downloadComplianceReport: async (format: "csv" | "pdf", params: Partial<ComplianceFilters>): Promise<void> => {
+    const { data } = await apiClient.get("/v1/compliance/report/export", { params: { ...params, format }, responseType: "blob" });
+    const url = URL.createObjectURL(data);
+    const link = Object.assign(document.createElement("a"), { href: url, download: `compliance-report.${format}` });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
   /* ── Bulk upload (CMP 03) and the chase list (CMP 12) ── */
-  getComplianceClinicians: (): Promise<AxiosResponse> => apiClient.get("/v1/compliance/clinicians"),
   getComplianceChaseList: (): Promise<AxiosResponse> => apiClient.get("/v1/compliance/chase-list"),
   previewBulkUpload: (drafts: BulkDraft[]): Promise<AxiosResponse> =>
     apiClient.post("/v1/compliance/bulk-upload/preview", { documents: bulkRows(drafts) }),

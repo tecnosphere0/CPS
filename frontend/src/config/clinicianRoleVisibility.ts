@@ -76,6 +76,9 @@ export function canManageCompliance(role: string | undefined): boolean {
   return ["super_admin", "compliance_training", "training"].includes(String(role || "").toLowerCase());
 }
 
+/** Module 06 section 4: the compliance of clinicians on screen. An ops_manager gets their own staff; finance has no access. */
+export const COMPLIANCE_VIEW_ROLES = ["super_admin", "compliance_training", "ops_manager", "workforce", "director"];
+
 export function isLaterModuleTab(id: string): boolean {
   return (LATER_MODULE_TAB_IDS as string[]).includes(id);
 }

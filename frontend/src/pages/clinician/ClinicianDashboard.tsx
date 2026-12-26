@@ -14,7 +14,7 @@ import { LoadingFallback } from "../../components/ui/Spinner";
 import { useAuth } from "../../context/AuthContext";
 import { useMyRota } from "../../hooks/useRota";
 import { usePractices } from "../../hooks/usePractice";
-import { useClinicianCompliance } from "../../hooks/useClinicianCompliance";
+import { MyComplianceCard } from "../../components/compliance/MyComplianceCard";
 import { buildPracticeNameMap, resolvePracticeName } from "../../lib/practiceNames";
 
 /* ── Interfaces ───────────────────────────────────────────── */
@@ -32,10 +32,6 @@ interface Shift {
   surgery_name?: string;
   practice_name?: string;
   surgery?: string;
-}
-
-interface ComplianceDoc {
-  status: string;
 }
 
 interface TypeStyle {
@@ -373,8 +369,6 @@ export default function ClinicianDashboard() {
   const { data: rota, isLoading: rotaLoading, isError: rotaError, error: rotaErr } =
     useMyRota(null, null);
 
-  const { data: complianceData } = useClinicianCompliance(clinicianId);
-
   // Clinicians are 403'd on the management practice-list endpoint; skip the
   // fetch for them. Shift rows already carry practice_name, so names still resolve.
   const isClinician = String(user?.role || "") === "clinician";
@@ -618,65 +612,7 @@ export default function ClinicianDashboard() {
         </div>
       )}
 
-      {/* ── Compliance Summary ─────────────────────────────── */}
-      {(() => {
-        const docs: ComplianceDoc[] = complianceData?.docs || complianceData || [];
-        if (!Array.isArray(docs) || docs.length === 0) return null;
-
-        const missing = docs.filter((d) => d.status === "missing").length;
-        const rejected = docs.filter((d) => d.status === "rejected").length;
-        const pending = docs.filter((d) => d.status === "uploaded").length;
-        const approved = docs.filter((d) => d.status === "approved").length;
-        const needsAction = missing + rejected > 0;
-
-        return (
-          <div
-            className={`rounded-2xl border p-5 sm:p-6 cursor-pointer hover:shadow-md transition-shadow ${
-              needsAction ? "border-red-200 bg-red-50" : "border-slate-200 bg-white"
-            }`}
-            onClick={() => navigate("/portal/clinician/certificates")}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => e.key === "Enter" && navigate("/portal/clinician/certificates")}
-          >
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="font-semibold text-slate-800">My Compliance</h3>
-              <span className="text-slate-400 text-sm">→</span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
-              {missing > 0 && (
-                <div className="flex items-center gap-1.5 text-red-600">
-                  <span className="w-2 h-2 rounded-full bg-red-500" />
-                  {missing} required
-                </div>
-              )}
-              {rejected > 0 && (
-                <div className="flex items-center gap-1.5 text-red-600">
-                  <span className="w-2 h-2 rounded-full bg-red-500" />
-                  {rejected} rejected
-                </div>
-              )}
-              {pending > 0 && (
-                <div className="flex items-center gap-1.5 text-yellow-600">
-                  <span className="w-2 h-2 rounded-full bg-yellow-500" />
-                  {pending} under review
-                </div>
-              )}
-              {approved > 0 && (
-                <div className="flex items-center gap-1.5 text-green-600">
-                  <span className="w-2 h-2 rounded-full bg-green-500" />
-                  {approved} approved
-                </div>
-              )}
-            </div>
-            {needsAction && (
-              <p className="text-xs text-red-500 mt-3 font-medium">
-                Action required — upload missing documents
-              </p>
-            )}
-          </div>
-        );
-      })()}
+      <MyComplianceCard clinicianId={clinicianId} />
 
       {/* ── Quick Action Buttons ──────────────────────────── */}
       <div className="flex flex-col sm:flex-row gap-3">
