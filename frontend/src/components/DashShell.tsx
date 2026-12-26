@@ -13,10 +13,12 @@ interface DashShellProps {
   role: string;
   colorClass: string;
   gradientClass?: string;
-  stats: Stat[];
+  stats?: Stat[];
+  /** Live panels, between the stat cards and the ready block. */
+  children?: React.ReactNode;
 }
 
-const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, stats }) => {
+const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, stats = [], children }) => {
   const { user } = useAuth();
 
   const today = new Date().toLocaleDateString("en-GB", {
@@ -64,7 +66,7 @@ const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, 
       </div>
 
       {/* ── Stat Cards ── */}
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className={`grid grid-cols-2 gap-4 empty:hidden ${stats.length > 2 ? "lg:grid-cols-4" : ""}`}>
         {stats.map((s, i) => (
           <div
             key={i}
@@ -111,13 +113,15 @@ const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, 
 
             {/* Sub-text */}
             {s.sub && (
-              <p className="mt-1 text-xs text-slate-400 leading-snug">
+              <p className="mt-1 text-xs text-slate-500 leading-snug">
                 {s.sub}
               </p>
             )}
           </div>
         ))}
       </div>
+
+      {children}
 
       {/* ── Ready Banner ── */}
       <div
@@ -148,7 +152,7 @@ const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, 
           </p>
         </div>
 
-        <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-slate-400">
+        <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-slate-500">
           <ShieldCheck size={12} className="text-green-500" />
           Role-based access active
         </div>

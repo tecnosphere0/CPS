@@ -9,8 +9,10 @@ import {
   GraduationCap, Search, SlidersHorizontal, X,
   List, LayoutGrid, LucideIcon
 } from "lucide-react";
-import PageHeader from "../../components/shared/PageHeader";
 import { LoadingFallback } from "../../components/ui/Spinner";
+import { Button } from "../../components/ui/Button";
+import ShiftAlerts from "../../components/rota/ShiftAlerts";
+import { isProvisional, shiftStatus as resolveStatus, shiftTimes, ukToday } from "../../components/rota/rotaHome";
 import { useAuth } from "../../context/AuthContext";
 import { useMyRota } from "../../hooks/useRota";
 import { usePractices } from "../../hooks/usePractice";
@@ -21,12 +23,13 @@ import { buildPracticeNameMap, resolvePracticeName } from "../../lib/practiceNam
 interface Shift {
   id?: string;
   status?: string;
+  booking_status?: string;
   shift_type?: string;
   shift_date?: string;
   date?: string;
   expected_hours?: string | number;
-  start_time?: string;
-  end_time?: string;
+  start_time?: string | null;
+  end_time?: string | null;
   hours?: string | number;
   total_hours?: string | number;
   surgery_name?: string;
@@ -53,7 +56,7 @@ const TYPE_STYLE: Record<string, TypeStyle> = {
   cover:         { cell: "bg-blue-50 text-blue-700 border-blue-200",           label: "Cover"        },
   bank_holiday:  { cell: "bg-gray-100 text-gray-600 border-gray-200",         label: "BH"           },
   gap:           { cell: "bg-red-50 text-red-700 border-red-200",              label: "Gap"          },
-  cancelled:     { cell: "bg-gray-50 text-gray-500 border-gray-200",           label: "Cancelled"    },
+  cancelled:     { cell: "bg-gray-50 text-gray-600 border-gray-300",           label: "Cancelled"    },
 };
 
 const DEFAULT_STYLE: TypeStyle = { cell: "bg-slate-50 text-slate-600 border-slate-200", label: "Shift" };
@@ -66,6 +69,7 @@ const TYPE_CHIP: Record<string, { active: string; inactive: string }> = {
   cppe:         { active: "bg-indigo-100 text-indigo-800 border-indigo-300", inactive: "bg-gray-100 text-gray-600 border-gray-200"  },
   cover:        { active: "bg-blue-100 text-blue-800 border-blue-300",       inactive: "bg-gray-100 text-gray-600 border-gray-200"  },
   bank_holiday: { active: "bg-gray-200 text-gray-700 border-gray-300",       inactive: "bg-gray-100 text-gray-600 border-gray-200"  },
+  cancelled:    { active: "bg-gray-200 text-gray-700 border-gray-300",       inactive: "bg-gray-100 text-gray-600 border-gray-200"  },
 };
 
 const SHIFT_TYPE_FILTERS = [
@@ -75,7 +79,9 @@ const SHIFT_TYPE_FILTERS = [
   { key: "sick",         label: "Sick"         },
   { key: "cppe",         label: "CPPE"         },
   { key: "bank_holiday", label: "Bank Holiday" },
+  { key: "cancelled",    label: "Cancelled"    },
 ];
+const ALL_TYPE_FILTERS = SHIFT_TYPE_FILTERS.map(({ key }) => key);
 
 const DAYS_OF_WEEK = ["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
 
@@ -90,10 +96,6 @@ function getDayOfWeek(dateStr: string) {
 }
 
 /* ── Field normalisation helpers ──────────────────────────── */
-function resolveStatus(shift: Shift) {
-  return String(shift.status || shift.shift_type || "").toLowerCase();
-}
-
 function resolveDate(shift: Shift) {
   return String(shift.shift_date || shift.date || "").slice(0, 10);
 }
@@ -128,7 +130,7 @@ interface SummaryCardProps {
 
 function SummaryCard({ label, value, sub, Icon, borderColor, iconBg, iconColor, textColor, accentColor }: SummaryCardProps) {
   return (
-    <div className={`bg-white rounded-2xl border ${borderColor} p-5 hover:shadow-lg transition-all relative overflow-hidden`}>
+    <div className={`bg-white rounded-2xl border ${borderColor} p-4 sm:p-5 hover:shadow-lg transition-all relative overflow-hidden`}>
       <div className={`absolute top-0 left-0 w-1 h-full ${accentColor} rounded-l-2xl`} />
       <div className="flex items-start justify-between mb-3 pl-2">
         <p className={`text-xs font-bold uppercase tracking-wider ${textColor}`}>{label}</p>
@@ -176,7 +178,8 @@ function FilterBar({
       {/* Filter bar header */}
       <button
         onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center gap-3 px-6 py-4 hover:bg-slate-50 transition-colors"
+        aria-expanded={open}
+        className="w-full flex items-center gap-3 px-4 sm:px-6 py-4 hover:bg-slate-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
       >
         <div className="p-1.5 bg-blue-50 rounded-lg">
           <SlidersHorizontal size={15} className="text-blue-600" />
@@ -194,7 +197,7 @@ function FilterBar({
       </button>
 
       {open && (
-        <div className="border-t border-slate-100 px-6 py-4 space-y-4">
+        <div className="border-t border-slate-100 px-4 sm:px-6 py-4 space-y-4">
           {/* Row 1: search + dropdowns */}
           <div className="flex flex-wrap gap-3">
             {/* Search */}
@@ -203,19 +206,21 @@ function FilterBar({
               <input
                 type="text"
                 placeholder="Search practice or location…"
+                aria-label="Search practice or location"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                className="w-full pl-8 pr-3 py-2 text-sm border border-slate-200 rounded-xl bg-slate-50
-                  placeholder:text-slate-400 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-200 focus:border-blue-300"
+                className="w-full min-h-10 pl-8 pr-3 py-2 text-sm border border-slate-200 rounded-xl bg-slate-50
+                  placeholder:text-slate-500 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-300"
               />
             </div>
 
             {/* Practice filter */}
             <select
+              aria-label="Practice"
               value={practiceFilter}
               onChange={(e) => setPracticeFilter(e.target.value)}
-              className="text-sm border border-slate-200 rounded-xl bg-slate-50 px-3 py-2 text-slate-700
-                focus:outline-none focus:ring-2 focus:ring-blue-200 min-w-[160px]"
+              className="min-h-10 max-w-full text-sm border border-slate-200 rounded-xl bg-slate-50 px-3 py-2 text-slate-700
+                focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[160px]"
             >
               <option value="">All practices</option>
               {practiceOptions.map((p) => (
@@ -225,10 +230,11 @@ function FilterBar({
 
             {/* Day of week */}
             <select
+              aria-label="Day of the week"
               value={dayFilter}
               onChange={(e) => setDayFilter(e.target.value)}
-              className="text-sm border border-slate-200 rounded-xl bg-slate-50 px-3 py-2 text-slate-700
-                focus:outline-none focus:ring-2 focus:ring-blue-200 min-w-[130px]"
+              className="min-h-10 max-w-full text-sm border border-slate-200 rounded-xl bg-slate-50 px-3 py-2 text-slate-700
+                focus:outline-none focus:ring-2 focus:ring-blue-600 min-w-[130px]"
             >
               <option value="">All days</option>
               {DAYS_OF_WEEK.map((d) => (
@@ -238,8 +244,9 @@ function FilterBar({
 
             {/* Min hours */}
             <div className="flex items-center gap-2">
-              <label className="text-xs text-slate-500 whitespace-nowrap">Min hrs</label>
+              <label htmlFor="min-hours" className="text-xs text-slate-500 whitespace-nowrap">Min hrs</label>
               <input
+                id="min-hours"
                 type="number"
                 min="0"
                 max="12"
@@ -247,8 +254,8 @@ function FilterBar({
                 placeholder="e.g. 4"
                 value={minHoursFilter}
                 onChange={(e) => setMinHoursFilter(e.target.value)}
-                className="w-20 text-sm border border-slate-200 rounded-xl bg-slate-50 px-3 py-2 text-slate-700
-                  focus:outline-none focus:ring-2 focus:ring-blue-200"
+                className="w-20 min-h-10 text-sm border border-slate-200 rounded-xl bg-slate-50 px-3 py-2 text-slate-700
+                  focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
 
@@ -256,8 +263,8 @@ function FilterBar({
             {hasActiveFilters && (
               <button
                 onClick={clearAllFilters}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-red-600
-                  border border-red-200 bg-red-50 hover:bg-red-100 transition-colors"
+                className="flex min-h-10 items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-red-700
+                  border border-red-200 bg-red-50 hover:bg-red-100 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
               >
                 <X size={12} /> Clear all
               </button>
@@ -274,7 +281,8 @@ function FilterBar({
                 <button
                   key={key}
                   onClick={() => toggleTypeFilter(key)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-bold border transition-all
+                  aria-pressed={isActive}
+                  className={`min-h-10 px-3 py-1.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 text-xs font-bold border transition-all
                     ${isActive ? chipStyle.active : chipStyle.inactive}`}
                 >
                   {label}
@@ -300,26 +308,34 @@ function ShiftListRow({ shift, practiceMap }: { shift: Shift, practiceMap: any }
   const dateDisplay = dateObj.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 
   return (
-    <div className="flex items-center gap-4 px-6 py-3.5 border-b border-slate-100 hover:bg-slate-50 transition-colors last:border-0">
+    <li className="flex items-center gap-3 sm:gap-4 px-4 sm:px-6 py-3.5 border-b border-slate-100 hover:bg-slate-50 transition-colors last:border-0">
       {/* Date col */}
-      <div className="min-w-[64px]">
+      <div className="w-14 shrink-0">
         <p className="text-xs font-bold text-slate-700">{dateDisplay}</p>
-        <p className="text-[10px] text-gray-500">{dayStr}</p>
+        <p className="text-xs text-slate-500">{dayStr}</p>
       </div>
 
-      {/* Type badge */}
-      <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold border min-w-[80px] text-center ${style.cell}`}>
-        {style.label}
-      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-4">
+        {/* Type and booking status */}
+        <div className="flex flex-wrap gap-1 sm:w-48 sm:shrink-0">
+          <span className={`px-2.5 py-1 rounded-full text-xs font-bold border ${style.cell}`}>{style.label}</span>
+          {isProvisional(shift) && (
+            <span className="px-2.5 py-1 rounded-full text-xs font-bold border border-dashed border-amber-400 bg-amber-50 text-amber-800">Provisional</span>
+          )}
+        </div>
 
-      {/* Practice */}
-      <span className="flex-1 text-sm text-gray-800 truncate">{name || "—"}</span>
+        {/* Practice and times */}
+        <div className={`min-w-0 flex-1 ${status === "cancelled" ? "line-through" : ""}`}>
+          <p className="text-sm text-slate-800 break-words">{name || "—"}</p>
+          <p className="text-xs text-slate-600">{shiftTimes(shift)}</p>
+        </div>
+      </div>
 
       {/* Hours */}
-      <span className="text-sm font-bold text-gray-600 min-w-[40px] text-right">
-        {hrs > 0 ? `${hrs.toFixed(1)}h` : "—"}
+      <span className="shrink-0 text-sm font-bold text-slate-600 text-right">
+        {hrs > 0 && status !== "cancelled" ? `${hrs.toFixed(1)}h` : "—"}
       </span>
-    </div>
+    </li>
   );
 }
 
@@ -329,16 +345,20 @@ function ShiftListRow({ shift, practiceMap }: { shift: Shift, practiceMap: any }
 export default function ClinicianDashboard() {
   const { user }   = useAuth();
   const navigate   = useNavigate();
-  const now        = new Date();
   const clinicianId = user?.clinicianId;
 
-  const [cursor, setCursor] = useState({
-    month: now.getMonth() + 1,
-    year:  now.getFullYear(),
+  const todayKey   = ukToday();
+
+  const [cursor, setCursor] = useState(() => {
+    const [year, month] = todayKey.split("-").map(Number);
+    return { month, year };
   });
 
   /* ── View toggle ────────────────────────────────────────── */
-  const [view, setView] = useState("calendar"); // "calendar" | "list"
+  // Seven columns do not fit a phone or a small tablet, so those start with the list.
+  const [view, setView] = useState<"calendar" | "list">(
+    () => (window.matchMedia("(max-width: 1023px)").matches ? "list" : "calendar")
+  );
 
   /* ── Filters ────────────────────────────────────────────── */
   const [searchText,     setSearchText]     = useState("");
@@ -346,7 +366,7 @@ export default function ClinicianDashboard() {
   const [dayFilter,      setDayFilter]      = useState("");
   const [minHoursFilter, setMinHoursFilter] = useState("");
   const [activeTypeFilters, setActiveTypeFilters] = useState(
-    () => new Set(["working", "cover", "annual_leave", "sick", "cppe", "bank_holiday"])
+    () => new Set(ALL_TYPE_FILTERS)
   );
 
   const toggleTypeFilter = useCallback((key: string) => {
@@ -363,14 +383,14 @@ export default function ClinicianDashboard() {
     setPracticeFilter("");
     setDayFilter("");
     setMinHoursFilter("");
-    setActiveTypeFilters(new Set(["working", "cover", "annual_leave", "sick", "cppe", "bank_holiday"]));
+    setActiveTypeFilters(new Set(ALL_TYPE_FILTERS));
   }, []);
 
   const hasActiveFilters = searchText || practiceFilter || dayFilter || minHoursFilter ||
     activeTypeFilters.size < SHIFT_TYPE_FILTERS.length;
 
   /* ── Fetch rota shifts ──────────────────────────────────── */
-  const { data: rota, isLoading: rotaLoading, isError: rotaError, error: rotaErr } =
+  const { data: rota, isLoading: rotaLoading, isError: rotaError, error: rotaErr, isFetching: rotaFetching, refetch: refetchRota } =
     useMyRota(null, null);
 
   const { data: complianceData } = useClinicianCompliance(clinicianId);
@@ -443,7 +463,6 @@ export default function ClinicianDashboard() {
     .toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   const totalDays   = daysInMonth(cursor.month, cursor.year);
   const firstOffset = (new Date(cursor.year, cursor.month - 1, 1).getDay() + 6) % 7;
-  const todayKey    = dateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
 
   /* ── Summary stats ──────────────────────────────────────── */
   const workingShifts = useMemo(
@@ -520,10 +539,10 @@ export default function ClinicianDashboard() {
           </div>
 
           {/* Month navigator */}
-          <div className="flex items-center gap-2 bg-white/15 backdrop-blur-sm border border-white/30 rounded-2xl p-2">
+          <div className="flex items-center justify-between gap-2 bg-white/15 backdrop-blur-sm border border-white/30 rounded-2xl p-2">
             <button
               onClick={() => moveMonth(-1)}
-              className="p-2.5 rounded-xl hover:bg-white/20 transition-colors"
+              className="p-3 rounded-xl hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               aria-label="Previous month"
             >
               <ChevronLeft size={18} className="text-white" />
@@ -533,7 +552,7 @@ export default function ClinicianDashboard() {
             </span>
             <button
               onClick={() => moveMonth(1)}
-              className="p-2.5 rounded-xl hover:bg-white/20 transition-colors"
+              className="p-3 rounded-xl hover:bg-white/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
               aria-label="Next month"
             >
               <ChevronRight size={18} className="text-white" />
@@ -542,18 +561,23 @@ export default function ClinicianDashboard() {
         </div>
       </div>
 
+      <ShiftAlerts />
+
       {/* ── Error banner ─────────────────────────────────── */}
       {rotaError && (
-        <div className="mx-1 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">
-          {(rotaErr as any)?.message ||
-            "Could not load your rota. If this persists, ask an administrator to link your user account to a clinician profile."}
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-5 py-4 text-sm text-amber-900">
+          <p className="min-w-0">
+            {(rotaErr as any)?.response?.data?.message ||
+              "Could not load your rota. If this persists, ask an administrator to link your user account to a clinician profile."}
+          </p>
+          <Button variant="outline" className="sm:min-h-10" isLoading={rotaFetching} onClick={() => refetchRota()}>Try again</Button>
         </div>
       )}
 
       {/* ── Summary Cards (5) ──────────────────────────────── */}
       {rotaLoading ? (
         <LoadingFallback text="Loading dashboard..." />
-      ) : (
+      ) : rotaError ? null : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
           <SummaryCard
             label="Working Days"
@@ -563,7 +587,7 @@ export default function ClinicianDashboard() {
             borderColor="border-green-200"
             iconBg="bg-green-50"
             iconColor="text-green-600"
-            textColor="text-green-600"
+            textColor="text-green-700"
             accentColor="bg-green-500"
           />
           <SummaryCard
@@ -579,7 +603,7 @@ export default function ClinicianDashboard() {
             borderColor="border-green-200"
             iconBg="bg-green-50"
             iconColor="text-green-600"
-            textColor="text-green-600"
+            textColor="text-green-700"
             accentColor="bg-green-500"
           />
           <SummaryCard
@@ -645,32 +669,32 @@ export default function ClinicianDashboard() {
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
               {missing > 0 && (
-                <div className="flex items-center gap-1.5 text-red-600">
+                <div className="flex items-center gap-1.5 text-red-700">
                   <span className="w-2 h-2 rounded-full bg-red-500" />
                   {missing} required
                 </div>
               )}
               {rejected > 0 && (
-                <div className="flex items-center gap-1.5 text-red-600">
+                <div className="flex items-center gap-1.5 text-red-700">
                   <span className="w-2 h-2 rounded-full bg-red-500" />
                   {rejected} rejected
                 </div>
               )}
               {pending > 0 && (
-                <div className="flex items-center gap-1.5 text-yellow-600">
+                <div className="flex items-center gap-1.5 text-yellow-700">
                   <span className="w-2 h-2 rounded-full bg-yellow-500" />
                   {pending} under review
                 </div>
               )}
               {approved > 0 && (
-                <div className="flex items-center gap-1.5 text-green-600">
+                <div className="flex items-center gap-1.5 text-green-700">
                   <span className="w-2 h-2 rounded-full bg-green-500" />
                   {approved} approved
                 </div>
               )}
             </div>
             {needsAction && (
-              <p className="text-xs text-red-500 mt-3 font-medium">
+              <p className="text-xs text-red-700 mt-3 font-medium">
                 Action required — upload missing documents
               </p>
             )}
@@ -717,17 +741,17 @@ export default function ClinicianDashboard() {
       <div className="bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden">
 
         {/* Header */}
-        <div className="flex items-center gap-3 border-b border-slate-200 px-6 py-4 bg-gradient-to-r from-slate-50 to-white">
+        <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-4 sm:px-6 py-4 bg-gradient-to-r from-slate-50 to-white">
           <div className="p-2.5 bg-blue-100 rounded-xl">
             <CalendarDays size={18} className="text-blue-600" />
           </div>
-          <h2 className="text-base font-bold text-slate-900 flex-1">
+          <h2 className="text-base font-bold text-slate-900 min-w-0 flex-1">
             My Shifts — {monthLabel}
           </h2>
 
           {/* Filtered count badge */}
-          {!rotaLoading && (
-            <span className="text-xs text-gray-500 font-medium">
+          {!rotaLoading && !rotaError && (
+            <span role="status" className="text-xs text-gray-500 font-medium">
               {filteredShifts.length} of {monthShifts.length} shifts
             </span>
           )}
@@ -736,19 +760,21 @@ export default function ClinicianDashboard() {
           <div className="flex items-center gap-1 bg-slate-100 rounded-xl p-1">
             <button
               onClick={() => setView("calendar")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all
+              aria-pressed={view === "calendar"}
+              className={`flex min-h-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all
                 ${view === "calendar"
                   ? "bg-white text-slate-800 shadow-sm"
-                  : "text-slate-500 hover:text-slate-700"}`}
+                  : "text-slate-600 hover:text-slate-800"}`}
             >
               <LayoutGrid size={13} /> Calendar
             </button>
             <button
               onClick={() => setView("list")}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all
+              aria-pressed={view === "list"}
+              className={`flex min-h-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all
                 ${view === "list"
                   ? "bg-white text-slate-800 shadow-sm"
-                  : "text-slate-500 hover:text-slate-700"}`}
+                  : "text-slate-600 hover:text-slate-800"}`}
             >
               <List size={13} /> List
             </button>
@@ -759,69 +785,79 @@ export default function ClinicianDashboard() {
         {rotaLoading ? (
           <div className="p-16 text-center">
             <div className="w-8 h-8 border-2 border-slate-200 border-t-blue-600 rounded-full animate-spin mx-auto mb-4" />
-            <p className="text-sm text-slate-500">Loading your rota…</p>
+            <p role="status" className="text-sm text-slate-500">Loading your rota…</p>
           </div>
+        ) : rotaError ? (
+          <p className="px-6 py-10 text-center text-sm text-slate-600">Your shifts could not be loaded.</p>
         ) : view === "calendar" ? (
           <>
-            {/* Day headers */}
-            <div className="grid grid-cols-7 border-b border-slate-200 bg-gradient-to-r from-slate-50 to-white px-2 py-3">
-              {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((d) => (
-                <div key={d} className="text-center text-xs font-bold text-slate-600 uppercase tracking-wide">
-                  {d}
-                </div>
-              ))}
-            </div>
-
-            {/* Calendar cells */}
-            <div className="grid grid-cols-7 gap-0.5 bg-slate-100 p-2 pb-3">
-              {Array.from({ length: firstOffset }, (_, i) => (
-                <div key={`blank-${i}`} className="bg-white min-h-[100px] rounded-lg" />
-              ))}
-
-              {Array.from({ length: totalDays }, (_, idx) => {
-                const day       = idx + 1;
-                const key       = dateKey(cursor.year, cursor.month, day);
-                const isToday   = key === todayKey;
-                const dayShifts = shiftsByDate[key] ?? [];
-
-                return (
-                  <div
-                    key={key}
-                    className={`bg-white min-h-[100px] p-2.5 rounded-lg transition-all ${
-                      isToday
-                        ? "ring-2 ring-blue-500 shadow-md bg-gradient-to-br from-blue-50 to-white"
-                        : "hover:shadow-md"
-                    }`}
-                  >
-                    <p className={`text-xs font-bold mb-1.5 ${isToday ? "text-blue-700" : "text-slate-600"}`}>
-                      {day}
-                    </p>
-                    <div className="space-y-1">
-                      {dayShifts.length === 0 ? (
-                        <p className="text-[10px] text-gray-400">—</p>
-                      ) : (
-                        dayShifts.map((shift) => {
-                          const status = resolveStatus(shift);
-                          const style  = TYPE_STYLE[status] ?? DEFAULT_STYLE;
-                          const name   = resolvePracticeName(shift, practiceMap);
-                          const hrs    = resolveHours(shift);
-                          return (
-                            <div
-                              key={shift.id}
-                              className={`rounded-lg border-l-2 px-2 py-1.5 text-[10px] font-semibold transition-all hover:shadow-sm ${style.cell}`}
-                            >
-                              {name && <div className="font-bold truncate">{name}</div>}
-                              <div className="opacity-75">
-                                {hrs > 0 ? `${hrs.toFixed(1)}h` : style.label}
-                              </div>
-                            </div>
-                          );
-                        })
-                      )}
+            <div
+              role="region" aria-label={`Calendar of ${monthLabel}`} tabIndex={0}
+              className="overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600"
+            >
+              <div className="min-w-[700px]">
+                {/* Day headers */}
+                <div className="grid grid-cols-7 border-b border-slate-200 bg-gradient-to-r from-slate-50 to-white px-2 py-3">
+                  {["Mon","Tue","Wed","Thu","Fri","Sat","Sun"].map((d) => (
+                    <div key={d} className="text-center text-xs font-bold text-slate-600 uppercase tracking-wide">
+                      {d}
                     </div>
-                  </div>
-                );
-              })}
+                  ))}
+                </div>
+
+                {/* Calendar cells */}
+                <div className="grid grid-cols-7 gap-0.5 bg-slate-100 p-2 pb-3">
+                  {Array.from({ length: firstOffset }, (_, i) => (
+                    <div key={`blank-${i}`} className="bg-white min-h-[100px] rounded-lg" />
+                  ))}
+
+                  {Array.from({ length: totalDays }, (_, idx) => {
+                    const day       = idx + 1;
+                    const key       = dateKey(cursor.year, cursor.month, day);
+                    const isToday   = key === todayKey;
+                    const dayShifts = shiftsByDate[key] ?? [];
+
+                    return (
+                      <div
+                        key={key}
+                        className={`bg-white min-h-[100px] p-2.5 rounded-lg transition-all ${
+                          isToday
+                            ? "ring-2 ring-blue-500 shadow-md bg-gradient-to-br from-blue-50 to-white"
+                            : "hover:shadow-md"
+                        }`}
+                      >
+                        <p className={`text-xs font-bold mb-1.5 ${isToday ? "text-blue-700" : "text-slate-600"}`}>
+                          {day}
+                        </p>
+                        <div className="space-y-1">
+                          {dayShifts.length === 0 ? (
+                            <p className="text-xs text-gray-500">—</p>
+                          ) : (
+                            dayShifts.map((shift) => {
+                              const status = resolveStatus(shift);
+                              const style  = TYPE_STYLE[status] ?? DEFAULT_STYLE;
+                              const name   = resolvePracticeName(shift, practiceMap);
+                              const hrs    = resolveHours(shift);
+                              return (
+                                <div
+                                  key={shift.id}
+                                  className={`rounded-lg border-l-2 px-2 py-1.5 text-[11px] font-semibold transition-all hover:shadow-sm ${style.cell}`}
+                                >
+                                  {name && (
+                                    <div className={`font-bold truncate ${status === "cancelled" ? "line-through" : ""}`} title={name}>{name}</div>
+                                  )}
+                                  <div>{style.label}{hrs > 0 && status !== "cancelled" && `, ${hrs.toFixed(1)}h`}</div>
+                                  {isProvisional(shift) && <div className="font-bold">Provisional</div>}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Empty state */}
@@ -829,7 +865,7 @@ export default function ClinicianDashboard() {
               <div className="py-10 text-center text-gray-500 text-sm border-t border-slate-100">
                 <CalendarDays size={32} className="mx-auto mb-2 opacity-40" />
                 <p className="font-semibold">No shifts match your filters for {monthLabel}</p>
-                <p className="text-xs mt-1 opacity-70">
+                <p className="text-xs mt-1">
                   Try adjusting your filters or contact your administrator.
                 </p>
               </div>
@@ -837,18 +873,20 @@ export default function ClinicianDashboard() {
           </>
         ) : (
           /* ── List View ──────────────────────────────────── */
-          <div>
+          <>
             {sortedFilteredShifts.length === 0 ? (
               <div className="py-10 text-center text-gray-500 text-sm">
                 <List size={32} className="mx-auto mb-2 opacity-40" />
                 <p className="font-semibold">No shifts match your filters for {monthLabel}</p>
               </div>
             ) : (
-              sortedFilteredShifts.map((shift) => (
-                <ShiftListRow key={shift.id} shift={shift} practiceMap={practiceMap} />
-              ))
+              <ul aria-label={`My shifts in ${monthLabel}`}>
+                {sortedFilteredShifts.map((shift) => (
+                  <ShiftListRow key={shift.id} shift={shift} practiceMap={practiceMap} />
+                ))}
+              </ul>
             )}
-          </div>  
+          </>
         )}
       </div>
 
@@ -863,6 +901,7 @@ export default function ClinicianDashboard() {
             { type: "sick",         label: "Sick Leave"   },
             { type: "cppe",         label: "CPPE"         },
             { type: "bank_holiday", label: "Bank Holiday" },
+            { type: "cancelled",    label: "Cancelled"    },
           ].map(({ type, label }) => {
             const s = TYPE_STYLE[type] ?? DEFAULT_STYLE;
             return (
