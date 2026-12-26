@@ -1,11 +1,13 @@
 import { apiClient } from "./client";
 import { AxiosResponse } from "axios";
 
-const base = "/rota";
+const base = "/v1/rota";
 
 export const rotaService = {
   generateRota: (month: number | string, year: number | string): Promise<AxiosResponse> => apiClient.post(`${base}/generate`, { month, year }),
   getMonthlyRota: (month: number | string, year: number | string): Promise<AxiosResponse> => apiClient.get(base, { params: { month, year } }),
+  getPractices: (): Promise<AxiosResponse> => apiClient.get(`${base}/practices`),
+  getClinicians: (): Promise<AxiosResponse> => apiClient.get(`${base}/clinicians`),
   getRotaGaps: (): Promise<AxiosResponse> => apiClient.get(`${base}/gaps`),
   sendRotaToClients: (month: number | string, year: number | string): Promise<AxiosResponse> => apiClient.post(`${base}/send-to-clients`, { month, year }),
 

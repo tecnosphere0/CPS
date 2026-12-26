@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { useAssignCover } from "../../../hooks/useRota";
+import { rotaService } from "../../../services/api/rotaService";
 import { toast } from "sonner";
 import {
   X,
@@ -36,8 +37,8 @@ const isValidUUID = (uuid: string): boolean =>
 /* ── Static style maps — NO dynamic Tailwind strings ────────────────── */
 const SERVICE_STYLES: Record<string, { active: string; label: string }> = {
   PCN: { active: "border-purple-300 bg-purple-50 text-purple-800", label: "Primary Care Network" },
-  GPX: { active: "border-blue-300 bg-blue-50 text-blue-800",       label: "General Practice"    },
-  EAX: { active: "border-indigo-300 bg-indigo-50 text-indigo-800", label: "Enhanced Access"      },
+  GP:  { active: "border-blue-300 bg-blue-50 text-blue-800",       label: "General Practice"    },
+  EA:  { active: "border-indigo-300 bg-indigo-50 text-indigo-800", label: "Enhanced Access"      },
 };
 const SERVICE_CODES = Object.entries(SERVICE_STYLES).map(([code, s]) => ({ code, ...s }));
 
@@ -62,9 +63,9 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
   const assignCover = useAssignCover();
 
   const [clinicianId,   setClinicianId]   = useState<string>("");
-  const [startTime,     setStartTime]     = useState<string>(gapShift?.start_time ?? "09:00");
-  const [endTime,       setEndTime]       = useState<string>(gapShift?.end_time   ?? "17:00");
-  const [serviceCode,   setServiceCode]   = useState<string>("GPX");
+  const [startTime,     setStartTime]     = useState<string>((gapShift?.start_time ?? "09:00").slice(0, 5));
+  const [endTime,       setEndTime]       = useState<string>((gapShift?.end_time   ?? "17:00").slice(0, 5));
+  const [serviceCode,   setServiceCode]   = useState<string>("GP");
   const [coverReason,   setCoverReason]   = useState<string>("");
   const [accessRequest, setAccessRequest] = useState<boolean>(false);
   const [notes,         setNotes]         = useState<string>("");
@@ -97,8 +98,8 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
     setIsCheckingRestriction(true);
     setRestrictionCheck(null);
     try {
-      const res    = await fetch(`/api/rota/checks/restricted?clinicianId=${clinicianId}&practiceId=${gapShift?.practice_id}`);
-      const result = await res.json();
+      const res    = await rotaService.checkRestrictedClinician(clinicianId, gapShift?.practice_id ?? "");
+      const result = res.data?.data ?? {};
       if (result.blocked) {
         setRestrictionCheck({ blocked: true, reason: result.reason ?? "Clinician is restricted at this practice." });
         return false;
@@ -133,7 +134,7 @@ export default function CoverBookingModal({ open, onClose, gapShift, onAssign }:
         startTime,
         endTime,
         serviceCode,
-        coverReason:        coverReason || `Covering gap at ${gapShift?.practice_id}`,
+        coverReason:        coverReason,
         accessRequestNeeded: accessRequest,
         workstreamsNotes:   notes,
         projectCode:        "COVER",

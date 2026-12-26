@@ -1,6 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef } from "react";
-import { useClinicianRota } from "../../../hooks/useRota";
-import { useClinicians } from "../../../hooks/useClinicians";
+import { useClinicianRota, useRotaClinicians } from "../../../hooks/useRota";
 import { usePractices } from "../../../hooks/usePractice";
 import { useTimeEntries, useActiveTimeEntry } from "../../../hooks/useTimeEntry";
 import {
@@ -182,12 +181,8 @@ export default function ClinicianDiaryView() {
   const [practiceFilter,    setPracticeFilter]     = useState("");
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  /* ── FIXED: Saare clinicians directly DB se — rota se nahi ── */
-  const { data: cliniciansRes, isLoading: cliniciansLoading } = useClinicians({ active: true });
-  const allClinicians = useMemo(() => {
-    const list = (cliniciansRes as { clinicians?: unknown, data?: unknown })?.clinicians ?? (cliniciansRes as { clinicians?: unknown, data?: unknown })?.data ?? cliniciansRes ?? [];
-    return Array.isArray(list) ? list : [];
-  }, [cliniciansRes]);
+  const { data: cliniciansRes, isLoading: cliniciansLoading } = useRotaClinicians();
+  const allClinicians: any[] = useMemo(() => cliniciansRes ?? [], [cliniciansRes]);
 
   const filteredClinicians = useMemo(() =>
     allClinicians.filter((c: any) => {
@@ -553,7 +548,7 @@ export default function ClinicianDiaryView() {
                                 {shift.practice_id && (
                                   <span className="flex items-center gap-1 text-xs text-slate-500">
                                     <Building2 size={11} className="text-slate-400" />
-                                    <span className="font-medium">{practiceNameById.get(String(shift.practice_id)) ?? String(shift.practice_id)}</span>
+                                    <span className="font-medium">{practiceNameById.get(String(shift.practice_id)) ?? shift.practice_name ?? String(shift.practice_id)}</span>
                                   </span>
                                 )}
                                 {shift.clinical_system && (

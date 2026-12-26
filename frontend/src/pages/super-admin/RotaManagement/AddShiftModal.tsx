@@ -1,14 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Building2, CalendarDays, ChevronDown, Clock,
   FileText, Loader2, Plus, PoundSterling, User, X,
   AlertCircle, CheckCircle2, Edit2, Trash2,
 } from "lucide-react";
-import { useCreateBulkRota, useUpdateRota, useDeleteRota } from "../../../hooks/useRota";
-import { useClinicians } from "../../../hooks/useClinicians";
-import { usePractices } from "../../../hooks/usePractice";
+import { useCreateBulkRota, useUpdateRota, useDeleteRota, useRotaClinicians, useRotaPractices } from "../../../hooks/useRota";
 import { useQuery } from "@tanstack/react-query";
 import { clinicianService } from "../../../services/api/clinicianService";
+import { useAuth } from "../../../context/AuthContext";
+import { canDeleteShift } from "../../../config/rotaRoleVisibility";
 import { toast } from "sonner";
 
 interface AddShiftModalProps {
@@ -60,6 +60,14 @@ const serviceCodeFromContract = (contract: string) => {
   return "PCN";
 };
 
+const WEEKDAYS = [1, 2, 3, 4, 5];
+
+/** Monday to Friday, unless the form is opened on a day of the weekend: then that day. */
+const daysFor = (date?: string): number[] => {
+  const day = date ? new Date(`${String(date).slice(0, 10)}T00:00:00`).getDay() : NaN;
+  return day === 0 || day === 6 ? [day] : WEEKDAYS;
+};
+
 /* ══════════════════════════════════════════════
    MAIN — AddShiftModal (also handles Edit mode)
 ══════════════════════════════════════════════ */
@@ -70,18 +78,11 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
   const update = useUpdateRota();
   const del    = useDeleteRota();
 
-  const { data: cliniciansRes, isLoading: cliniciansLoading } = useClinicians({ active: true });
-  const { data: practicesRes,  isLoading: practicesLoading  } = usePractices({ active: true });
+  const { data: cliniciansRes, isLoading: cliniciansLoading } = useRotaClinicians();
+  const { data: practicesRes,  isLoading: practicesLoading  } = useRotaPractices();
 
-  const clinicians = useMemo(() => {
-    const list = (cliniciansRes as { clinicians?: unknown, data?: unknown })?.clinicians ?? (cliniciansRes as { clinicians?: unknown, data?: unknown })?.data ?? cliniciansRes ?? [];
-    return Array.isArray(list) ? list : [];
-  }, [cliniciansRes]);
-
-  const practices = useMemo(() => {
-    const list = (practicesRes as { practices?: unknown, data?: unknown })?.practices ?? (practicesRes as { practices?: unknown, data?: unknown })?.data ?? practicesRes ?? [];
-    return Array.isArray(list) ? list : [];
-  }, [practicesRes]);
+  const clinicians: any[] = cliniciansRes ?? [];
+  const practices: any[] = practicesRes ?? [];
 
   /* ── form state ── */
   const [selectedClinicianId, setSelectedClinicianId] = useState("");
@@ -92,7 +93,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
   const [practiceOpen,        setPracticeOpen]        = useState(false);
   const [dateFrom,            setDateFrom]            = useState("");
   const [dateTo,              setDateTo]              = useState("");
-  const [daysOfWeek,          setDaysOfWeek]          = useState<number[]>([1,2,3,4,5]);
+  const [daysOfWeek,          setDaysOfWeek]          = useState<number[]>(WEEKDAYS);
   const [shiftStart,          setShiftStart]          = useState("09:00");
   const [shiftEnd,            setShiftEnd]            = useState("17:00");
   const [hourlyRate,          setHourlyRate]          = useState("");
@@ -101,6 +102,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
   const [clinicalSystem,      setClinicalSystem]      = useState("");
   const [serviceCode,         setServiceCode]         = useState("PCN");
   const [notes,               setNotes]               = useState("");
+  const { user } = useAuth();
   const [confirmDelete,       setConfirmDelete]       = useState(false);
 
   const [validationError, setValidationError] = useState("");
@@ -153,7 +155,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
       setRateFromMapping(false);
       setStatus(editShift.status || "working");
       setClinicalSystem(editShift.clinical_system || "");
-      setServiceCode(editShift.service_code || "PCN");
+      setServiceCode(editShift.service_code || "");
       setNotes(editShift.workstreams_notes || editShift.notes || "");
     } else {
       // fresh add
@@ -163,7 +165,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
       setSelectedPracticeId("");
       setPracticeSearch("");
       setClinicianSearch("");
-      setDaysOfWeek([1,2,3,4,5]);
+      setDaysOfWeek(daysFor(date));
       setShiftStart("09:00");
       setShiftEnd("17:00");
       setHourlyRate("");
@@ -188,12 +190,22 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
     }
   }, [selectedClinician]); // eslint-disable-line
 
-  /* ── rate from mapping ── */
+  /* ── rate from mapping; an existing shift keeps its own rate until its clinician or practice changes ── */
+  const pairChanged = useRef(false);
   useEffect(() => {
+    if (isEditMode && selectedPracticeId === String(editShift.practice_id || "") && selectedClinicianId === String(editShift.clinician_id || "")) {
+      if (pairChanged.current) { // back to who and where it was: its own rate too
+        setHourlyRate(editShift.hourly_rate != null ? String(editShift.hourly_rate) : "");
+        setRateFromMapping(false);
+      }
+      pairChanged.current = false;
+      return;
+    }
+    pairChanged.current = isEditMode && !!selectedPracticeId;
     if (!selectedPracticeId || projectMappings.length === 0) return;
     const match = projectMappings.find(m => String(m.practice_id) === String(selectedPracticeId));
     if (match?.rate != null) { setHourlyRate(String(Number(match.rate))); setRateFromMapping(true); }
-  }, [selectedPracticeId, projectMappings]); // eslint-disable-line
+  }, [selectedPracticeId, selectedClinicianId, projectMappings]); // eslint-disable-line
 
   /* ── filtered lists ── */
   const filteredClinicians = clinicians.filter(c => {
@@ -206,7 +218,14 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
   });
 
   const toggleDay = (day: number) => setDaysOfWeek(cur => cur.includes(day) ? cur.filter(d => d !== day) : [...cur, day]);
-  const handleStatus = (v: string) => { setStatus(v); if (v === "gap") { setSelectedClinicianId(""); setClinicianSearch(""); } };
+  const handleStatus = (v: string) => {
+    setStatus(v);
+    if (v === "gap") { setSelectedClinicianId(""); setClinicianSearch(""); }
+    else if (status === "gap" && editShift?.clinician_id) { // Gap was picked by mistake: the clinician is back
+      setSelectedClinicianId(String(editShift.clinician_id));
+      setClinicianSearch(editShift.clinician_name || "");
+    }
+  };
 
   /* ── submit ── */
   const handleSave = () => {
@@ -216,6 +235,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
     if (!dateTo)                        { setValidationError("Please select an end date."); return; }
     if (dateTo < dateFrom)              { setValidationError("End date must be on or after start date."); return; }
     if (!totalHours || totalHours <= 0) { setValidationError("Shift end time must be after start time."); return; }
+    if (!["gap", "cancelled"].includes(status) && !selectedClinicianId) { setValidationError("Please select a clinician, or set the status to Gap."); return; }
     if (!isEditMode && daysOfWeek.length === 0) { setValidationError("Please select at least one day."); return; }
 
     if (isEditMode) {
@@ -223,6 +243,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
         id: editShift.id,
         data: {
           status,
+          date:            dateFrom,
           start_time:      shiftStart,
           end_time:        shiftEnd,
           hourly_rate:     hourlyRate ? Number(hourlyRate) : null,
@@ -255,7 +276,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
         notes,
       }, {
         onSuccess: (data: any) => {
-          const count = data?.created ?? data?.count ?? data?.data?.length ?? "";
+          const count = data?.data?.created_count ?? "";
           const practice = selectedPractice?.name ?? "";
           toast.success([count ? `${count} shift${count !== 1 ? "s" : ""} added` : "Shifts added", practice ? `at ${practice}` : ""].filter(Boolean).join(" "));
           onClose?.();
@@ -318,9 +339,9 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
                 open={clinicianOpen && status !== "gap"}
                 items={filteredClinicians}
                 renderItem={(c: any) => c.fullName || c.name || "Unknown"}
-                subItem={(c: any) => c.email}
+                subItem={(c: any) => c.email || c.clinicianType}
                 onSelect={(c: any) => { setSelectedClinicianId(String(c._id || c.id || "")); setClinicianSearch(c.fullName || c.name || ""); setClinicianOpen(false); setRateFromMapping(false); }}
-                emptyAction={() => { setSelectedClinicianId(""); setClinicianSearch(""); setClinicianOpen(false); }}
+                emptyAction={() => { handleStatus("gap"); setClinicianOpen(false); }}
                 emptyLabel="No clinician (gap)"
               />
 
@@ -356,12 +377,14 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
 
               {/* Date range */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <Field label="Date From" icon={CalendarDays} required>
-                  <input type="date" value={dateFrom} onChange={e => { setDateFrom(e.target.value); if (!dateTo) setDateTo(e.target.value); }} className={FIELD_CLASS} />
+                <Field label={isEditMode ? "Date" : "Date From"} icon={CalendarDays} required>
+                  <input type="date" value={dateFrom} onChange={e => { setDateFrom(e.target.value); if (isEditMode || !dateTo) setDateTo(e.target.value); }} className={FIELD_CLASS} />
                 </Field>
-                <Field label="Date To" icon={CalendarDays} required>
-                  <input type="date" value={dateTo} min={dateFrom} onChange={e => setDateTo(e.target.value)} className={FIELD_CLASS} />
-                </Field>
+                {!isEditMode && (
+                  <Field label="Date To" icon={CalendarDays} required>
+                    <input type="date" value={dateTo} min={dateFrom} onChange={e => setDateTo(e.target.value)} className={FIELD_CLASS} />
+                  </Field>
+                )}
               </div>
 
               {/* Days of week — only in add mode */}
@@ -428,6 +451,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
                 </Field>
                 <Field label="Service Code">
                   <select value={serviceCode} onChange={e => setServiceCode(e.target.value)} className={FIELD_CLASS}>
+                    {isEditMode && <option value="">Not set</option>}
                     {SERVICE_CODES.map(c => <option key={c} value={c}>{c}</option>)}
                   </select>
                 </Field>
@@ -468,7 +492,7 @@ export default function AddShiftModal({ open, onClose, clinicianId, date, editSh
             {/* Footer */}
             <div className="sticky bottom-0 px-5 py-4 flex items-center justify-between gap-3 border-t border-slate-100 bg-white rounded-b-2xl">
               <div>
-                {isEditMode && !confirmDelete && (
+                {isEditMode && !confirmDelete && canDeleteShift(user?.role, String(editShift?.date || "")) && (
                   <button type="button" onClick={() => setConfirmDelete(true)}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-all">
                     <Trash2 size={13} /> Delete

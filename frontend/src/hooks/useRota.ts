@@ -46,6 +46,22 @@ export const useMonthlyRota = (month: number | string, year: number | string): U
     enabled: !!month && !!year,
   });
 
+/** Practices to pick from in the shift form: every role that edits the rota may read this list. */
+export const useRotaPractices = (): UseQueryResult<any[], Error> =>
+  useQuery({
+    queryKey: ["rota", "practices"],
+    queryFn: () => rotaService.getPractices().then(unwrap),
+    staleTime: 1000 * 60 * 5,
+  });
+
+/** Clinicians to pick from, by name: every role that views the rota may read this list. */
+export const useRotaClinicians = (): UseQueryResult<any[], Error> =>
+  useQuery({
+    queryKey: ["rota", "clinicians"],
+    queryFn: () => rotaService.getClinicians().then(unwrap),
+    staleTime: 1000 * 60 * 5,
+  });
+
 export const useRotaGaps = (): UseQueryResult<any, Error> =>
   useQuery({
     queryKey: ["rota", "gaps"],

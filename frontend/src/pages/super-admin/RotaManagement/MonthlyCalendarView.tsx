@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useRotaList } from "../../../hooks/useRota";
 import ShiftDetailModal from "./ShiftDetailModal";
+import { useAuth } from "../../../context/AuthContext";
+import { canEditRota } from "../../../config/rotaRoleVisibility";
 import CoverBookingModal, { GapShift } from "./CoverBookingModal";
 import {
   Briefcase,
@@ -113,7 +115,8 @@ function CalendarGrid({ month, year, clinicians, onEventClick, onGapClick }: Cal
     calendarDays.push({ day: d, isCurrentMonth: false, date: new Date(year, month, d) });
 
   const getEventsForDay = (date: Date): ShiftEvent[] => {
-    const dateStr = date.toISOString().slice(0, 10);
+    // The cells are local midnights, which in summer time is the day before in UTC.
+    const dateStr = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())).toISOString().slice(0, 10);
     const events: ShiftEvent[] = [];
     clinicians.forEach((row) => {
       const clinician = row?.clinician ?? {};
@@ -306,6 +309,7 @@ export default function MonthlyCalendarView({
   useEffect(() => { setMonth(initMonth); }, [initMonth]);
   useEffect(() => { setYear(initYear);   }, [initYear]);
 
+  const canEdit = canEditRota(useAuth().user?.role);
   const { data, isLoading, isError, error } = useRotaList({ month, year });
 
   const [detailOpen,  setDetailOpen]  = useState<boolean>(false);
@@ -324,7 +328,12 @@ export default function MonthlyCalendarView({
   };
 
   const handleEventClick = (shift: any) => { setDetailShift(shift); setDetailOpen(true); };
-  const handleGapClick   = (shift: any) => { setGapShift(shift);    setCoverOpen(true);  };
+  // A gap opens the cover form; who may only read the rota sees the shift.
+  const handleGapClick   = (shift: any) => {
+    if (!canEdit) return handleEventClick(shift);
+    setGapShift(shift);
+    setCoverOpen(true);
+  };
 
   if (isLoading) return <LoadingFallback text="Loading calendar..." />;
 
@@ -409,12 +418,15 @@ export default function MonthlyCalendarView({
 
       {/* ── Modals ── */}
       <ShiftDetailModal open={detailOpen} onClose={() => setDetailOpen(false)} shift={detailShift} />
-      <CoverBookingModal
-        open={coverOpen}
-        onClose={() => { setCoverOpen(false); setGapShift(null); }}
-        gapShift={gapShift}
-        onAssign={() => window.location.reload()}
-      />
+      {gapShift && (
+        <CoverBookingModal
+          key={gapShift.id}
+          open={coverOpen}
+          onClose={() => { setCoverOpen(false); setGapShift(null); }}
+          gapShift={gapShift}
+          onAssign={() => window.location.reload()}
+        />
+      )}
     </div>
   );
 }

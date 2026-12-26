@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useRotaList } from "../../../hooks/useRota";
 import ShiftDetailModal from "./ShiftDetailModal";
 import AddShiftModal from "./AddShiftModal";
+import { useAuth } from "../../../context/AuthContext";
+import { canEditRota } from "../../../config/rotaRoleVisibility";
 import {
   ChevronLeft,
   ChevronRight,
@@ -119,6 +121,7 @@ export default function WeeklyView({
   const [anchor,       setAnchor]       = useState(() => new Date(Date.UTC(year, month - 1, new Date().getDate())));
   const [detailOpen,   setDetailOpen]   = useState(false);
   const [detailShift,  setDetailShift]  = useState<Shift | null>(null);
+  const canEdit = canEditRota(useAuth().user?.role);
   const [addOpen,      setAddOpen]      = useState(false);
   const [addDate,      setAddDate]      = useState<string | undefined>(undefined);
   const [addClinicianId, setAddClinicianId] = useState<string | undefined>(undefined);
@@ -338,11 +341,12 @@ export default function WeeklyView({
                           >
                             <button
                               type="button"
+                              disabled={!shift && !canEdit}
                               onClick={() => shift
                                 ? (setDetailShift(shift), setDetailOpen(true))
                                 : (setAddClinicianId(clinicianId), setAddDate(iso), setAddOpen(true))
                               }
-                              title={shift ? `${cfg?.label} — ${iso}` : `Add shift for ${iso}`}
+                              title={shift ? `${cfg?.label} — ${iso}` : canEdit ? `Add shift for ${iso}` : undefined}
                               className={[
                                 "w-full h-10 rounded-xl flex items-center justify-center gap-1",
                                 "text-[11px] font-bold transition-all duration-150",
@@ -415,7 +419,7 @@ export default function WeeklyView({
       </div>
 
       <ShiftDetailModal open={detailOpen} onClose={() => setDetailOpen(false)} shift={detailShift} />
-      <AddShiftModal    open={addOpen}    onClose={() => setAddOpen(false)}    clinicianId={addClinicianId} date={addDate} />
+      {addOpen && <AddShiftModal open onClose={() => setAddOpen(false)} clinicianId={addClinicianId} date={addDate} />}
     </div>
   );
 }

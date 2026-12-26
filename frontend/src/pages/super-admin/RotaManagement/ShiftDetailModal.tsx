@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useDeleteRota, useUpdateRota } from "../../../hooks/useRota";
 import { useAuth } from "../../../context/AuthContext";
+import { canDeleteShift, canEditRota } from "../../../config/rotaRoleVisibility";
 import {
   X,
   Trash2,
@@ -45,7 +46,7 @@ export default function ShiftDetailModal({ open, onClose, shift, readOnly = fals
   const update = useUpdateRota();
   const del    = useDeleteRota();
   const { user } = useAuth();
-  const effectiveReadOnly = readOnly || user?.role === "clinician";
+  const effectiveReadOnly = readOnly || !canEditRota(user?.role);
 
   const [status,        setStatus]        = useState<string>(String(shift?.status || "working"));
   const [notes,         setNotes]         = useState<string>(String(shift?.workstreams_notes || ""));
@@ -201,7 +202,7 @@ export default function ShiftDetailModal({ open, onClose, shift, readOnly = fals
         {/* ── Footer ── */}
         <div className="px-5 pb-5 pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
           <div>
-            {!effectiveReadOnly && !confirmDelete && (
+            {!effectiveReadOnly && !confirmDelete && canDeleteShift(user?.role, String(shift.date || "")) && (
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}

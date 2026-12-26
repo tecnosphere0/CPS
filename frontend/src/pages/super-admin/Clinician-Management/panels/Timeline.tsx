@@ -66,7 +66,7 @@ const STATUS_CONFIG: StatusConfigType = {
   working:      { bg: "bg-blue-500",    dot: "bg-blue-500",    light: "bg-blue-50",    text: "text-blue-700",    border: "border-blue-200",    label: "Working",      Icon: Briefcase    },
   annual_leave: { bg: "bg-amber-400",   dot: "bg-amber-400",   light: "bg-amber-50",   text: "text-amber-700",   border: "border-amber-200",   label: "Annual Leave", Icon: Umbrella     },
   sick:         { bg: "bg-orange-500",  dot: "bg-orange-500",  light: "bg-orange-50",  text: "text-orange-700",  border: "border-orange-200",  label: "Sick",         Icon: Thermometer  },
-  cppe:         { bg: "bg-emerald-500", dot: "bg-emerald-500", light: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", label: "CPPE",         Icon: BookOpen     },
+  cppe_training:{ bg: "bg-emerald-500", dot: "bg-emerald-500", light: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200", label: "CPPE",         Icon: BookOpen     },
   cover:        { bg: "bg-violet-500",  dot: "bg-violet-500",  light: "bg-violet-50",  text: "text-violet-700",  border: "border-violet-200",  label: "Cover",        Icon: UserPlus     },
   gap:          { bg: "bg-rose-500",    dot: "bg-rose-500",    light: "bg-rose-50",    text: "text-rose-700",    border: "border-rose-200",    label: "Gap",          Icon: AlertTriangle},
   cancelled:    { bg: "bg-slate-300",   dot: "bg-slate-300",   light: "bg-slate-50",   text: "text-slate-500",   border: "border-slate-200",   label: "Cancelled",    Icon: XCircle      },
@@ -884,13 +884,15 @@ export default function CalendarPanel({ clinicianId, canManage, userRole = "clin
       </div>
 
       {/* AddShiftModal — handles both add + edit */}
-      <AddShiftModal
-        open={shiftModal.open}
-        onClose={closeModal}
-        clinicianId={clinicianId}
-        date={shiftModal.date || undefined}
-        editShift={shiftModal.editShift}
-      />
+      {shiftModal.open && (
+        <AddShiftModal
+          open
+          onClose={closeModal}
+          clinicianId={clinicianId}
+          date={shiftModal.date || undefined}
+          editShift={shiftModal.editShift}
+        />
+      )}
     </div>
   );
 }
