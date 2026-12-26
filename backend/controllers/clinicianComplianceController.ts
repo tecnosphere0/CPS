@@ -53,33 +53,37 @@ function documentRow(entry: any, docs: any[], user: any) {
     // Only for those who may open the file.
     ...(view && "hasFile" in view && {
       hasFile: view.hasFile, fileName: view.fileName || null, uploadedAt: view.uploadedAt || null, rejectReason: view.rejectReason || null,
+      noFileOnRecord: view.noFileOnRecord,
     }),
   };
 }
 
+/** Checks and stores the content of an upload; answers with the file fields of the record, or why it is refused. */
+export async function storeFileContent(buffer: Buffer, fileName: string, contentType: string): Promise<{ file: any } | { refused: string }> {
+  const refused = complianceFileRefusal(buffer, fileName);
+  if (refused) return { refused };
+  try {
+    const stored = await uploadBufferToStorage({ buffer, contentType, fileName, subfolder: COMPLIANCE_FOLDER });
+    return { file: { fileUrl: stored.publicUrl, fileName, storagePath: stored.path, bucket: stored.bucket, uploadedAt: new Date().toISOString() } };
+  } catch (err: any) {
+    if (err?.name === "FileValidationError") return { refused: err.message };
+    throw err;
+  }
+}
+
+/** The file fields of a record whose file the browser sent straight to the object store. */
+export const recordedFile = (fileUrl: string, fileName: string) =>
+  ({ fileUrl, fileName: fileName.trim() || "document", storagePath: fileUrl, bucket: "blob", uploadedAt: new Date().toISOString() });
+
 /** The stored file for an upload, or the refusal to answer with. Shared by documents and certificates. */
 export async function storeComplianceFile(req: Request, clinicianId: string): Promise<{ file: any } | { refused: string }> {
   const file = (req as any).file;
-  const uploadedAt = new Date().toISOString();
-  if (file?.buffer) {
-    const refused = complianceFileRefusal(file.buffer, file.originalname);
-    if (refused) return { refused };
-    try {
-      const stored = await uploadBufferToStorage({
-        buffer: file.buffer, contentType: file.mimetype, fileName: file.originalname, subfolder: COMPLIANCE_FOLDER,
-      });
-      return { file: { fileUrl: stored.publicUrl, fileName: file.originalname, storagePath: stored.path, bucket: stored.bucket, uploadedAt } };
-    } catch (err: any) {
-      if (err?.name === "FileValidationError") return { refused: err.message };
-      throw err;
-    }
-  }
+  if (file?.buffer) return storeFileContent(file.buffer, file.originalname, file.mimetype);
   // Direct-to-Blob: the browser sent the file straight to the object store and records its address here.
   const fileUrl = String(req.body.fileUrl || "").trim();
   if (!fileUrl) return { file: null };
   const refused = await fileUrlRefusal(fileUrl, clinicianId, complianceRole((req as any).user) === "clinician");
-  if (refused) return { refused };
-  return { file: { fileUrl, fileName: String(req.body.fileName || "").trim() || "document", storagePath: fileUrl, bucket: "blob", uploadedAt } };
+  return refused ? { refused } : { file: recordedFile(fileUrl, String(req.body.fileName || "")) };
 }
 
 /** A new file starts a new review: the last decision was about the file it replaces. */

@@ -1,11 +1,10 @@
 /**
- * controllers/clinicianComplianceExtra.ts — CLN 04 bulk upload, pre-start checklist and
+ * controllers/clinicianComplianceExtra.ts — CLN 04 pre-start checklist and
  * the scheduled expiry check. Extends the existing compliance controller; reuses the
  * app_records model layer, the %-recalc lib, and the CRON_SECRET HTTP-cron pattern.
  */
 import { Request, Response } from "express";
 import Clinician from "../models/Clinician.js";
-import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 import {
@@ -16,64 +15,7 @@ import {
 } from "../lib/clinicianCompliance.js";
 import { basicInfoReminders, gphcExpiryAlerts } from "../lib/clinicianBasicInfo.js";
 import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
-import { fileUrlRefusal } from "../lib/complianceFiles.js";
 import { raiseDocumentExpired } from "../lib/complianceEvents.js";
-import { userIdOf } from "../lib/complianceAccess.js";
-import { toDateColumn } from "../lib/tableStore.js";
-
-/** Bulk upload by compliance_training: JSON documents[] each linked to its clinician. */
-export const bulkUploadCompliance = async (req: Request, res: Response) => {
-  try {
-    const items: any[] = req.body.documents;
-    const uploadedBy = userIdOf((req as any).user);
-
-    const results: any[] = [];
-    const touched = new Set<string>();
-    for (const it of items) {
-      const { clinicianId, docName } = it;
-      const refuse = (reason: string) => results.push({ ok: false, reason, clinicianId, docName });
-
-      let expiryDate: string | null;
-      try { expiryDate = toDateColumn(it.expiryDate, "expiryDate"); }
-      catch (e: any) { refuse(e.message); continue; }
-
-      const clinician = await (Clinician as any).findById(clinicianId).lean();
-      if (!clinician) { refuse("clinician not found"); continue; }
-
-      // Review (F3): never record an arbitrary external URL as an uploaded document.
-      const refused = it.fileUrl ? await fileUrlRefusal(it.fileUrl, clinicianId, false) : null;
-      if (refused) { refuse(refused); continue; }
-
-      const doc = await (ClinicianComplianceDoc as any).create({
-        clinician:  clinicianId,
-        docName:    it.docName,
-        docKey:     it.docKey || "",
-        fileUrl:    it.fileUrl || "",
-        fileName:   it.fileName || "",
-        expiryDate,
-        mandatory:  it.mandatory !== false,
-        status:     it.fileUrl ? "uploaded" : "missing",
-        uploadedBy,
-        uploadedAt: new Date().toISOString(),
-      });
-      results.push({ ok: true, clinicianId, docId: String(doc._id ?? doc.id), docName: it.docName });
-      touched.add(clinicianId);
-    }
-
-    for (const cid of touched) await recalcCompliancePercentage(cid); // CLN 04 live recalc
-
-    const saved = results.filter((r) => r.ok).length;
-    await logAudit(req, "BULK_UPLOAD_COMPLIANCE", "ClinicianComplianceDoc", {
-      detail: `Bulk compliance upload: ${saved}/${items.length} saved across ${touched.size} clinicians`,
-      before: null,
-      after:  { saved, clinicians: touched.size, documents: results.filter((r) => r.ok).map(({ clinicianId, docId, docName }) => ({ clinicianId, docId, docName })) },
-    });
-    return res.status(201).json({ results, saved, clinicians: touched.size });
-  } catch (err: any) {
-    console.error("bulkUploadCompliance ERROR:", err?.message);
-    return res.status(500).json({ message: "Bulk upload failed" });
-  }
-};
 
 /** Pre-start checklist (CMP 06): the pre-start documents for the clinician's type, and which are missing. */
 export const getPreStartChecklist = async (req: Request, res: Response) => {

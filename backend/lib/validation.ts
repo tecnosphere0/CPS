@@ -10,6 +10,7 @@ import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
 import { validateDocumentFile } from "./documentPolicy.js";
 import { isUuid, toDateColumn } from "./tableStore.js";
+import { COMPLIANCE_BULK_MAX_FILES } from "../config/clinicianConfig.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
 export const loginSchema = z.object({
@@ -468,18 +469,6 @@ export const setAvailabilitySchema = z.object({
   }).passthrough().optional(),
 }).passthrough();
 
-export const bulkComplianceSchema = z.object({
-  documents: z.array(z.object({
-    clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
-    docName:     z.string().trim().min(1, "docName is required").max(255),
-    docKey:      z.string().trim().max(100).optional(),
-    fileUrl:     z.string().trim().max(1000).optional(),
-    fileName:    z.string().trim().max(255).optional(),
-    expiryDate:  z.string().trim().max(50).nullable().optional(),
-    mandatory:   z.boolean().optional(),
-  })).min(1, "documents[] must not be empty"),
-});
-
 export const createClinicianSchema = z.object({
   fullName: z.string().trim().min(1).max(255).optional(),
   name: z.string().trim().min(1).max(255).optional(),
@@ -617,6 +606,24 @@ export const updateCertificateSchema = addCertificateSchema.partial();
 
 /** The reviewer confirms the expiry date, or corrects it (CMP 02). */
 export const approveComplianceDocSchema = z.object({ expiryDate: calendarDay.optional() }).default({});
+
+const fromJson = (value: unknown) => {
+  if (typeof value !== "string") return value;
+  try { return JSON.parse(value); } catch { return value; }
+};
+
+/** The rows of a bulk upload (CMP 03); next to files, a multipart request carries them as JSON text. */
+export const bulkComplianceSchema = z.object({
+  documents: z.preprocess(fromJson, z.array(z.object({
+    clinicianId:     uuidParam,
+    catalogueId:     uuidParam,
+    certificateName: z.string().trim().max(200).optional(),
+    expiryDate:      calendarDay.optional(),
+    fileName:        z.string().trim().min(1, "fileName is required").max(255),
+    size:            z.number().nonnegative().optional(),
+    fileUrl:         z.string().trim().max(1000).optional(),
+  })).min(1, "documents[] must not be empty").max(COMPLIANCE_BULK_MAX_FILES)),
+});
 
 /** Either our own check before an upload, or the object store's handshake (its own fields are passed on). */
 export const blobUploadTokenSchema = z.object({

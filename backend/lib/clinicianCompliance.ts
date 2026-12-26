@@ -187,7 +187,7 @@ export async function syncFromCertificates(documentId: string, today: string = u
   ]);
   if (!doc) return null;
   // Without certificates the document is what its own file is; one that never had a file is missing again.
-  const change = certificates.length ? fromCertificates(certificates, today)
+  const change = certificates.length ? { ...fromCertificates(certificates, today), noFileOnRecord: certificates.every((c: any) => c.noFileOnRecord) }
     : doc.fileUrl || doc.noFileOnRecord ? {} : { status: "missing", expiryDate: null };
   return (ClinicianComplianceDoc as any).findByIdAndUpdate(documentId, change, { new: true });
 }

@@ -71,6 +71,9 @@ export const COMPLIANCE_DOC_TYPES = [
 // Module 06 section 10 pt15: file types and size of compliance documents.
 export const COMPLIANCE_ALLOWED_FILE_TYPES = ["pdf", "jpg", "jpeg", "png", "doc", "docx"] as const;
 export const COMPLIANCE_MAX_FILE_MB = Number(process.env.COMPLIANCE_MAX_FILE_MB) || 25;
+/** One bulk upload (CMP 03): "many files" in section 10 pt8, which gives no figure. */
+export const COMPLIANCE_BULK_MAX_FILES = 50;
+export const COMPLIANCE_BULK_MAX_MB = 250;
 /** How long a link to a compliance file works. Section 10 pt9 says "short-lived" and gives no figure. */
 export const COMPLIANCE_FILE_LINK_SECONDS = 120;
 // Section 10 pt15: how long expired documents are kept, and who may delete.

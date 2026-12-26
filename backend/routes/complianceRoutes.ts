@@ -8,7 +8,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
-import { uploadComplianceFile } from "../middleware/upload.js";
+import { uploadComplianceFile, uploadComplianceFiles } from "../middleware/upload.js";
 import {
   validateBody, validateParams, validateQuery, approveComplianceDocSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, bulkComplianceSchema,
   uuidParam, clinicianDocumentSchema, addCertificateSchema, updateCertificateSchema, blobUploadTokenSchema, fileLinkSchema, complianceListQuerySchema,
@@ -23,9 +23,10 @@ import {
 import {
   listCertificates, addCertificate, updateCertificate, approveCertificate, rejectCertificate, deleteCertificate,
 } from "../controllers/complianceCertificateController.js";
-import { bulkUploadCompliance, getPreStartChecklist } from "../controllers/clinicianComplianceExtra.js";
+import { getPreStartChecklist } from "../controllers/clinicianComplianceExtra.js";
+import { bulkUploadCompliance, previewBulkUpload } from "../controllers/complianceBulkController.js";
 import { createFileLink, openFile } from "../controllers/complianceFileController.js";
-import { listClinicianCompliance, complianceReport } from "../controllers/complianceReportController.js";
+import { listClinicianCompliance, complianceReport, complianceChaseList } from "../controllers/complianceReportController.js";
 
 const router = Router();
 
@@ -61,16 +62,42 @@ const uploadParams      = validateParams(z.object({ id: uuidParam, docId: z.unio
  *     responses:
  *       200: { description: The report }
  *       403: { description: super_admin and compliance_training only }
- * /api/v1/compliance/bulk-upload:
+ * /api/v1/compliance/chase-list:
+ *   get:
+ *     summary: Imported documents that count but have no file on record
+ *     tags: [Compliance]
+ *     parameters:
+ *       - { in: query, name: opsManager, schema: { type: string, format: uuid } }
+ *       - { in: query, name: clinicianType, schema: { type: string } }
+ *       - { in: query, name: search, schema: { type: string } }
+ *     responses:
+ *       200: { description: "{ documents, total }" }
+ *       403: { description: super_admin and compliance_training only }
+ * /api/v1/compliance/bulk-upload/preview:
  *   post:
- *     summary: Record documents for several clinicians at once
+ *     summary: Check the rows of a bulk upload without saving anything
  *     tags: [Compliance]
  *     responses:
- *       201: { description: The result of each document }
+ *       200: { description: "{ ready, rows }: per row the problem, if any, and what saving it does" }
+ *       403: { description: super_admin and compliance_training only }
+ * /api/v1/compliance/bulk-upload:
+ *   post:
+ *     summary: Save many files as approved documents, all or none, with one audit entry
+ *     description: >
+ *       multipart/form-data. `documents` is a JSON list with clinicianId, catalogueId, expiryDate, fileName and, for
+ *       training, certificateName. The i-th entry of `files` is the file of the i-th document.
+ *     tags: [Compliance]
+ *     responses:
+ *       201: { description: "{ saved, clinicians, documents }" }
+ *       400: { description: Nothing was saved; `rows` says what to correct }
+ *       403: { description: super_admin and compliance_training only }
+ *       413: { description: The files together are too large }
  */
 router.get("/clinicians", ...staff, validateQuery(complianceListQuerySchema), listClinicianCompliance);
 router.get("/report", ...managers, validateQuery(complianceListQuerySchema), complianceReport);
-router.post("/bulk-upload", ...managers, validateBody(bulkComplianceSchema), bulkUploadCompliance);
+router.get("/chase-list", ...managers, validateQuery(complianceListQuerySchema), complianceChaseList);
+router.post("/bulk-upload/preview", ...managers, validateBody(bulkComplianceSchema), previewBulkUpload);
+router.post("/bulk-upload", ...managers, uploadComplianceFiles, validateBody(bulkComplianceSchema), bulkUploadCompliance);
 
 /**
  * @openapi

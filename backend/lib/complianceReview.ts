@@ -33,19 +33,26 @@ export function expiryDateFor(entry: any, date: string | null): { expiryDate: st
   return { expiryDate: date || null };
 }
 
-/** The approved GPhC document is the one source of the clinician's gphc_expiry. */
-export async function syncGphcExpiry(req: Request, clinicianId: string, entry: any): Promise<void> {
-  if (!isGphc(entry)) return;
+/** The approved GPhC document is the one source of the clinician's gphc_expiry. Returns the change, or null when there is none. */
+export async function applyGphcExpiry(clinicianId: string, entry: any): Promise<{ before: string | null; after: string } | null> {
+  if (!isGphc(entry)) return null;
   const [clinician, docs] = await Promise.all([
     (Clinician as any).findById(clinicianId).lean(), (ClinicianComplianceDoc as any).find({ clinician: clinicianId }).lean(),
   ]);
   const { current, status } = documentState(entry, docs);
-  if (!["approved", "expired"].includes(status) || !current.expiryDate || current.expiryDate === clinician.gphcExpiry) return;
+  if (!["approved", "expired"].includes(status) || !current.expiryDate || current.expiryDate === clinician.gphcExpiry) return null;
   await (Clinician as any).findByIdAndUpdate(clinicianId, { gphcExpiry: current.expiryDate });
+  return { before: clinician.gphcExpiry ?? null, after: current.expiryDate };
+}
+
+/** The same after a review of one document, with its audit entry. */
+export async function syncGphcExpiry(req: Request, clinicianId: string, entry: any): Promise<void> {
+  const change = await applyGphcExpiry(clinicianId, entry);
+  if (!change) return;
   await logAudit(req as any, "UPDATE_GPHC_EXPIRY", "Clinician", {
     resourceId: clinicianId, clinician_id: clinicianId,
     detail: `GPhC expiry of clinician ${clinicianId} set from the approved document`,
-    before: { gphcExpiry: clinician.gphcExpiry ?? null }, after: { gphcExpiry: current.expiryDate },
+    before: { gphcExpiry: change.before }, after: { gphcExpiry: change.after },
   });
 }
 

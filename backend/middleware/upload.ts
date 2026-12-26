@@ -1,10 +1,11 @@
 import { Request, Response, NextFunction } from "express";
 import multer from "multer";
+import fs from "fs";
 import path from "path";
 import rateLimit from "express-rate-limit";
 import authConfig from "../config/authConfig.js";
 import { getClientIp } from "../lib/getClientIp.js";
-import { COMPLIANCE_ALLOWED_FILE_TYPES, COMPLIANCE_MAX_FILE_MB } from "../config/clinicianConfig.js";
+import { COMPLIANCE_ALLOWED_FILE_TYPES, COMPLIANCE_BULK_MAX_FILES, COMPLIANCE_BULK_MAX_MB, COMPLIANCE_MAX_FILE_MB } from "../config/clinicianConfig.js";
 
 const storage = multer.memoryStorage();
 
@@ -217,15 +218,41 @@ const complianceUpload = multer({
   fileFilter: allowOnly(COMPLIANCE_EXT_TO_MIME),
 });
 
+const complianceUploadError = (err: any, req: Request, res: Response, next: NextFunction) => {
+  if (err.code === "LIMIT_FILE_SIZE") {
+    return res.status(400).json({ success: false, message: `File too large. Maximum size is ${COMPLIANCE_MAX_FILE_MB}MB.` });
+  }
+  if (err instanceof FileValidationError) err.message += ` Allowed types: ${COMPLIANCE_TYPES_TEXT}.`;
+  return handleMulterError(err, req, res, next);
+};
+
 /** One compliance file in the field "file". */
 export const uploadComplianceFile = (req: Request, res: Response, next: NextFunction) =>
-  complianceUpload.single("file")(req, res, (err: any) => {
-    if (err?.code === "LIMIT_FILE_SIZE") {
-      return res.status(400).json({ success: false, message: `File too large. Maximum size is ${COMPLIANCE_MAX_FILE_MB}MB.` });
+  complianceUpload.single("file")(req, res, (err: any) => (err ? complianceUploadError(err, req, res, next) : next()));
+
+// Many large files do not fit in memory: they wait in the system's temporary folder until the request is answered.
+const complianceBulkUpload = multer({
+  storage: multer.diskStorage({}),
+  preservePath: true,
+  limits: { fileSize: COMPLIANCE_MAX_FILE_BYTES + 1, files: COMPLIANCE_BULK_MAX_FILES },
+  fileFilter: allowOnly(COMPLIANCE_EXT_TO_MIME),
+});
+
+/** The files of a bulk upload in the field "files" (CMP 03). */
+export const uploadComplianceFiles = (req: Request, res: Response, next: NextFunction) => {
+  if (Number(req.headers["content-length"]) > (COMPLIANCE_BULK_MAX_MB + 1) * 1024 * 1024) {
+    return res.status(413).json({ success: false, message: `One bulk upload can hold ${COMPLIANCE_BULK_MAX_MB}MB. Send the rest in another one.` });
+  }
+  complianceBulkUpload.array("files")(req, res, (err: any) => {
+    if (err?.code === "LIMIT_FILE_COUNT") {
+      return res.status(400).json({ success: false, message: `One bulk upload can hold ${COMPLIANCE_BULK_MAX_FILES} files. Send the rest in another one.` });
     }
-    if (err instanceof FileValidationError) err.message += ` Allowed types: ${COMPLIANCE_TYPES_TEXT}.`;
-    return err ? handleMulterError(err, req, res, next) : next();
+    if (err) return complianceUploadError(err, req, res, next);
+    const files = ((req as any).files ?? []) as Express.Multer.File[];
+    res.once("close", () => files.forEach((file) => fs.unlink(file.path, () => {})));
+    next();
   });
+};
 
 /**
  * Per-user upload rate limiter (AUTH 14)
