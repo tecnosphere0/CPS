@@ -636,9 +636,12 @@ export const fileLinkSchema = z.object({ download: z.boolean().optional() }).def
 
 export const complianceListQuerySchema = z.object({
   opsManager:    z.union([z.literal(""), uuidParam]).optional(),
+  client:        z.string().trim().max(100).optional(),
   clinicianType: z.string().trim().max(50).optional(),
+  document:      z.union([z.literal(""), uuidParam]).optional(),
   search:        z.string().trim().max(255).optional(),
 });
+export const complianceExportQuerySchema = complianceListQuerySchema.extend({ format: z.enum(["csv", "pdf"]) });
 
 export const rejectComplianceDocSchema = z.object({
   reason: z.string().trim().min(1, "reason is required").max(1000),

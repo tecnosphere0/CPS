@@ -13,7 +13,7 @@ import DocumentGroup             from "../models/DocumentGroup.js";
 import { logAudit }              from "../middleware/auditLogger.js";
 import {
   activeCatalogue, complianceOf, documentState, evaluateCompliance, isExpiring, isFor, recalcCompliancePercentage,
-  requiredDocuments, statusOn, syncFromCertificates, ukDay,
+  remindersOf, requiredDocuments, statusOn, syncFromCertificates, ukDay,
 } from "../lib/clinicianCompliance.js";
 import { catalogueEntryFor, expiryDateFor, sendRejection, syncGphcExpiry } from "../lib/complianceReview.js";
 import { normalizeId }           from "../lib/ids.js";
@@ -114,6 +114,7 @@ export const getCompliance = async (req: Request, res: Response, next: NextFunct
       docs:         views,
       checklist:    requiredDocuments(catalogue, clinicianType).map((entry) => documentRow(entry, docs, user)),
       percentage:   evaluateCompliance(clinicianType, docs, catalogue).percentage,
+      reminders:    remindersOf(catalogue, docs),
       total:        docs.length,
       expiringSoon: views.filter((d) => d.expiring).length,
     });

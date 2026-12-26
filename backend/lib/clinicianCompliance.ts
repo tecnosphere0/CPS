@@ -39,13 +39,16 @@ export const isPastExpiry = (record: any, today: string = ukDay()): boolean =>
 export const statusOn = (record: any, today: string = ukDay()): string =>
   record.status === "approved" && isPastExpiry(record, today) ? "expired" : record.status || "missing";
 
+/** Whole days from today to an expiry date; negative once it has passed. */
+export const daysUntil = (expiryDate: any, today: string = ukDay()): number =>
+  Math.round((Date.parse(String(expiryDate).slice(0, 10)) - Date.parse(today)) / DAY_MS);
+
 const isValid = (record: any, today: string): boolean => statusOn(record, today) === "approved";
 
 /** Approved, and within the reminder period before its expiry date (CMP 02, CMP 07). */
 export function isExpiring(record: any, category = "", today: string = ukDay()): boolean {
   if (!record?.expiryDate || !isValid(record, today)) return false;
-  const daysLeft = (Date.parse(String(record.expiryDate).slice(0, 10)) - Date.parse(today)) / DAY_MS;
-  return daysLeft <= (category === "training" ? COMPLIANCE_EXPIRING_DAYS.training : COMPLIANCE_EXPIRING_DAYS.document);
+  return daysUntil(record.expiryDate, today) <= (category === "training" ? COMPLIANCE_EXPIRING_DAYS.training : COMPLIANCE_EXPIRING_DAYS.document);
 }
 
 /** The latest upload, or null. */
@@ -101,6 +104,18 @@ export function documentState(entry: any, docs: any[], today: string = ukDay()):
     expiring: isExpiring(current, entry.category, today),
     renewal: latest !== current && ["uploaded", "rejected"].includes(latest?.status) ? latest : null,
   };
+}
+
+/**
+ * The reminders a clinician sees on their home page (CMP 10): the documents they are emailed about (CMP 07), from the
+ * first reminder until the renewal is uploaded, soonest expiry first.
+ */
+export function remindersOf(catalogue: any[], docs: any[], today: string = ukDay()): Array<{ document: string; expiryDate: string; daysLeft: number }> {
+  return catalogue
+    .map((entry) => ({ entry, ...documentState(entry, docs, today) }))
+    .filter(({ status, expiring, current, renewal }) => (status === "expired" || expiring) && current.expiryDate && renewal?.status !== "uploaded")
+    .map(({ entry, current }) => ({ document: entry.name, expiryDate: current.expiryDate, daysLeft: daysUntil(current.expiryDate, today) }))
+    .sort((a, b) => a.daysLeft - b.daysLeft);
 }
 
 /* ── Percentage (CMP 05) ─────────────────────────────────────────────────── */

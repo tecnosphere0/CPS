@@ -83,6 +83,14 @@ export const COMPLIANCE_DELETE_ROLES = ["super_admin"] as const;
 /** An approved document is shown as "expiring" this many days before its date: the first reminder (section 10 pt4). */
 export const COMPLIANCE_EXPIRING_DAYS = { document: 30, training: 60 } as const;
 
+/** The bands of the expiry view, in days until expiry (section 10 pt11). A document is valid on its expiry date itself. */
+export const COMPLIANCE_EXPIRY_BANDS = [
+  { key: "expired", from: -Infinity, to: -1 },
+  { key: "upTo7", from: 0, to: 7 },
+  { key: "from8To14", from: 8, to: 14 },
+  { key: "from15To30", from: 15, to: 30 },
+] as const;
+
 /**
  * Module 06 section 10 pt4: the days before expiry at which a message is sent; once a document has expired, one
  * every day until it is renewed. To the clinician (CMP 07) and to management (CMP 08: 28 days, then weekly).

@@ -11,7 +11,7 @@ import { allowRoles } from "../middleware/roleCheck.js";
 import { uploadComplianceFile, uploadComplianceFiles } from "../middleware/upload.js";
 import {
   validateBody, validateParams, validateQuery, approveComplianceDocSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, bulkComplianceSchema,
-  uuidParam, clinicianDocumentSchema, addCertificateSchema, updateCertificateSchema, blobUploadTokenSchema, fileLinkSchema, complianceListQuerySchema,
+  uuidParam, clinicianDocumentSchema, addCertificateSchema, updateCertificateSchema, blobUploadTokenSchema, fileLinkSchema, complianceListQuerySchema, complianceExportQuerySchema,
 } from "../lib/validation.js";
 import {
   requireComplianceRecord, COMPLIANCE_MANAGERS, COMPLIANCE_STAFF, COMPLIANCE_RECORD_ROLES, COMPLIANCE_FILE_ROLES,
@@ -26,7 +26,9 @@ import {
 import { getPreStartChecklist } from "../controllers/clinicianComplianceExtra.js";
 import { bulkUploadCompliance, previewBulkUpload } from "../controllers/complianceBulkController.js";
 import { createFileLink, openFile } from "../controllers/complianceFileController.js";
-import { listClinicianCompliance, complianceReport, complianceChaseList } from "../controllers/complianceReportController.js";
+import {
+  listClinicianCompliance, listExpiryBands, listFilterOptions, listReviewQueue, getComplianceReport, exportComplianceReport, complianceChaseList,
+} from "../controllers/complianceReportController.js";
 
 const router = Router();
 
@@ -46,15 +48,48 @@ const uploadParams      = validateParams(z.object({ id: uuidParam, docId: z.unio
  * /api/v1/compliance/clinicians:
  *   get:
  *     summary: Compliance percentage of each active clinician
- *     description: An ops_manager gets their own staff only.
+ *     description: >
+ *       An ops_manager gets their own staff only. With `document`: those who must hold it, with its status and expiry
+ *       date. The same filters work on the expiry view, the report, the review queue and the chase list.
  *     tags: [Compliance]
  *     parameters:
  *       - { in: query, name: opsManager, schema: { type: string, format: uuid } }
+ *       - { in: query, name: client, description: The id of a PCN, schema: { type: string } }
  *       - { in: query, name: clinicianType, schema: { type: string } }
+ *       - { in: query, name: document, description: The id of a catalogue entry, schema: { type: string, format: uuid } }
  *       - { in: query, name: search, schema: { type: string } }
  *     responses:
  *       200: { description: "{ clinicians, total }" }
  *       403: { description: Role not allowed }
+ * /api/v1/compliance/filters:
+ *   get:
+ *     summary: What the filters can be set to, from the clinicians this user may see
+ *     tags: [Compliance]
+ *     responses:
+ *       200: { description: "{ opsManagers, clients, clinicianTypes, documents }" }
+ * /api/v1/compliance/expiry:
+ *   get:
+ *     summary: The documents that have expired or expire within 30 days, in the bands expired, up to 7, 8 to 14 and 15 to 30 days
+ *     tags: [Compliance]
+ *     responses:
+ *       200: { description: "{ bands: [{ key, documents }] }" }
+ *       403: { description: Role not allowed }
+ * /api/v1/compliance/report/export:
+ *   get:
+ *     summary: The report as a file
+ *     tags: [Compliance]
+ *     parameters:
+ *       - { in: query, name: format, required: true, schema: { type: string, enum: [csv, pdf] } }
+ *     responses:
+ *       200: { description: The file }
+ *       403: { description: super_admin and compliance_training only }
+ * /api/v1/compliance/review-queue:
+ *   get:
+ *     summary: The uploads that wait for a decision, the longest wait first
+ *     tags: [Compliance]
+ *     responses:
+ *       200: { description: "{ documents, total }" }
+ *       403: { description: super_admin and compliance_training only }
  * /api/v1/compliance/report:
  *   get:
  *     summary: Fully compliant clinicians, the others with each shortfall, and the overall percentage
@@ -68,7 +103,9 @@ const uploadParams      = validateParams(z.object({ id: uuidParam, docId: z.unio
  *     tags: [Compliance]
  *     parameters:
  *       - { in: query, name: opsManager, schema: { type: string, format: uuid } }
+ *       - { in: query, name: client, description: The id of a PCN, schema: { type: string } }
  *       - { in: query, name: clinicianType, schema: { type: string } }
+ *       - { in: query, name: document, description: The id of a catalogue entry, schema: { type: string, format: uuid } }
  *       - { in: query, name: search, schema: { type: string } }
  *     responses:
  *       200: { description: "{ documents, total }" }
@@ -94,7 +131,11 @@ const uploadParams      = validateParams(z.object({ id: uuidParam, docId: z.unio
  *       413: { description: The files together are too large }
  */
 router.get("/clinicians", ...staff, validateQuery(complianceListQuerySchema), listClinicianCompliance);
-router.get("/report", ...managers, validateQuery(complianceListQuerySchema), complianceReport);
+router.get("/filters", ...staff, listFilterOptions);
+router.get("/expiry", ...staff, validateQuery(complianceListQuerySchema), listExpiryBands);
+router.get("/report", ...managers, validateQuery(complianceListQuerySchema), getComplianceReport);
+router.get("/report/export", ...managers, validateQuery(complianceExportQuerySchema), exportComplianceReport);
+router.get("/review-queue", ...managers, validateQuery(complianceListQuerySchema), listReviewQueue);
 router.get("/chase-list", ...managers, validateQuery(complianceListQuerySchema), complianceChaseList);
 router.post("/bulk-upload/preview", ...managers, validateBody(bulkComplianceSchema), previewBulkUpload);
 router.post("/bulk-upload", ...managers, uploadComplianceFiles, validateBody(bulkComplianceSchema), bulkUploadCompliance);
