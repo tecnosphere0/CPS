@@ -2,14 +2,16 @@
  * Module 05 ROT 02 — who is on leave, off sick or on CPPE training on one day.
  *
  * Read from the shifts, and from the approved leave entries for clinicians who have no shift that day.
- * A clinician who is booked to work that day is not counted from a leave entry: the rota is what counts.
+ * A clinician who has a shift that day is not counted from a leave entry: the rota is what counts.
  */
 import { query } from "../config/db.js";
 import { fetchShiftRows } from "../controllers/rotaController.js";
+import { LEAVE_STATUSES } from "../config/rotaConfig.js";
+import { approvedLeave } from "./approvedLeave.js";
+import { idsOfClinician } from "./clinicianRestriction.js";
 import { addDays } from "./dateOnly.js";
 
-const LISTS = ["annual_leave", "sick", "cppe_training"] as const;
-const LEAVE_TYPE_STATUS: Record<string, (typeof LISTS)[number]> = { annual: "annual_leave", sick: "sick", cppe: "cppe_training" };
+const LISTS = LEAVE_STATUSES;
 
 interface Absence { status: (typeof LISTS)[number]; clinician_id: string; clinician_name: string; practices: { id: string; name: string | null }[] }
 
@@ -24,27 +26,17 @@ export async function dailyBreakdown(date: string, ownPractices?: (ids: string[]
     if (practice && !list.some((p) => p.id === practice.id)) list.push(practice);
   };
 
-  const atWork = new Set<string>();
+  const onRota = new Set<string>();
   for (const s of shifts) {
     if (LISTS.includes(s.status)) add(s.status, s.clinician_id, s.clinician_name, { id: s.practice_id, name: s.practice_name || null });
-    else if (["working", "cover"].includes(s.status)) atWork.add(s.clinician_id);
+    else if (!["working", "cover"].includes(s.status)) continue;
+    onRota.add(s.clinician_id);
   }
 
-  const leave = await query(
-    `SELECT DISTINCT ON (e.id) e.data->>'clinician' AS clinician_id, e.data->>'leaveType' AS leave_type,
-            COALESCE(c.full_name, cr.data->>'fullName', cr.data->>'name') AS clinician_name
-       FROM app_records e
-       LEFT JOIN clinicians c ON c.id::text = e.data->>'clinician'
-       LEFT JOIN app_records cr ON cr.model = 'Clinician' AND cr.id = e.data->>'clinician'
-      WHERE e.model = 'ClinicianLeaveEntry' AND e.data->>'approved' = 'true'
-        AND COALESCE(e.data->>'rejected', 'false') <> 'true'
-        AND LEFT(e.data->>'startDate', 10) <= $1
-        AND LEFT(COALESCE(e.data->>'endDate', e.data->>'startDate'), 10) >= $1`,
-    [date]
-  );
-  for (const l of leave.rows) {
-    const status = LEAVE_TYPE_STATUS[l.leave_type];
-    if (status && l.clinician_id && !atWork.has(l.clinician_id)) add(status, l.clinician_id, l.clinician_name);
+  for (const l of await approvedLeave(date, date)) {
+    if (!l.status || (await idsOfClinician(l.clinician_id)).some((id) => onRota.has(id))) continue;
+    add(l.status, l.clinician_id, l.clinician_name);
+    onRota.add(l.clinician_id); // one status a day, also when two leave entries overlap
   }
 
   let rows = [...absences.values()];
