@@ -1,5 +1,7 @@
 import nodemailer from "nodemailer";
-import { complianceRejectedTemplate } from "../lib/emailTemplates.js";
+import {
+  complianceAlertTemplate, complianceRejectedTemplate, complianceReminderTemplate, complianceSummaryTemplate, EmailResult,
+} from "../lib/emailTemplates.js";
 
 const transporter = nodemailer.createTransport({
   host: process.env.EMAIL_HOST,
@@ -28,17 +30,34 @@ export interface ComplianceRejectedEmailArgs {
   reason: string;
 }
 
+type Addressed<Template extends (ctx: any) => EmailResult, Link extends string> =
+  Omit<Parameters<Template>[0], "fullName" | Link> & { name: string; email: string };
+export type ComplianceReminderEmailArgs = Addressed<typeof complianceReminderTemplate, "portalUrl">;
+export type ComplianceAlertEmailArgs = Addressed<typeof complianceAlertTemplate, "clinicianUrl"> & { clinicianId: string };
+export type ComplianceSummaryEmailArgs = Addressed<typeof complianceSummaryTemplate, "listUrl">;
+
 /** The address of the site, for links in emails. */
 const siteUrl = () =>
   (process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",")[0].trim() : "") || process.env.FRONTEND_URL || "http://localhost:5173";
 
+const CERTIFICATES_PAGE = "/portal/clinician/certificates";
+
+/** Sends it and records in the audit log that it was sent. */
+async function deliver(email: string, { subject, html, text }: EmailResult, templateName: string): Promise<void> {
+  await transporter.sendMail({ from: process.env.EMAIL_FROM, to: email, subject, html, text });
+  const { logCommunicationAudit } = await import("../middleware/auditLogger.js");
+  await logCommunicationAudit({ recipientEmail: email, subject, templateName, channel: "EMAIL" });
+}
+
 export const emailServiceDelegate = {
-  sendComplianceRejectedEmail: async ({ name, email, document, reason }: ComplianceRejectedEmailArgs) => {
-    const { subject, html, text } = complianceRejectedTemplate({ fullName: name, document, reason, portalUrl: `${siteUrl()}/portal/clinician/certificates` });
-    await transporter.sendMail({ from: process.env.EMAIL_FROM, to: email, subject, html, text });
-    const { logCommunicationAudit } = await import("../middleware/auditLogger.js");
-    await logCommunicationAudit({ recipientEmail: email, subject, templateName: "COMPLIANCE_DOCUMENT_REJECTED", channel: "EMAIL" });
-  },
+  sendComplianceRejectedEmail: ({ name, email, document, reason }: ComplianceRejectedEmailArgs) =>
+    deliver(email, complianceRejectedTemplate({ fullName: name, document, reason, portalUrl: siteUrl() + CERTIFICATES_PAGE }), "COMPLIANCE_DOCUMENT_REJECTED"),
+  sendComplianceReminderEmail: ({ name, email, ...about }: ComplianceReminderEmailArgs) =>
+    deliver(email, complianceReminderTemplate({ ...about, fullName: name, portalUrl: siteUrl() + CERTIFICATES_PAGE }), "COMPLIANCE_REMINDER"),
+  sendComplianceAlertEmail: ({ name, email, clinicianId, ...about }: ComplianceAlertEmailArgs) =>
+    deliver(email, complianceAlertTemplate({ ...about, fullName: name, clinicianUrl: `${siteUrl()}/dashboard/clinicians/${clinicianId}?tab=compliance` }), "COMPLIANCE_ALERT"),
+  sendComplianceSummaryEmail: ({ name, email, ...summary }: ComplianceSummaryEmailArgs) =>
+    deliver(email, complianceSummaryTemplate({ ...summary, fullName: name, listUrl: `${siteUrl()}/dashboard/clinicians?tab=compliance` }), "COMPLIANCE_WEEKLY_SUMMARY"),
   sendWelcomeEmail: async ({ name, email, setPasswordToken, role }: WelcomeEmailArgs) => {
     const baseUrl = siteUrl();
 
@@ -252,3 +271,6 @@ export const sendWelcomeEmail = async (args: WelcomeEmailArgs) => {
 };
 
 export const sendComplianceRejectedEmail = (args: ComplianceRejectedEmailArgs) => emailServiceDelegate.sendComplianceRejectedEmail(args);
+export const sendComplianceReminderEmail = (args: ComplianceReminderEmailArgs) => emailServiceDelegate.sendComplianceReminderEmail(args);
+export const sendComplianceAlertEmail = (args: ComplianceAlertEmailArgs) => emailServiceDelegate.sendComplianceAlertEmail(args);
+export const sendComplianceSummaryEmail = (args: ComplianceSummaryEmailArgs) => emailServiceDelegate.sendComplianceSummaryEmail(args);

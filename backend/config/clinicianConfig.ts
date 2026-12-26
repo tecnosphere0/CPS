@@ -83,9 +83,20 @@ export const COMPLIANCE_DELETE_ROLES = ["super_admin"] as const;
 /** An approved document is shown as "expiring" this many days before its date: the first reminder (section 10 pt4). */
 export const COMPLIANCE_EXPIRING_DAYS = { document: 30, training: 60 } as const;
 
-// §10 pt1 — alert timing. The docs give conflicting schedules; ASSUMED reminder points
-// (days before expiry). ASSUMPTION TO CONFIRM (§10 pt1).
-export const COMPLIANCE_REMINDER_DAYS = [28, 14, 7, 0] as const;
+/**
+ * Module 06 section 10 pt4: the days before expiry at which a message is sent; once a document has expired, one
+ * every day until it is renewed. To the clinician (CMP 07) and to management (CMP 08: 28 days, then weekly).
+ */
+export const COMPLIANCE_REMINDER_POINTS = {
+  clinician:  { document: [30, 14, 7, 0],     training: [60, 30, 7, 0] },
+  management: { document: [28, 21, 14, 7, 0], training: [60, 30, 7, 0] },
+};
+/** The day of the weekly summary for Compliance and Training: Monday. ASSUMPTION: section 10 pt14 names no day. */
+export const COMPLIANCE_SUMMARY_WEEKDAY = 1;
+/** The daily job does not start before this hour in the UK (section 10 pt13). */
+export const COMPLIANCE_JOB_HOUR = 6;
+/** Who gets reminders (section 10 pt13): not inactive clinicians, and not leavers. */
+export const CURRENT_CLINICIAN_STATUSES = ["active", "onboarding"];
 
 export const CLINICIAN_ROLE_VISIBILITY = {
   // pt6 — finance is NOT named for clinician profiles (assumed excluded). NOTE: the live

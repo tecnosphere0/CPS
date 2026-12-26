@@ -5,7 +5,8 @@
     { "source": "/(.*)", "destination": "/api" }
   ],
   "crons": [
-    { "path": "/api/clinicians/cron/compliance-expiry", "schedule": "0 2 * * *" },
+    { "path": "/api/clinicians/cron/compliance-expiry", "schedule": "0 5 * * *" },
+    { "path": "/api/clinicians/cron/compliance-expiry", "schedule": "0 6 * * *" },
     { "path": "/api/clinicians/cron/basic-info-reminders", "schedule": "0 6 * * *" },
     { "path": "/api/auth/cron/anonymise-leavers", "schedule": "0 3 * * *" }
   ]

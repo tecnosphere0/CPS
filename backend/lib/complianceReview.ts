@@ -56,10 +56,14 @@ export async function syncGphcExpiry(req: Request, clinicianId: string, entry: a
   });
 }
 
+/** Where to write to a clinician: the address on their record or, without one, of their account. */
+export const clinicianEmail = async (clinician: any): Promise<string> =>
+  clinician.email || (clinician.user && (await (User as any).findById(String(clinician.user?._id ?? clinician.user)).lean())?.email) || "";
+
 /** Emails the clinician why their document was rejected. A failure does not undo the rejection; returns whether it was sent. */
 export async function sendRejection(clinician: any, document: string, reason: string): Promise<boolean> {
   try {
-    const email = clinician.email || (clinician.user && (await (User as any).findById(String(clinician.user)).lean())?.email);
+    const email = await clinicianEmail(clinician);
     if (!email) return false;
     await sendComplianceRejectedEmail({ name: clinician.fullName, email, document, reason });
     return true;

@@ -10,12 +10,13 @@ import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 import {
   recalcCompliancePercentage,
   markExpiredComplianceDocs,
-  complianceReminders,
   preStartComplete,
+  ukHour,
 } from "../lib/clinicianCompliance.js";
 import { basicInfoReminders, gphcExpiryAlerts } from "../lib/clinicianBasicInfo.js";
-import { BASIC_INFO_REMINDER_RECIPIENTS } from "../config/clinicianConfig.js";
+import { BASIC_INFO_REMINDER_RECIPIENTS, COMPLIANCE_JOB_HOUR } from "../config/clinicianConfig.js";
 import { raiseDocumentExpired } from "../lib/complianceEvents.js";
+import { sendClinicianReminders, sendManagementAlerts, sendWeeklySummaries } from "../lib/complianceReminders.js";
 
 /** Pre-start checklist (CMP 06): the pre-start documents for the clinician's type, and which are missing. */
 export const getPreStartChecklist = async (req: Request, res: Response) => {
@@ -28,7 +29,14 @@ export const getPreStartChecklist = async (req: Request, res: Response) => {
   }
 };
 
-/** Scheduled expiry check (CRON_SECRET): mark expired, collect reminder points, recalc. */
+/**
+ * The daily compliance job (CRON_SECRET), at 06:00 UK time (section 10 pt13): marks what has expired, stores the
+ * percentages, and sends the reminders (CMP 07), the alerts and the weekly summary (CMP 08). Running it again on the
+ * same day sends nothing twice.
+ *
+ * The scheduler (GET) counts in UTC, where 06:00 in the UK is 05:00 in summer and 06:00 in winter. It calls at both,
+ * and a call before 06:00 UK time does nothing. A POST, by hand, runs at any time.
+ */
 export const complianceExpiryCron = async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
   const expected = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
@@ -36,6 +44,9 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
 
   try {
     const now = Date.now();
+    if (req.method === "GET" && ukHour(now) < COMPLIANCE_JOB_HOUR) {
+      return res.json({ success: true, skipped: `Runs from 0${COMPLIANCE_JOB_HOUR}:00 UK time` });
+    }
     const expired = await markExpiredComplianceDocs(now);
     let alerts = 0; // for the ops manager and Compliance and Training (CMP 06)
 
@@ -49,14 +60,13 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
         before: { status: d.previousStatus },
         after:  { status: "expired" },
       });
-      if (await raiseDocumentExpired(d)) alerts++;
+      if (await raiseDocumentExpired(d, now)) alerts++;
     }
 
-    const reminders = await complianceReminders(now);
     const touched = new Set<string>(expired.map((d: any) => String(d.clinician)));
     for (const cid of touched) {
       const before: any = await (Clinician as any).findById(cid).lean();
-      const pct = await recalcCompliancePercentage(cid);
+      const pct = await recalcCompliancePercentage(cid, now);
       // Review #6 (AUTH 09): audit the system-driven %-recalc with before/after.
       await logAudit(req, "RECALC_COMPLIANCE_PERCENTAGE", "Clinician", {
         resourceId: String(cid),
@@ -67,14 +77,10 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
       });
     }
 
-    // Reminder delivery (email) is Module 06/12's channel — here we only trigger/collect.
-    return res.json({
-      success: true,
-      expired: expired.length,
-      alerts,
-      reminders: reminders.length,
-      reminderPoints: reminders.map((r) => ({ docId: String(r.doc._id ?? r.doc.id), daysUntil: r.daysUntil })),
-    });
+    const reminders = await sendClinicianReminders(now);
+    const managementAlerts = await sendManagementAlerts(now);
+    const weeklySummaries = await sendWeeklySummaries(now);
+    return res.json({ success: true, expired: expired.length, alerts, reminders, managementAlerts, weeklySummaries });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });
   }

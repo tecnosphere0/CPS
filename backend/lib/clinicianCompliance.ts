@@ -8,7 +8,7 @@ import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
 import ComplianceDocument from "../models/ComplianceDocument.js";
-import { COMPLIANCE_REMINDER_DAYS, COMPLIANCE_EXPIRING_DAYS } from "../config/clinicianConfig.js";
+import { COMPLIANCE_EXPIRING_DAYS, CURRENT_CLINICIAN_STATUSES } from "../config/clinicianConfig.js";
 import { CATALOGUE_CLINICIAN_TYPES } from "../config/complianceCatalogue.js";
 
 const DAY_MS = 86_400_000;
@@ -17,8 +17,17 @@ const UK_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", yea
 /** The calendar day in the UK as "YYYY-MM-DD", whatever the time zone of the server. */
 export const ukDay = (at: number = Date.now()): string => UK_DAY.format(at);
 
+/** The hour in the UK, 0 to 23. */
+export const ukHour = (at: number = Date.now()): number =>
+  Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", hourCycle: "h23" }).format(at));
+
 const word = (value: any): string => String(value ?? "").trim().toLowerCase();
 const idOf = (record: any): string => String(record?._id ?? record?.id ?? "");
+
+/** Active or onboarding, and not a leaver: someone whose end date has passed (section 10 pt13). */
+export const isCurrentClinician = (clinician: any, today: string = ukDay()): boolean =>
+  clinician.isActive !== false && CURRENT_CLINICIAN_STATUSES.includes(clinician.status ?? "active")
+  && !(clinician.endDate && String(clinician.endDate).slice(0, 10) < today);
 
 /* ── One document or certificate ─────────────────────────────────────────── */
 
@@ -220,20 +229,6 @@ export async function markExpiredComplianceDocs(now = Date.now()): Promise<any[]
     if (after.status === "expired" && before.status !== "expired") affected.push({ ...before, status: "expired", previousStatus: before.status });
   }
   return affected;
-}
-
-/**
- * Docs due a reminder now: those whose days until expiry equal one of the reminder points. Does not send.
- * The schedule and the emails of CMP 07 and CMP 08 replace this in Step 5.
- */
-export async function complianceReminders(now = Date.now()): Promise<Array<{ doc: any; daysUntil: number }>> {
-  const points = new Set<number>(COMPLIANCE_REMINDER_DAYS as readonly number[]);
-  const today = Date.parse(ukDay(now));
-  const docs: any[] = await (ClinicianComplianceDoc as any).find({}).lean();
-  return docs
-    .filter((d) => d.expiryDate && d.status !== "rejected")
-    .map((doc) => ({ doc, daysUntil: Math.round((Date.parse(doc.expiryDate) - today) / DAY_MS) }))
-    .filter(({ daysUntil }) => points.has(daysUntil));
 }
 
 /* ── Pre-start checklist (CMP 06) ────────────────────────────────────────── */

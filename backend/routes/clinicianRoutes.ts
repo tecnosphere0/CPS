@@ -202,7 +202,7 @@ router.get("/", ...profileListReader, validateQuery(genericListQuerySchema), get
  *       401:
  *         description: Unauthorized
  */
-// CLN 04: scheduled expiry (CRON_SECRET).
+// CMP 07, CMP 08: the daily compliance job (CRON_SECRET).
 router.get("/cron/compliance-expiry", complianceExpiryCron);
 router.post("/cron/compliance-expiry", complianceExpiryCron);
 // CLN 02 — daily missing Basic-Info reminder (CRON_SECRET).
