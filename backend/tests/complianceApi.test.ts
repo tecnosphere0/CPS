@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 dotenv.config();
+import { jest } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import request from "supertest";
@@ -13,7 +14,7 @@ import ComplianceCertificate from "../models/ComplianceCertificate.js";
 import { signFileLink } from "../lib/complianceFiles.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { requireComplianceRecord, COMPLIANCE_STAFF, COMPLIANCE_MANAGERS, COMPLIANCE_RECORD_ROLES, COMPLIANCE_FILE_ROLES } from "../lib/complianceAccess.js";
-import { UPLOADS_DIR } from "../services/storageService.js";
+import { UPLOADS_DIR, storageService } from "../services/storageService.js";
 import { COMPLIANCE_DOC_TYPES } from "../config/clinicianConfig.js";
 
 /**
@@ -45,7 +46,7 @@ describe("Module 06 / Step 2: compliance API", () => {
   const addDoc = (clinician: string, fields: any = {}) =>
     (ClinicianComplianceDoc as any).create({ clinician, docName: "DBS", status: "uploaded", ...fields });
   const upload = async (role: string, clinician: string, docName = "DBS") => {
-    const res = await as(role, "patch", `${docs(clinician)}/new`).field("docName", docName).attach("file", PDF, { filename: "my cert.pdf", contentType: "application/pdf" });
+    const res = await as(role, "patch", `${docs(clinician)}/new`).field("docName", docName).field("expiryDate", day(400)).attach("file", PDF, { filename: "my cert.pdf", contentType: "application/pdf" });
     expect(res.status).toBe(200);
     return res.body.doc;
   };
@@ -55,8 +56,14 @@ describe("Module 06 / Step 2: compliance API", () => {
   const openings = async (documentId: string) =>
     (await query(`SELECT * FROM compliance_file_access_log WHERE document_id = $1 ORDER BY accessed_at`, [documentId])).rows;
 
-  const complianceFiles = () => (fs.existsSync(path.join(UPLOADS_DIR, "compliance")) ? fs.readdirSync(path.join(UPLOADS_DIR, "compliance")) : []);
-  const before = complianceFiles();
+  /** The files these tests have stored; other test runs can use the same folder at the same time. */
+  const storedFiles: string[] = [];
+  const store = storageService.uploadBuffer.bind(storageService);
+  jest.spyOn(storageService, "uploadBuffer").mockImplementation(async (...args: any[]) => {
+    const result = await (store as any)(...args);
+    storedFiles.push(result.storedPath);
+    return result;
+  });
 
   beforeAll(async () => {
     process.env.NODE_ENV = "test";
@@ -73,7 +80,7 @@ describe("Module 06 / Step 2: compliance API", () => {
     other = (await (Clinician as any).create({ fullName: "Other Clinician", clinicianType: "Technician", opsLead: uid.super_admin, status: "active" }))._id;
   });
   afterAll(async () => {
-    for (const name of complianceFiles()) if (!before.includes(name)) fs.rmSync(path.join(UPLOADS_DIR, "compliance", name));
+    for (const file of storedFiles) fs.rmSync(path.join(UPLOADS_DIR, file), { force: true });
     await prisma.$disconnect();
   });
 
@@ -277,12 +284,18 @@ describe("Module 06 / Step 2: compliance API", () => {
       expect((await audits("REJECT_CLINICIAN_COMPLIANCE_DOC", doc._id))[0]).toMatchObject({ before: { status: "approved" }, after: { status: "rejected", rejectReason: "Wrong name" } });
     });
 
-    it("a new file starts a new review", async () => {
+    it("a new file for an approved document is a renewal of its own, which waits for review", async () => {
       const doc = await upload("clinician", own);
       await as("super_admin", "post", `${docs(own)}/${doc._id}/approve`);
-      const res = await as("clinician", "patch", `${docs(own)}/${doc._id}`).attach("file", PDF, { filename: "new.pdf", contentType: "application/pdf" });
-      expect(res.body.doc.status).toBe("uploaded");
-      expect(await stored(doc._id)).toMatchObject({ approvedBy: null, approvedAt: null, fileName: "new.pdf" });
+      const renew = (filename: string) =>
+        as("clinician", "patch", `${docs(own)}/${doc._id}`).field("expiryDate", day(800)).attach("file", PDF, { filename, contentType: "application/pdf" });
+      const renewal = (await renew("new.pdf")).body.doc;
+      expect(renewal).toMatchObject({ status: "uploaded", docName: "DBS" });
+      expect(renewal._id).not.toBe(doc._id);
+      expect(await stored(renewal._id)).toMatchObject({ approvedBy: null, approvedAt: null, fileName: "new.pdf" });
+      expect(await stored(doc._id)).toMatchObject({ status: "approved", fileName: "my cert.pdf" });
+      // Another file before the review replaces the one that waits.
+      expect((await renew("newer.pdf")).body.doc).toMatchObject({ _id: renewal._id, fileName: "newer.pdf" });
     });
 
     it("the expiry job records the status a document really had", async () => {

@@ -96,7 +96,7 @@ describe("Module 03 / Step 4 — compliance", () => {
     expect(res.body.doc.mandatory).toBe(true);                 // clinician cannot flip mandatory
     const stored: any = await (ClinicianComplianceDoc as any).findById(idOf(res.body.doc)).lean();
     expect(stored.uploadedBy).not.toBe("attacker");            // uploadedBy forced to self
-    expect(stored.expiryDate).toBeNull();
+    expect(stored.expiryDate).toBe(daysFromNow(365).slice(0, 10)); // the clinician enters the date, the reviewer confirms it (CMP 02)
     const clinRec: any = await (Clinician as any).findById(clinOwnId).lean();
     expect(Number(clinRec.compliancePercentage)).toBeLessThan(100); // self-upload can't reach 100%
   });
