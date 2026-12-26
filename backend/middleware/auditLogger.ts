@@ -247,6 +247,11 @@ export async function logAuditTx(
   }
 }
 
+/** j***@client.test: the audit log never holds a plain email address. */
+export const maskEmail = (email: string): string =>
+  String(email || "").toLowerCase().trim()
+    .replace(/^(.)(.*)(@.*)$/, (_, first, middle, domain) => `${first}${"*".repeat(Math.max(1, middle.length))}${domain}`);
+
 /**
  * Communications Audit Logger (AUTH 09):
  * Records recipient email hash/masked, template name, and subject.
@@ -268,10 +273,6 @@ export async function logCommunicationAudit({
   req?: CustomRequest | null;
 }): Promise<void> {
   const normalizedEmail = String(recipientEmail || "").toLowerCase().trim();
-  const maskedEmail = normalizedEmail.replace(
-    /^(.)(.*)(@.*)$/,
-    (_, first, middle, domain) => `${first}${"*".repeat(Math.max(1, middle.length))}${domain}`
-  );
   const emailHashVal = normalizedEmail ? hashEmail(normalizedEmail) : null;
 
   await logAudit(req, "SEND_COMMUNICATION", "Communication", {
@@ -282,7 +283,7 @@ export async function logCommunicationAudit({
       channel,
       templateName,
       subject,
-      recipientMasked: maskedEmail,
+      recipientMasked: maskEmail(normalizedEmail),
       recipientHash: emailHashVal,
       // Invariant: no body content persisted
     },
@@ -348,9 +349,9 @@ export function auditWritePathsMiddleware(req: Request, res: Response, next: Nex
     if (res.statusCode >= 200 && res.statusCode < 400) {
       const alreadyLogged = Boolean(ctx?.actionLogged || (req as any)._auditActionLogged);
       if (!alreadyLogged) {
-        const base = (req.baseUrl || "").replace(/^\/api\/?/, "");
-        const routePath = (req.route?.path ? `${req.baseUrl || ""}${req.route.path}` : "").replace(/^\/api\/?/, "");
-        const fallback = path.replace(/^\/api\/?/, "").split("/")[0];
+        const base = (req.baseUrl || "").replace(/^\/api\/?(v1\/)?/, "");
+        const routePath = (req.route?.path ? `${req.baseUrl || ""}${req.route.path}` : "").replace(/^\/api\/?(v1\/)?/, "");
+        const fallback = path.replace(/^\/api\/?(v1\/)?/, "").split("/")[0];
         const rawResource = base || routePath.split("/")[0] || fallback || "System";
         const resource = rawResource.replace(/[^a-zA-Z0-9_-]/g, "") || "System";
         logAudit(req as CustomRequest, `HTTP_${method}`, resource, {

@@ -1,152 +1,132 @@
-// @ts-nocheck
-import { prisma } from "../lib/prisma.js";
-import { query as pgQuery } from "../config/db.js";
+/**
+ * models/CoverRequest.ts — Module 05 ROT 09
+ *
+ * One request per gap (unique on gap_id), so the daily job cannot raise the same gap twice. The slot
+ * itself (practice, date, times, hours) is on the gap; it is joined in here, and the older field names
+ * the screens read (shift_date, surgery_id, assigned_to, ...) are kept in the result.
+ */
+import { query } from "../config/db.js";
+import { COVER_REQUEST_STATUSES } from "../config/rotaConfig.js";
+import { toDateOnly } from "../lib/dateOnly.js";
+import { SQL_SLOT_IS_UNFILLED } from "./Gap.js";
+import { SQL_CLINICAL_SYSTEM, SQL_PRACTICE_JOINS, SQL_PRACTICE_NAME } from "../lib/sqlJoins.js";
+
+const SELECT_REQUEST = `
+  SELECT cr.*, g.shift_id, g.practice_id, g.client_id, g.client_type, g.date, g.start_time, g.end_time,
+         g.hours AS hours_needed, g.reason, g.responsible_ops_manager, s.service_code,
+         ${SQL_PRACTICE_NAME} AS practice_name, ${SQL_CLINICAL_SYSTEM("s")} AS clinical_system
+    FROM cover_requests cr
+    JOIN gaps g ON g.id = cr.gap_id
+    LEFT JOIN shifts s ON s.id = g.shift_id
+    ${SQL_PRACTICE_JOINS("g.practice_id")}`;
+
+export const checkStatus = (status: string) => {
+  if (!(COVER_REQUEST_STATUSES as readonly string[]).includes(status)) {
+    throw Object.assign(new Error(`Invalid cover request status: "${status}"`), { statusCode: 400 });
+  }
+  return status;
+};
 
 class CoverRequest {
+  /** Raise the request for a gap. If the gap already has one, that one is returned (created: false). */
+  static async createForGap(gapId: string, data: { experience_options?: string[]; raised_by?: string | null; status?: string } = {}) {
+    const inserted = await query(
+      `INSERT INTO cover_requests (gap_id, experience_options, raised_by, status)
+       VALUES ($1, $2, (SELECT id FROM users WHERE id::text = $3), $4)
+       ON CONFLICT (gap_id) DO NOTHING RETURNING id`,
+      [gapId, data.experience_options || [], data.raised_by || null, checkStatus(data.status || "open")]
+    );
+    return { request: await this.findByGapId(gapId), created: inserted.rows.length > 0 };
+  }
+
+  static async find({ status }: { status?: string } = {}): Promise<any[]> {
+    const { rows } = await query(
+      `${SELECT_REQUEST} WHERE ($1::text IS NULL OR cr.status = $1) ORDER BY g.date ASC, g.start_time ASC NULLS LAST`,
+      [status || null]
+    );
+    return Array.from(new Map(rows.map((r: any) => [r.id, this.mapRow(r)])).values());
+  }
+
   static async getOpen() {
-    try {
-      const data = await prisma.cover_requests.findMany({
-        where: { status: "open" },
-        include: {
-          surgeries: { select: { name: true } },
-          clinicians: { select: { full_name: true } },
-        },
-        orderBy: { shift_date: "asc" },
-      });
-      return data || [];
-    } catch {
-      const result = await pgQuery("SELECT * FROM cover_requests WHERE status = 'open' ORDER BY date ASC");
-      return result.rows.map(this._mapLegacyRow);
-    }
+    return this.find({ status: "open" });
   }
 
-  static async create(payload = {}) {
-    const row = {
-      rota_shift_id: payload.rota_shift_id || payload.shift_id || null,
-      surgery_id: payload.surgery_id || payload.practice_id,
-      shift_date: payload.shift_date || payload.date,
-      shift_start: payload.shift_start || payload.start_time || null,
-      shift_end: payload.shift_end || payload.end_time || null,
-      required_skills: payload.required_skills || [],
-      service_code: payload.service_code || null,
-      project_code: payload.project_code || "COVER",
-      status: payload.status || "open",
-      created_by: payload.created_by || null,
-    };
-
-    try {
-      const data = await prisma.cover_requests.create({
-        data: row,
-      });
-      return data;
-    } catch {
-      const result = await pgQuery(
-        `INSERT INTO cover_requests (
-          shift_id, practice_id, practice_name, date, start_time, end_time,
-          hours_needed, clinical_system, status, filled_by, email_sent_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-        [
-          payload.shift_id || payload.rota_shift_id || null,
-          payload.practice_id || payload.surgery_id,
-          payload.practice_name || null,
-          payload.date || payload.shift_date,
-          payload.start_time || payload.shift_start || null,
-          payload.end_time || payload.shift_end || null,
-          payload.hours_needed || null,
-          payload.clinical_system || null,
-          payload.status || "open",
-          payload.filled_by || null,
-          payload.email_sent_at || null,
-        ]
-      );
-      return this._mapLegacyRow(result.rows[0]);
-    }
+  static async findById(id: string) {
+    const { rows } = await query(`${SELECT_REQUEST} WHERE cr.id::text = $1 LIMIT 1`, [String(id)]);
+    return this.mapRow(rows[0]);
   }
 
-  static async assign(id, clinician_id, assigned_by) {
-    try {
-      const data = await prisma.cover_requests.update({
-        where: { id: String(id) },
-        data: {
-          assigned_to: clinician_id,
-          assigned_by,
-          assigned_at: new Date(),
-          status: "assigned",
-        },
-      });
-      return data;
-    } catch {
-      const result = await pgQuery(
-        "UPDATE cover_requests SET filled_by = $1, status = 'filled' WHERE id = $2 RETURNING *",
-        [clinician_id, id]
-      );
-      return this._mapLegacyRow(result.rows[0]);
-    }
+  static async findByGapId(gapId: string) {
+    const { rows } = await query(`${SELECT_REQUEST} WHERE cr.gap_id = $1 LIMIT 1`, [gapId]);
+    return this.mapRow(rows[0]);
   }
 
-  static async updateStatus(id, status) {
-    try {
-      const data = await prisma.cover_requests.update({
-        where: { id: String(id) },
-        data: { status },
-      });
-      return data;
-    } catch {
-      const legacyStatus = status === "assigned" ? "filled" : status;
-      const result = await pgQuery("UPDATE cover_requests SET status = $1 WHERE id = $2 RETURNING *", [legacyStatus, id]);
-      return this._mapLegacyRow(result.rows[0]);
-    }
+  /** The request is filled by this clinician. */
+  static async assign(id: string, clinicianId: string) {
+    await query(
+      `UPDATE cover_requests SET filled_by = $1, filled_at = NOW(), status = 'filled', updated_at = NOW() WHERE id::text = $2`,
+      [clinicianId, String(id)]
+    );
+    return this.findById(id);
   }
 
-  static async findById(id) {
-    try {
-      const data = await prisma.cover_requests.findUnique({
-        where: { id: String(id) },
-      });
-      return data;
-    } catch {
-      const result = await pgQuery("SELECT * FROM cover_requests WHERE id = $1 LIMIT 1", [id]);
-      return this._mapLegacyRow(result.rows[0]);
-    }
+  /** Close the request of a gap that has just been given a cover shift. A cancelled one stays cancelled. */
+  static async markGapFilled(gapId: string, clinicianId: string) {
+    await query(
+      `UPDATE cover_requests SET filled_by = $1, filled_at = NOW(), status = 'filled', updated_at = NOW()
+        WHERE gap_id = $2 AND status <> 'cancelled'`,
+      [clinicianId, gapId]
+    );
   }
 
-  static async findOpenByShiftId(shiftId) {
-    try {
-      const data = await prisma.cover_requests.findFirst({
-        where: {
-          rota_shift_id: String(shiftId),
-          status: "open",
-        },
-      });
-      return data;
-    } catch {
-      const result = await pgQuery("SELECT * FROM cover_requests WHERE shift_id = $1 AND status = 'open' LIMIT 1", [shiftId]);
-      return this._mapLegacyRow(result.rows[0]);
-    }
+  /** The slot is not needed any more: its request is closed, unless it was filled. */
+  static async cancelForGap(gapId: string) {
+    await query(
+      `UPDATE cover_requests SET status = 'cancelled', updated_at = NOW() WHERE gap_id = $1 AND status NOT IN ('filled', 'cancelled')`,
+      [gapId]
+    );
   }
 
-  static async markEmailSent(id) {
-    try {
-      const data = await prisma.cover_requests.update({
-        where: { id: String(id) },
-        data: { email_sent_at: new Date() },
-      });
-      return data;
-    } catch {
-      const result = await pgQuery("UPDATE cover_requests SET email_sent_at = NOW() WHERE id = $1 RETURNING *", [id]);
-      return this._mapLegacyRow(result.rows[0]);
-    }
+  /**
+   * Open the closed request of a gap again, as if it was raised now, when nobody works the slot.
+   * Returns false when there was nothing to open.
+   */
+  static async reopenForGap(gapId: string): Promise<boolean> {
+    const { rows } = await query(
+      `UPDATE cover_requests cr
+          SET status = 'open', filled_by = NULL, filled_at = NULL, email_sent_at = NULL, raised_at = NOW(), updated_at = NOW()
+         FROM gaps g LEFT JOIN shifts s ON s.id = g.shift_id
+        WHERE cr.gap_id = g.id AND g.id = $1 AND cr.status <> 'open' AND ${SQL_SLOT_IS_UNFILLED}
+        RETURNING cr.id`,
+      [gapId]
+    );
+    return rows.length > 0;
   }
 
-  static _mapLegacyRow(row) {
+  static async updateStatus(id: string, status: string) {
+    await query(`UPDATE cover_requests SET status = $1, updated_at = NOW() WHERE id::text = $2`, [checkStatus(status), String(id)]);
+    return this.findById(id);
+  }
+
+  static async markEmailSent(id: string) {
+    await query(`UPDATE cover_requests SET email_sent_at = NOW(), updated_at = NOW() WHERE id::text = $1`, [String(id)]);
+    return this.findById(id);
+  }
+
+  static mapRow(row: any) {
     if (!row) return null;
+    const date = toDateOnly(row.date);
     return {
       ...row,
+      date,
+      hours_needed: row.hours_needed != null ? Number(row.hours_needed) : null,
+      project_code: "COVER",
       rota_shift_id: row.shift_id,
       surgery_id: row.practice_id,
-      shift_date: row.date?.toISOString?.().slice(0, 10) || row.date,
+      shift_date: date,
       shift_start: row.start_time,
       shift_end: row.end_time,
+      required_skills: row.experience_options,
       assigned_to: row.filled_by,
       surgeries: row.practice_name ? { name: row.practice_name } : undefined,
     };

@@ -35,6 +35,8 @@ model base_patterns {
   created_by     String?   @db.Uuid
   created_at     DateTime? @default(now()) @db.Timestamptz(6)
   updated_at     DateTime? @default(now()) @db.Timestamptz(6)
+  shifts         shifts[]
+  gaps           gaps[]
 
   @@index([is_active, day_of_week], map: "idx_base_patterns_active")
 }
@@ -195,29 +197,53 @@ model clinicians {
   @@index([user_id], map: "idx_clinicians_user")
 }
 
-/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// Module 05 ROT 09: one request per gap. experience_options and status have no fixed list yet (section 10 pt6).
 model cover_requests {
-  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  shift_id        String?   @db.Uuid
-  practice_id     String
-  practice_name   String?   @db.VarChar(255)
-  date            DateTime  @db.Date
-  start_time      DateTime? @db.Time(6)
-  end_time        DateTime? @db.Time(6)
-  hours_needed    Decimal?  @db.Decimal(4, 2)
-  clinical_system String?   @db.VarChar(20)
-  status          String?   @default("open") @db.VarChar(20)
-  filled_by       String?
-  email_sent_at   DateTime? @db.Timestamptz(6)
-  created_at      DateTime? @default(now()) @db.Timestamptz(6)
-  shift_date      DateTime? @db.Date
-  shift_start     DateTime? @db.Time(6)
-  shift_end       DateTime? @db.Time(6)
-  rota_shift_id   String?   @db.Uuid
-  shifts          shifts?   @relation(fields: [shift_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  gap_id             String    @unique(map: "idx_cover_requests_gap") @db.Uuid
+  experience_options String[]  @default([])
+  raised_at          DateTime  @default(now()) @db.Timestamptz(6)
+  raised_by          String?   @db.Uuid
+  email_sent_at      DateTime? @db.Timestamptz(6)
+  status             String    @default("open") @db.VarChar(20)
+  filled_by          String?
+  filled_at          DateTime? @db.Timestamptz(6)
+  created_at         DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime  @default(now()) @db.Timestamptz(6)
+  gap                gaps      @relation(fields: [gap_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  raised_by_user     User?     @relation("cover_requests_raised_by", fields: [raised_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
-  @@index([status, shift_date], map: "idx_cover_requests_status_date")
-  @@index([status, date], map: "idx_cover_requests_status_date2")
+  @@index([status], map: "idx_cover_requests_status")
+}
+
+/// Module 05 ROT 08/ROT 10. responsible_ops_manager null is shown as "Unassigned" (section 10 pt10).
+/// CHECK constraints on reason and urgency_band, and a partial unique index on (base_pattern_id, date), are in the migration.
+model gaps {
+  id                           String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  shift_id                     String?         @unique(map: "idx_gaps_shift") @db.Uuid
+  base_pattern_id              String?         @db.Uuid
+  clinician_id                 String?
+  practice_id                  String
+  client_id                    String?
+  client_type                  String?         @db.VarChar(20)
+  date                         DateTime        @db.Date
+  start_time                   DateTime?       @db.Time(6)
+  end_time                     DateTime?       @db.Time(6)
+  hours                        Decimal?        @db.Decimal(4, 2)
+  reason                       String          @default("vacancy") @db.VarChar(20)
+  responsible_ops_manager      String?         @db.Uuid
+  urgency_band                 String          @db.VarChar(10)
+  source_leave_id              String?         @db.Uuid
+  created_at                   DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at                   DateTime        @default(now()) @db.Timestamptz(6)
+  shift                        shifts?         @relation("gaps_shift", fields: [shift_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  base_pattern                 base_patterns?  @relation(fields: [base_pattern_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  responsible_ops_manager_user User?           @relation("gaps_responsible_ops_manager", fields: [responsible_ops_manager], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  cover_shifts                 shifts[]        @relation("shifts_gap")
+  cover_request                cover_requests?
+
+  @@index([date], map: "idx_gaps_date")
+  @@index([responsible_ops_manager, date], map: "idx_gaps_ops_date")
 }
 
 model hubspot_record_mappings {
@@ -320,50 +346,46 @@ model restricted_clinicians {
   @@index([entity_type, entity_id, is_active], map: "idx_restricted_entity")
 }
 
-/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
-model rota_distributions {
-  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+/// Module 05 ROT 03 (section 10 pt13): both people confirm each client's rota for each month.
+model rota_confirmations {
+  id                          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  client_id                   String
+  client_type                 String    @db.VarChar(20)
+  month                       Int
+  year                        Int
+  workforce_confirmed_by      String?   @db.Uuid
+  workforce_confirmed_at      DateTime? @db.Timestamptz(6)
+  ops_confirmed_by            String?   @db.Uuid
+  ops_confirmed_at            DateTime? @db.Timestamptz(6)
+  created_at                  DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at                  DateTime  @default(now()) @db.Timestamptz(6)
+  workforce_confirmed_by_user User?     @relation("rota_confirmations_workforce", fields: [workforce_confirmed_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  ops_confirmed_by_user       User?     @relation("rota_confirmations_ops", fields: [ops_confirmed_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([client_id, year, month], map: "idx_rota_confirmations_client_month")
+}
+
+/// Module 05 ROT 03 (section 10 pt14): one row per send; a manual resend has is_update = true.
+/// The partial unique index idx_rota_sends_original (one first send per client and month) is in the migration.
+model rota_sends {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   client_id        String
-  client_name      String?   @db.VarChar(255)
+  client_type      String?  @db.VarChar(20)
+  client_name      String?  @db.VarChar(255)
   month            Int
   year             Int
-  sent_by          String?
-  sent_at          DateTime? @default(now()) @db.Timestamptz(6)
-  recipient_emails String[]
+  sent_by          String?  @db.Uuid
+  sent_by_type     String   @default("user") @db.VarChar(10)
+  sent_at          DateTime @default(now()) @db.Timestamptz(6)
+  recipient_emails String[] @default([])
+  is_update        Boolean  @default(false)
+  sent_by_user     User?    @relation("rota_sends_sent_by", fields: [sent_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
-  @@unique([client_id, month, year], map: "idx_rota_dist_unique")
+  @@index([client_id, year, month], map: "idx_rota_sends_client_month")
 }
 
-/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
-/// This model contains row level security and requires additional setup for migrations. Visit https://pris.ly/d/row-level-security for more info.
-model rota_shifts {
-  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  clinician_id    String    @db.Uuid
-  surgery_id      String?   @db.Uuid
-  shift_date      DateTime  @db.Date
-  shift_type      String    @default("working") @db.VarChar(20)
-  start_time      DateTime? @db.Time(6)
-  end_time        DateTime? @db.Time(6)
-  expected_hours  Decimal?  @db.Decimal(4, 2)
-  is_filled       Boolean?  @default(false)
-  is_cover        Boolean?  @default(false)
-  cover_for       String?   @db.Uuid
-  rota_month      Int
-  rota_year       Int
-  sent_to_client  Boolean?  @default(false)
-  created_by      String?   @db.Uuid
-  created_at      DateTime? @default(now()) @db.Timestamptz(6)
-  updated_at      DateTime? @default(now()) @db.Timestamptz(6)
-  hourly_rate     Decimal?  @db.Decimal(10, 2)
-  clinical_system String?   @db.VarChar(100)
-
-  @@unique([clinician_id, surgery_id, shift_date, shift_type], map: "idx_rota_shifts_unique_working")
-  @@index([is_filled, shift_type, shift_date], map: "idx_rota_shifts_gap")
-  @@index([rota_year, rota_month], map: "idx_rota_shifts_month_year")
-}
-
-/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
-/// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations: Read more: https://pris.ly/d/database-comments
+/// The one shift table (Module 05, section 10 pt2). status is working, annual_leave, sick, cppe_training, gap,
+/// cover or cancelled; booking_status is provisional or confirmed (CHECK constraints in the migration).
 model shifts {
   id                         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   clinician_id               String?
@@ -374,7 +396,7 @@ model shifts {
   start_time                 DateTime?        @db.Time(6)
   end_time                   DateTime?        @db.Time(6)
   hours                      Decimal?         @db.Decimal(4, 2)
-  clinical_system            String?          @db.VarChar(20)
+  clinical_system            String?          @db.VarChar(100)
   status                     String           @db.VarChar(20)
   is_cover                   Boolean?         @default(false)
   project_code               String?          @db.VarChar(10)
@@ -396,15 +418,23 @@ model shifts {
   created_by                 String?
   created_at                 DateTime?        @default(now()) @db.Timestamptz(6)
   updated_at                 DateTime?        @default(now()) @db.Timestamptz(6)
-  hourly_rate                Decimal?         @db.Decimal(8, 2)
+  hourly_rate                Decimal?         @db.Decimal(10, 2)
   total_value                Decimal?         @db.Decimal(10, 2)
-  cover_requests             cover_requests[]
+  client_type                String?          @db.VarChar(20)
+  booking_status             String           @default("provisional") @db.VarChar(20)
+  gap_id                     String?          @db.Uuid
+  base_pattern_id            String?          @db.Uuid
+  sent_to_client             Boolean          @default(false)
+  own_gap                    gaps?            @relation("gaps_shift")
+  gap                        gaps?            @relation("shifts_gap", fields: [gap_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  base_pattern               base_patterns?   @relation(fields: [base_pattern_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   time_entries               time_entries[]
 
   @@index([clinician_id, date], map: "idx_shifts_clinician_date")
   @@index([created_by], map: "idx_shifts_created_by")
   @@index([date, practice_id], map: "idx_shifts_date_practice")
   @@index([status, date], map: "idx_shifts_status_date")
+  @@index([client_id, date], map: "idx_shifts_client_date")
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
@@ -530,6 +560,11 @@ model User {
   timesheets                                                                 timesheets[]
   xero_audit_log                                                             xero_audit_log[]
   xero_connections                                                           xero_connections[]
+  cover_requests_raised                                                      cover_requests[]              @relation("cover_requests_raised_by")
+  gaps_responsible                                                           gaps[]                        @relation("gaps_responsible_ops_manager")
+  rota_confirmations_workforce                                               rota_confirmations[]          @relation("rota_confirmations_workforce")
+  rota_confirmations_ops                                                     rota_confirmations[]          @relation("rota_confirmations_ops")
+  rota_sends                                                                 rota_sends[]                  @relation("rota_sends_sent_by")
 
   @@map("users")
 }

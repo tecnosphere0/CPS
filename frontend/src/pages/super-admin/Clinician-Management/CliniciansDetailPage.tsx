@@ -23,6 +23,7 @@ import ClientHistoryPanel from "./panels/ClientHistoryPanel";
 import { visibleTabsForRole, isLaterModuleTab, LATER_MODULE_OWNER } from "../../../config/clinicianRoleVisibility";
 import AvailabilityControl from "../../../components/clinician/AvailabilityControl";
 import CalendarPanel      from "./panels/Timeline";
+import { canEditRota }    from "../../../config/rotaRoleVisibility";
 import SupervisionPanel   from "./panels/SupervisionPanel";
 import CPPEPanel          from "./panels/CPPEPanel";
 import OnboardingPanel    from "./panels/OnboardingPanel";
@@ -189,7 +190,7 @@ export default function CliniciansDetailPage() {
         return (
           <CalendarPanel
             clinicianId={id}
-            canManage={canManage}
+            canManage={canEditRota(role)}
             userRole={role}
           />
         );

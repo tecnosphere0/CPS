@@ -1,4 +1,5 @@
 import { lazy, Suspense, ReactNode } from "react";
+import { ROTA_VIEW_ROLES } from "../config/rotaRoleVisibility";
 import { Routes, Route, Navigate } from "react-router-dom";
 import ProtectedRoute from "../components/ProtectedRoute";
 import { FINANCE_DASHBOARD_ROLES } from "../data/sidebarConfig";
@@ -217,7 +218,7 @@ const AppRouter = () => (
 
     {/* ── Module 5 — Rota Management ───────────────────── */}
     <Route path="/dashboard/rota"
-      element={<P roles={["super_admin", "ops_manager", "workforce_manager", "workforce", "finance", "training_manager", "training", "compliance_training", "director"]}><RotaPage /></P>} />
+      element={<P roles={ROTA_VIEW_ROLES}><RotaPage /></P>} />
     <Route path="/dashboard/rota-gaps"
       element={<Navigate to="/dashboard/rota?tab=gaps" replace />} />
 

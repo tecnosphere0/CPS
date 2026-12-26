@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useRotaList } from "../../../hooks/useRota";
 import ShiftDetailModal from "./ShiftDetailModal";
 import AddShiftModal from "./AddShiftModal";
+import { useAuth } from "../../../context/AuthContext";
+import { canEditRota } from "../../../config/rotaRoleVisibility";
 import {
   ChevronLeft,
   ChevronRight,
@@ -35,7 +37,7 @@ const STATUS_CONFIG: Record<string, StatusConfigItem> = {
   working:      { bg: "bg-emerald-100", text: "text-emerald-700", border: "border-emerald-200", dot: "bg-emerald-500", label: "Working",      short: "WK", Icon: Briefcase     },
   annual_leave: { bg: "bg-blue-100",    text: "text-blue-700",    border: "border-blue-200",    dot: "bg-blue-500",    label: "Annual Leave", short: "AL", Icon: Umbrella      },
   sick:         { bg: "bg-red-100",     text: "text-red-700",     border: "border-red-200",     dot: "bg-red-500",     label: "Sick",         short: "SK", Icon: Thermometer   },
-  cppe:         { bg: "bg-purple-100",  text: "text-purple-700",  border: "border-purple-200",  dot: "bg-purple-500",  label: "CPPE",         short: "CP", Icon: BookOpen      },
+  cppe_training: { bg: "bg-purple-100",  text: "text-purple-700",  border: "border-purple-200",  dot: "bg-purple-500",  label: "CPPE",         short: "CP", Icon: BookOpen      },
   cover:        { bg: "bg-amber-100",   text: "text-amber-700",   border: "border-amber-200",   dot: "bg-amber-500",   label: "Cover",        short: "CV", Icon: UserPlus      },
   gap:          { bg: "bg-orange-100",  text: "text-orange-700",  border: "border-orange-200",  dot: "bg-orange-500",  label: "Gap",          short: "GP", Icon: AlertTriangle },
   cancelled:    { bg: "bg-slate-100",   text: "text-slate-500",   border: "border-slate-200",   dot: "bg-slate-400",   label: "Cancelled",    short: "XX", Icon: XCircle       },
@@ -119,6 +121,7 @@ export default function WeeklyView({
   const [anchor,       setAnchor]       = useState(() => new Date(Date.UTC(year, month - 1, new Date().getDate())));
   const [detailOpen,   setDetailOpen]   = useState(false);
   const [detailShift,  setDetailShift]  = useState<Shift | null>(null);
+  const canEdit = canEditRota(useAuth().user?.role);
   const [addOpen,      setAddOpen]      = useState(false);
   const [addDate,      setAddDate]      = useState<string | undefined>(undefined);
   const [addClinicianId, setAddClinicianId] = useState<string | undefined>(undefined);
@@ -338,11 +341,12 @@ export default function WeeklyView({
                           >
                             <button
                               type="button"
+                              disabled={!shift && !canEdit}
                               onClick={() => shift
                                 ? (setDetailShift(shift), setDetailOpen(true))
                                 : (setAddClinicianId(clinicianId), setAddDate(iso), setAddOpen(true))
                               }
-                              title={shift ? `${cfg?.label} — ${iso}` : `Add shift for ${iso}`}
+                              title={shift ? `${cfg?.label} — ${iso}` : canEdit ? `Add shift for ${iso}` : undefined}
                               className={[
                                 "w-full h-10 rounded-xl flex items-center justify-center gap-1",
                                 "text-[11px] font-bold transition-all duration-150",
@@ -415,7 +419,7 @@ export default function WeeklyView({
       </div>
 
       <ShiftDetailModal open={detailOpen} onClose={() => setDetailOpen(false)} shift={detailShift} />
-      <AddShiftModal    open={addOpen}    onClose={() => setAddOpen(false)}    clinicianId={addClinicianId} date={addDate} />
+      {addOpen && <AddShiftModal open onClose={() => setAddOpen(false)} clinicianId={addClinicianId} date={addDate} />}
     </div>
   );
 }

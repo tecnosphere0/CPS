@@ -1,13 +1,15 @@
 import nodemailer from "nodemailer";
-import Shift from "../models/Shift.js";
+import Gap from "../models/Gap.js";
 import CoverRequest from "../models/CoverRequest.js";
+import { fillGapOpsManagers, recordMissingGaps } from "../lib/rotaGaps.js";
+import { addDays, londonToday } from "../lib/dateOnly.js";
 
 const parseIntStrict = (value: any): number | null => {
   const n = Number.parseInt(String(value), 10);
   return Number.isFinite(n) ? n : null;
 };
 
-const transporter = nodemailer.createTransport({
+const createTransporter = () => nodemailer.createTransport({
   host: process.env.EMAIL_HOST,
   port: parseIntStrict(process.env.EMAIL_PORT) ?? 587,
   secure: false,
@@ -34,38 +36,23 @@ function buildCoverEmailHTML(gapShift: any) {
 }
 
 export async function runDailyGapDetection({ daysAhead = 14 } = {}) {
-  const gaps = await Shift.findGapsAhead(daysAhead);
+  const from = londonToday();
+  const to = addDays(from, daysAhead);
+  await recordMissingGaps(from);
+  await fillGapOpsManagers(from);
+  const gaps = await Gap.findOpen({ from, to });
 
   const now = Date.now();
   const created: any[] = [];
   const skippedExisting: any[] = [];
   const emailed: any[] = [];
 
-  for (const rawGap of gaps) {
-    if (!rawGap) continue;
-    const gap: any = rawGap;
-    const gapId = gap.id || gap._id;
-    if (!gapId) continue;
-
-    const existing = await CoverRequest.findOpenByShiftId(gapId);
-    if (existing) {
-      skippedExisting.push(existing);
-      continue;
-    }
-
-    const cover = await CoverRequest.create({
-      shift_id: gapId,
-      practice_id: gap.practice_id,
-      practice_name: gap.practice_name || null,
-      date: String(gap.date).slice(0, 10),
-      start_time: gap.start_time,
-      end_time: gap.end_time,
-      hours_needed: gap.hours,
-      clinical_system: gap.clinical_system,
-      status: "open",
-    });
-
-    created.push(cover);
+  for (const gap of gaps) {
+    // One request per gap: running the job again raises nothing twice.
+    const { request: cover, created: isNew } = await CoverRequest.createForGap(gap.id);
+    (isNew ? created : skippedExisting).push(cover);
+    // One email per time the request is raised: a request that was opened again has none yet.
+    if (cover.status !== "open" || cover.email_sent_at) continue;
 
     const gapDate = new Date(`${String(gap.date).slice(0, 10)}T00:00:00Z`).getTime();
     const isOver48HoursAway = gapDate - now > 48 * 3600000;
@@ -75,12 +62,18 @@ export async function runDailyGapDetection({ daysAhead = 14 } = {}) {
 
     if (isOver48HoursAway && canEmail) {
       const html = buildCoverEmailHTML(gap);
-      await transporter.sendMail({
-        from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
-        to: opsEmail,
-        subject: `Cover required: ${String(gap.date).slice(0, 10)} (${gap.practice_id || ""})`,
-        html,
-      });
+      try {
+        await createTransporter().sendMail({
+          from: process.env.EMAIL_FROM || process.env.EMAIL_USER,
+          to: opsEmail,
+          subject: `Cover required: ${String(gap.date).slice(0, 10)} (${gap.practice_id || ""})`,
+          html,
+        });
+      } catch (err: any) {
+        // The other gaps still get their request; this email is tried again on the next run.
+        console.error(`[ROTA GAPS] Cover email for gap ${gap.id} was not sent: ${err.message}`);
+        continue;
+      }
 
       const updated = await CoverRequest.markEmailSent(cover.id);
       emailed.push(updated || cover);
@@ -104,6 +97,8 @@ export function startGapDetectionScheduler({ intervalMs = 24 * 60 * 60 * 1000 } 
     running = true;
     try {
       await runDailyGapDetection();
+    } catch (err: any) {
+      console.error(`[ROTA GAPS] Daily gap detection failed: ${err.message}`);
     } finally {
       running = false;
     }

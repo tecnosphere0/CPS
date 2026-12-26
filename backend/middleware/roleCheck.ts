@@ -127,11 +127,11 @@ export const allowClinicianSelfOrRoles = (paramName: string, ...roles: string[])
 export const blockClinicianOnRota = (req: RoleRequest, res: Response, next: NextFunction) => {
   if (req.user?.role === "clinician") {
     logAudit(req, "ACCESS_DENIED", "Rota", {
-      detail: "Clinician role is blocked from /api/rota. Use clinician rota endpoint.",
+      detail: "Clinician role is blocked from /api/v1/rota. Use clinician rota endpoint.",
       status: "forbidden",
       before: { role: req.user?.role },
     }).catch(() => {});
-    return res.status(403).json({ message: "Clinician role is blocked from /api/rota. Use clinician rota endpoint." });
+    return res.status(403).json({ message: "Clinician role is blocked from /api/v1/rota. Use clinician rota endpoint." });
   }
   next();
 };

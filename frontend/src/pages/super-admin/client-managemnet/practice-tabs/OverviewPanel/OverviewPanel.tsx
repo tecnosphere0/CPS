@@ -23,6 +23,7 @@ interface Practice {
   postcode?: string;
   fte?: string | number;
   contractType?: string;
+  practiceType?: string | null;
   xeroCode?: string;
   xeroCategory?: string;
   patientListSize?: string | number;
@@ -45,6 +46,7 @@ interface PracticeForm {
   postcode: string;
   fte: string;
   contractType: string;
+  practiceType: string;
   xeroCode: string;
   xeroCategory: string;
   patientListSize: string;
@@ -164,6 +166,7 @@ export default function OverviewPanel({
       postcode: practice.postcode || "",
       fte: String(practice.fte || ""),
       contractType: practice.contractType || "",
+      practiceType: practice.practiceType || "",
       xeroCode: practice.xeroCode || "",
       xeroCategory: practice.xeroCategory || "",
       patientListSize: String(practice.patientListSize ?? ""),
@@ -279,6 +282,12 @@ export default function OverviewPanel({
               onChange={set("contractType")}
               options={["ARRS", "EA", "Direct", "Mixed"]}
             />
+            <EditRow
+              label="Practice Type"
+              value={form.practiceType}
+              onChange={set("practiceType")}
+              options={["PCN", "GP", "EA"]}
+            />
             <EditRow label="Xero Code" value={form.xeroCode} onChange={set("xeroCode")} />
             <EditRow
               label="Xero Category"
@@ -364,6 +373,7 @@ export default function OverviewPanel({
               }
             />
             <DetailRow label="Contract Type" value={practice.contractType} />
+            <DetailRow label="Practice Type" value={practice.practiceType} />
             <DetailRow label="FTE" value={practice.fte} />
             <DetailRow label="Xero Code" value={practice.xeroCode} />
             <DetailRow label="Xero Category" value={practice.xeroCategory} />

@@ -6,6 +6,7 @@ import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import { v4 as uuidv4 } from "uuid";
 import { initDB, query } from "../config/db.js";
+import Shift from "../models/Shift.js";
 import { linkUserToClinician } from "../lib/clinicianLink.js";
 
 dotenv.config();
@@ -26,31 +27,11 @@ async function upsertAppRecord(model: any, id: any, data: any) {
 }
 
 async function insertShift({ clinicianId, practiceId, date, status = "working" }: any) {
-  const id = uuidv4();
-  const hours = 8;
-  await query(
-    `INSERT INTO shifts (
-       id, clinician_id, practice_id, date, start_time, end_time, hours, status, is_cover, source, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, '09:00', '17:00', $5, $6, false, 'seed', NOW(), NOW())
-     ON CONFLICT (id) DO NOTHING`,
-    [id, clinicianId, practiceId, date, hours, status]
-  );
-
-  const [y, m] = date.split("-").map(Number);
-  const shiftType = status === "cppe" ? "cppe_training" : status;
-  await query(
-    `INSERT INTO rota_shifts (
-       id, clinician_id, surgery_id, shift_date, shift_type,
-       start_time, end_time, expected_hours, is_cover, is_filled,
-       rota_month, rota_year, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, '09:00', '17:00', $6, false, true, $7, $8, NOW(), NOW())
-     ON CONFLICT (id) DO UPDATE SET
-       clinician_id = EXCLUDED.clinician_id,
-       shift_date = EXCLUDED.shift_date,
-       updated_at = NOW()`,
-    [id, clinicianId, practiceId, date, shiftType, hours, m, y]
-  );
-  return id;
+  const shift: any = await Shift.create({
+    clinician_id: clinicianId, practice_id: practiceId, date, status,
+    start_time: "09:00", end_time: "17:00", source: "seed",
+  });
+  return shift.id;
 }
 
 function weekdaysInMonth(year: any, month: any) {
@@ -64,55 +45,8 @@ function weekdaysInMonth(year: any, month: any) {
   return dates;
 }
 
-async function backfillShiftsToRota() {
-  const rows = await query(
-    `SELECT * FROM shifts WHERE COALESCE(clinician_id::text, '') <> '' AND status <> 'cancelled'`
-  );
-  let n = 0;
-  for (const row of rows.rows) {
-    const shift = {
-      id: row.id,
-      clinician_id: row.clinician_id,
-      practice_id: row.practice_id,
-      date: row.date?.toISOString?.().slice(0, 10) || row.date,
-      start_time: row.start_time,
-      end_time: row.end_time,
-      hours: row.hours,
-      status: row.status,
-      is_cover: row.is_cover,
-      created_by: row.created_by,
-    };
-    const [y, m] = String(shift.date).slice(0, 10).split("-").map(Number);
-    const shiftType = shift.status === "cppe" ? "cppe_training" : shift.status;
-    await query(
-      `INSERT INTO rota_shifts (
-         id, clinician_id, surgery_id, shift_date, shift_type,
-         start_time, end_time, expected_hours, is_cover, is_filled,
-         rota_month, rota_year, created_at, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, $10, $11, NOW(), NOW())
-       ON CONFLICT (id) DO UPDATE SET updated_at = NOW()`,
-      [
-        shift.id,
-        shift.clinician_id,
-        shift.practice_id,
-        shift.date,
-        shiftType,
-        shift.start_time,
-        shift.end_time,
-        shift.hours,
-        !!shift.is_cover,
-        m,
-        y,
-      ]
-    );
-    n += 1;
-  }
-  console.log(`Backfilled ${n} shifts → rota_shifts`);
-}
-
 async function main() {
   await initDB();
-  await backfillShiftsToRota();
 
   const practiceRow = await query(
     `SELECT id, data FROM app_records WHERE model = 'practice' ORDER BY created_at LIMIT 1`

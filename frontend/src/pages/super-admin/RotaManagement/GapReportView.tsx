@@ -1,9 +1,12 @@
 import React, { useState } from "react";
 import { useGapReport, useCoverRequests } from "../../../hooks/useRota";
 import CoverBookingModal, { GapShift } from "./CoverBookingModal";
+import { useAuth } from "../../../context/AuthContext";
+import { canEditRota } from "../../../config/rotaRoleVisibility";
 import { Building2, Users, Calendar, Clock, AlertTriangle, CheckCircle, Mail, Send } from "lucide-react";
 
 export default function GapReportView() {
+  const canEdit = canEditRota(useAuth().user?.role);
   const [days, setDays] = useState<number>(14);
   const { data, isLoading, isError, error } = useGapReport(days);
   const { data: coverRequests } = useCoverRequests();
@@ -11,7 +14,7 @@ export default function GapReportView() {
   const [gapShift, setGapShift] = useState<GapShift | null>(null);
   
   const gaps: any[] = data?.data?.gaps || data?.gaps || [];
-  const coverRequestsData: any[] = coverRequests?.data || [];
+  const coverRequestsData: any[] = coverRequests?.data?.requests || [];
   const openCoverRequests = Array.isArray(coverRequestsData) ? coverRequestsData.filter(req => req.status === 'open') : [];
 
   const urgentCount = gaps.filter((g) => g.urgent).length;
@@ -22,7 +25,7 @@ export default function GapReportView() {
       working: { bg: 'bg-blue-50', text: 'text-blue-700', label: 'Working', icon: '📋' },
       annual_leave: { bg: 'bg-green-50', text: 'text-green-700', label: 'Annual Leave', icon: '🏖️' },
       sick: { bg: 'bg-red-50', text: 'text-red-700', label: 'Sick', icon: '🤒' },
-      cppe: { bg: 'bg-purple-50', text: 'text-purple-700', label: 'CPPE', icon: '🎓' },
+      cppe_training: { bg: 'bg-purple-50', text: 'text-purple-700', label: 'CPPE', icon: '🎓' },
       cover: { bg: 'bg-yellow-50', text: 'text-yellow-700', label: 'Cover', icon: '👥' },
       gap: { bg: 'bg-orange-50', text: 'text-orange-700', label: 'Gap', icon: '⚠️' },
       cancelled: { bg: 'bg-slate-50', text: 'text-slate-700', label: 'Cancelled', icon: '❌' }
@@ -94,11 +97,11 @@ export default function GapReportView() {
                     {req.hours_needed}h needed
                   </div>
                 </div>
-                <button
+                {canEdit && <button
                   type="button"
                   onClick={() => {
                     setGapShift({
-                      id: req.shift_id,
+                      id: req.shift_id || req.gap_id,
                       practice_id: req.practice_id,
                       date: req.date,
                       start_time: req.start_time,
@@ -110,7 +113,7 @@ export default function GapReportView() {
                   className="px-3 py-1.5 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
                 >
                   Assign Cover
-                </button>
+                </button>}
               </div>
             ))}
             {openCoverRequests.length > 5 && (
@@ -174,7 +177,7 @@ export default function GapReportView() {
                       )}
                     </td>
                     <td className="px-5 py-3 text-right">
-                      <button
+                      {canEdit && <button
                         type="button"
                         onClick={() => { setGapShift(g); setCoverOpen(true); }}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-all hover:bg-blue-700 hover:shadow active:scale-95 group-hover:shadow-md"
@@ -183,7 +186,7 @@ export default function GapReportView() {
                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
                         </svg>
                         Assign cover
-                      </button>
+                      </button>}
                     </td>
                   </tr>
                 ))}
@@ -193,18 +196,17 @@ export default function GapReportView() {
         )}
       </div>
 
-      <CoverBookingModal 
-        open={coverOpen} 
-        onClose={() => {
-          setCoverOpen(false);
-          setGapShift(null);
-        }} 
-        gapShift={gapShift}
-        onAssign={() => {
-          // Refresh data after cover assignment
-          window.location.reload();
-        }}
-      />
+      {gapShift && (
+        <CoverBookingModal
+          key={gapShift.id}
+          open={coverOpen}
+          onClose={() => {
+            setCoverOpen(false);
+            setGapShift(null);
+          }}
+          gapShift={gapShift}
+        />
+      )}
     </div>
   );
 }

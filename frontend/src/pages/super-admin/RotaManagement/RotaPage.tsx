@@ -17,6 +17,9 @@ import {
   Loader2,
   LucideIcon
 } from "lucide-react";
+import { toast } from "sonner";
+import { useAuth } from "../../../context/AuthContext";
+import { canGenerateRota, canSendRota } from "../../../config/rotaRoleVisibility";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 
 interface Tab {
@@ -32,8 +35,16 @@ const TABS: Tab[] = [
   { key: "diary",   label: "Clinician Diary", Icon: Users         },
 ];
 
+/** Shifts of a pattern that were left out and that somebody has to look at. */
+const NOT_MADE = [
+  ["restricted", "for a restricted clinician"],
+  ["double_booking", "because of a double booking"],
+  ["other_leave", "on other leave"],
+];
+
 export default function RotaPage() {
-    const confirm = useConfirm();
+  const confirm = useConfirm();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = searchParams.get("tab");
   const safeInitialTab = TABS.some((t) => t.key === initialTab) ? initialTab! : "monthly";
@@ -42,8 +53,20 @@ export default function RotaPage() {
   const now = useMemo(() => new Date(), []);
   const [month, setMonth] = useState<number>(now.getMonth() + 1);
   const [year,  setYear]  = useState<number>(now.getFullYear());
-  const generate = useGenerateRota();
-  const sendToClients = useSendRotaToClients();
+  const onError = (err: any) => toast.error(err?.response?.data?.message || err?.message || "Action failed");
+  const generate = useGenerateRota({
+    onSuccess: (r: any) => {
+      const added = `${r?.data?.created ?? 0} shifts added to the rota`;
+      const notMade = NOT_MADE.filter(([key]) => r?.data?.skipped_by_reason?.[key]).map(([key, label]) => `${r.data.skipped_by_reason[key]} ${label}`);
+      if (notMade.length) toast.warning(`${added}. Not made: ${notMade.join(", ")}`);
+      else toast.success(added);
+    },
+    onError,
+  });
+  const sendToClients = useSendRotaToClients({
+    onSuccess: (r: any) => toast.success(`Marked as sent for ${r?.clients ?? 0} confirmed client${r?.clients === 1 ? "" : "s"}`),
+    onError,
+  });
   const { data: gapsData } = useRotaGaps();
   const gaps = gapsData?.gaps || [];
   const urgent = gaps.filter((gap: any) => gap.urgency === "urgent").length;
@@ -65,9 +88,9 @@ export default function RotaPage() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <button
+            {canSendRota(user?.role) && <button
               type="button"
-              onClick={() => sendToClients.mutateAsync({ month, year })}
+              onClick={() => sendToClients.mutate({ month, year })}
               disabled={sendToClients.isPending}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold
                 text-slate-700 bg-white border border-slate-200 rounded-xl
@@ -75,12 +98,12 @@ export default function RotaPage() {
             >
               <Mail size={15} />
               <span className="hidden sm:inline">{sendToClients.isPending ? "Sending..." : "Send to Clients"}</span>
-            </button>
-            <button
+            </button>}
+            {canGenerateRota(user?.role) && <button
               type="button"
               onClick={async () => {
                 if (await confirm({ title: `Generate rota for ${month}/${year}?` })) {
-                  generate.mutateAsync({ month, year });
+                  generate.mutate({ month, year });
                 }
               }}
               disabled={generate.isPending}
@@ -92,7 +115,7 @@ export default function RotaPage() {
                 ? <><Loader2 size={15} className="animate-spin" /><span className="hidden sm:inline">Generating…</span></>
                 : <><RefreshCw size={15} /><span className="hidden sm:inline">Generate Rota</span></>
               }
-            </button>
+            </button>}
           </div>
         </div>
 

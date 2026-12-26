@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from "async_hooks";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import pkg from "pg";
 
@@ -48,6 +52,8 @@ if (!globalThis.__cpsPgPool) {
     idleTimeoutMillis: 20000,
     connectionTimeoutMillis: 10000,
   });
+  // A connection that is lost while it is idle; the pool replaces it.
+  globalThis.__cpsPgPool.on("error", (err: Error) => console.error("[DB POOL ERROR]", err.message));
 }
 
 pool = globalThis.__cpsPgPool;
@@ -57,9 +63,36 @@ async function rawQuery(text: string, params: any[] = []) {
   return pool.query(text, params);
 }
 
+const transaction = new AsyncLocalStorage<pkg.PoolClient>();
+
+/**
+ * Runs `work` in one database transaction: every query() inside it, however deep, is part of it. When `work`
+ * throws, nothing of it is kept. Prisma, and so the audit log, has its own connection and stays outside.
+ */
+export async function inTransaction<T>(work: () => Promise<T>): Promise<T> {
+  if (transaction.getStore()) return work();
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  // Without a listener, a connection that is lost during the transaction would end the whole process.
+  const onError = (err: Error) => { broken = err; };
+  client.on("error", onError);
+  try {
+    await client.query("BEGIN");
+    const result = await transaction.run(client, work);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch((e: Error) => { broken = e; });
+    throw err;
+  } finally {
+    client.release(broken);
+    client.removeListener("error", onError);
+  }
+}
+
 export async function query(text: string, params: any[] = []) {
   try {
-    return await pool.query(text, params);
+    return await (transaction.getStore() ?? pool).query(text, params);
   } catch (err: any) {
     console.error("[DB QUERY ERROR]", err.message);
     throw err;
@@ -150,11 +183,6 @@ async function dropStaleForeignKeys() {
     ["shifts",             "shifts_compliance_override_by_fkey"],
     ["shifts",             "shifts_created_by_fkey"],
     ["shifts",             "shifts_original_gap_id_fkey"],
-    ["cover_requests",     "cover_requests_assigned_to_fkey"],
-    ["cover_requests",     "cover_requests_assigned_by_fkey"],
-    ["cover_requests",     "cover_requests_created_by_fkey"],
-    ["cover_requests",     "cover_requests_surgery_id_fkey"],
-    ["rota_distributions", "rota_distributions_sent_by_fkey"],
   ];
   for (const [table, constraint] of toDrop) {
     try {
@@ -165,7 +193,8 @@ async function dropStaleForeignKeys() {
 
 // ─── MIGRATIONS — always runs BEFORE CREATE TABLE / CREATE INDEX ──────────────
 async function runMigrations() {
-  // rota_shifts: old schema used "date", new schema uses "shift_date"
+  // rota_shifts: gone once Module 05 is applied (merged into shifts). These lines only bring an older
+  // table up to the shape that migration reads.
   await renameColIfNeeded("rota_shifts", "date", "shift_date");
 
   // rota_shifts: add any missing columns
@@ -190,15 +219,6 @@ async function runMigrations() {
   // timesheet_entries: old schema may have used "entry_date"
   await renameColIfNeeded("timesheet_entries", "entry_date", "shift_date");
   await addColIfMissing("timesheet_entries", "shift_date", "DATE NOT NULL DEFAULT CURRENT_DATE");
-
-  // cover_requests: ensure both date variants exist
-  await addColIfMissing("cover_requests", "shift_date",    "DATE");
-  await addColIfMissing("cover_requests", "date",          "DATE");
-  await addColIfMissing("cover_requests", "shift_start",   "TIME");
-  await addColIfMissing("cover_requests", "shift_end",     "TIME");
-  await addColIfMissing("cover_requests", "start_time",    "TIME");
-  await addColIfMissing("cover_requests", "end_time",      "TIME");
-  await addColIfMissing("cover_requests", "rota_shift_id", "UUID");
 
   // time_entries
   await addColIfMissing("time_entries", "shift_id", "UUID");
@@ -241,6 +261,28 @@ async function ensureProjectMappingsTable() {
     "idx_project_mappings_clinician",
     `CREATE INDEX idx_project_mappings_clinician ON project_mappings(clinician_id);`
   );
+}
+
+// ─── Module 05 rota tables ────────────────────────────────────────────────────
+// The Prisma migration is the one definition of shifts (as extended), gaps, cover_requests,
+// rota_confirmations and rota_sends. A database that has not had it runs the same file here.
+const ROTA_MIGRATION = path.join("prisma", "migrations", "20261224000000_module05_rota_data_model", "migration.sql");
+
+async function ensureRotaDataModel() {
+  if (
+    (await tableExists("rota_confirmations")) &&
+    !(await tableExists("rota_shifts")) &&
+    (await columnExists("cover_requests", "gap_id"))
+  ) return;
+
+  // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
+    .map((dir) => path.join(dir, ROTA_MIGRATION))
+    .find((p) => fs.existsSync(p));
+  if (!file) throw new Error(`Rota migration file not found: ${ROTA_MIGRATION}`);
+  await rawQuery(fs.readFileSync(file, "utf8"));
+  console.log("[DB MIGRATE] Module 05 rota data model applied");
 }
 
 // ─── Main schema setup ────────────────────────────────────────────────────────
@@ -338,7 +380,7 @@ export async function ensureSchema() {
         hours NUMERIC(4,2), hourly_rate NUMERIC(10,2), total_value NUMERIC(10,2),
         clinical_system VARCHAR(20),
         status VARCHAR(20) NOT NULL DEFAULT 'working'
-          CHECK (status IN ('working','annual_leave','sick','cppe','cover','gap','cancelled')),
+          CHECK (status IN ('working','annual_leave','sick','cppe_training','cover','gap','cancelled')),
         is_cover BOOLEAN DEFAULT false, project_code VARCHAR(10), service_code VARCHAR(10),
         original_gap_id UUID, cover_reason TEXT,
         confirmation_received BOOLEAN DEFAULT false, access_request_needed BOOLEAN DEFAULT false,
@@ -368,28 +410,6 @@ export async function ensureSchema() {
       );
     `);
     await createIndexSafe("idx_base_patterns_active", `CREATE INDEX idx_base_patterns_active ON base_patterns(is_active, day_of_week);`);
-
-    // rota_shifts — shift_date is guaranteed after runMigrations()
-    await rawQuery(`
-      CREATE TABLE IF NOT EXISTS rota_shifts (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        clinician_id UUID NOT NULL, surgery_id UUID,
-        shift_date DATE NOT NULL,
-        shift_type VARCHAR(20) NOT NULL DEFAULT 'working'
-          CHECK (shift_type IN ('working','annual_leave','sick','cppe_training','cover','bank_holiday')),
-        start_time TIME, end_time TIME, expected_hours DECIMAL(4,2),
-        is_filled BOOLEAN DEFAULT false, is_cover BOOLEAN DEFAULT false, cover_for UUID,
-        rota_month INTEGER NOT NULL DEFAULT EXTRACT(MONTH FROM CURRENT_DATE)::INTEGER,
-        rota_year  INTEGER NOT NULL DEFAULT EXTRACT(YEAR  FROM CURRENT_DATE)::INTEGER,
-        sent_to_client BOOLEAN DEFAULT false, created_by UUID,
-        created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now()
-      );
-    `);
-    await createIndexSafe("idx_rota_shifts_unique_working",
-      `CREATE UNIQUE INDEX idx_rota_shifts_unique_working
-         ON rota_shifts(clinician_id, surgery_id, shift_date, shift_type);`);
-    await createIndexSafe("idx_rota_shifts_month_year", `CREATE INDEX idx_rota_shifts_month_year ON rota_shifts(rota_year, rota_month);`);
-    await createIndexSafe("idx_rota_shifts_gap",        `CREATE INDEX idx_rota_shifts_gap        ON rota_shifts(is_filled, shift_type, shift_date);`);
 
     // timesheets
     await rawQuery(`
@@ -425,38 +445,6 @@ export async function ensureSchema() {
     await createIndexSafe("idx_timesheet_entries_timesheet", `CREATE INDEX idx_timesheet_entries_timesheet ON timesheet_entries(timesheet_id);`);
     await createIndexSafe("idx_timesheet_entries_clinician", `CREATE INDEX idx_timesheet_entries_clinician ON timesheet_entries(clinician_id, shift_date);`);
 
-    // cover_requests
-    await rawQuery(`
-      CREATE TABLE IF NOT EXISTS cover_requests (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        shift_id UUID, rota_shift_id UUID, practice_id TEXT, surgery_id UUID,
-        practice_name VARCHAR(255), shift_date DATE, date DATE,
-        shift_start TIME, shift_end TIME, start_time TIME, end_time TIME,
-        hours_needed NUMERIC(4,2), required_skills TEXT[], clinical_system VARCHAR(20),
-        service_code VARCHAR(20) CHECK (service_code IN ('PCN','GP','EA')),
-        project_code VARCHAR(50) DEFAULT 'COVER',
-        status VARCHAR(20) DEFAULT 'open'
-          CHECK (status IN ('open','assigned','filled','cancelled')),
-        filled_by TEXT, assigned_to UUID, assigned_by UUID, assigned_at TIMESTAMPTZ,
-        email_sent_at TIMESTAMPTZ, created_by UUID, created_at TIMESTAMPTZ DEFAULT now()
-      );
-    `);
-    await createIndexSafe("idx_cover_requests_status_date",  `CREATE INDEX idx_cover_requests_status_date  ON cover_requests(status, shift_date);`);
-    await createIndexSafe("idx_cover_requests_status_date2", `CREATE INDEX idx_cover_requests_status_date2 ON cover_requests(status, date);`);
-
-    // rota_distributions
-    await rawQuery(`
-      CREATE TABLE IF NOT EXISTS rota_distributions (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        client_id TEXT NOT NULL, client_name VARCHAR(255),
-        month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
-        year  INTEGER NOT NULL CHECK (year BETWEEN 2020 AND 2100),
-        sent_by UUID, sent_at TIMESTAMPTZ DEFAULT now(), recipient_emails TEXT[]
-      );
-    `);
-    await createIndexSafe("idx_rota_dist_unique",
-      `CREATE UNIQUE INDEX idx_rota_dist_unique ON rota_distributions(client_id, month, year);`);
-
     // time_entries
     await rawQuery(`
       CREATE TABLE IF NOT EXISTS time_entries (
@@ -474,6 +462,8 @@ export async function ensureSchema() {
          ON time_entries(clinician_id) WHERE status = 'active';`);
     await createIndexSafe("idx_time_entries_clinician", `CREATE INDEX idx_time_entries_clinician ON time_entries(clinician_id);`);
     await createIndexSafe("idx_time_entries_shift",     `CREATE INDEX idx_time_entries_shift     ON time_entries(shift_id);`);
+
+    await ensureRotaDataModel();
 
     // revoked_tokens (AUTH 04 / R3)
     await rawQuery(`

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useRotaList } from "../../../hooks/useRota";
 import ShiftDetailModal from "./ShiftDetailModal";
+import { useAuth } from "../../../context/AuthContext";
+import { canEditRota } from "../../../config/rotaRoleVisibility";
 import CoverBookingModal, { GapShift } from "./CoverBookingModal";
 import {
   Briefcase,
@@ -54,7 +56,7 @@ const STATUS_CONFIG: Record<string, StatusConfigItem> = {
   working:      { bg: "bg-blue-100",   text: "text-blue-800",   border: "border-blue-200",   label: "Working",      Icon: Briefcase     },
   annual_leave: { bg: "bg-green-100",  text: "text-green-800",  border: "border-green-200",  label: "Annual Leave", Icon: Umbrella      },
   sick:         { bg: "bg-red-100",    text: "text-red-800",    border: "border-red-200",    label: "Sick",         Icon: Thermometer   },
-  cppe:         { bg: "bg-purple-100", text: "text-purple-800", border: "border-purple-200", label: "CPPE",         Icon: BookOpen      },
+  cppe_training: { bg: "bg-purple-100", text: "text-purple-800", border: "border-purple-200", label: "CPPE",         Icon: BookOpen      },
   cover:        { bg: "bg-yellow-100", text: "text-yellow-800", border: "border-yellow-200", label: "Cover",        Icon: UserPlus      },
   gap:          { bg: "bg-orange-100", text: "text-orange-800", border: "border-orange-200", label: "Gap",          Icon: AlertTriangle },
   cancelled:    { bg: "bg-slate-100",  text: "text-slate-600",  border: "border-slate-200",  label: "Cancelled",    Icon: XCircle       },
@@ -113,7 +115,8 @@ function CalendarGrid({ month, year, clinicians, onEventClick, onGapClick }: Cal
     calendarDays.push({ day: d, isCurrentMonth: false, date: new Date(year, month, d) });
 
   const getEventsForDay = (date: Date): ShiftEvent[] => {
-    const dateStr = date.toISOString().slice(0, 10);
+    // The cells are local midnights, which in summer time is the day before in UTC.
+    const dateStr = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())).toISOString().slice(0, 10);
     const events: ShiftEvent[] = [];
     clinicians.forEach((row) => {
       const clinician = row?.clinician ?? {};
@@ -306,6 +309,7 @@ export default function MonthlyCalendarView({
   useEffect(() => { setMonth(initMonth); }, [initMonth]);
   useEffect(() => { setYear(initYear);   }, [initYear]);
 
+  const canEdit = canEditRota(useAuth().user?.role);
   const { data, isLoading, isError, error } = useRotaList({ month, year });
 
   const [detailOpen,  setDetailOpen]  = useState<boolean>(false);
@@ -324,7 +328,12 @@ export default function MonthlyCalendarView({
   };
 
   const handleEventClick = (shift: any) => { setDetailShift(shift); setDetailOpen(true); };
-  const handleGapClick   = (shift: any) => { setGapShift(shift);    setCoverOpen(true);  };
+  // A gap opens the cover form; who may only read the rota sees the shift.
+  const handleGapClick   = (shift: any) => {
+    if (!canEdit) return handleEventClick(shift);
+    setGapShift(shift);
+    setCoverOpen(true);
+  };
 
   if (isLoading) return <LoadingFallback text="Loading calendar..." />;
 
@@ -409,12 +418,14 @@ export default function MonthlyCalendarView({
 
       {/* ── Modals ── */}
       <ShiftDetailModal open={detailOpen} onClose={() => setDetailOpen(false)} shift={detailShift} />
-      <CoverBookingModal
-        open={coverOpen}
-        onClose={() => { setCoverOpen(false); setGapShift(null); }}
-        gapShift={gapShift}
-        onAssign={() => window.location.reload()}
-      />
+      {gapShift && (
+        <CoverBookingModal
+          key={gapShift.id}
+          open={coverOpen}
+          onClose={() => { setCoverOpen(false); setGapShift(null); }}
+          gapShift={gapShift}
+        />
+      )}
     </div>
   );
 }

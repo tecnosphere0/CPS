@@ -41,11 +41,11 @@ const options = {
             dayOfWeek: { type: 'string' },
             shiftType: {
               type: 'string',
-              enum: ['working', 'annual_leave', 'sick', 'cppe_training', 'cover', 'bank_holiday'],
+              enum: ['working', 'annual_leave', 'sick', 'cppe_training', 'cover', 'gap', 'cancelled'],
             },
             status: {
               type: 'string',
-              enum: ['working', 'annual_leave', 'sick', 'cppe', 'cover', 'gap', 'cancelled'],
+              enum: ['working', 'annual_leave', 'sick', 'cppe_training', 'cover', 'gap', 'cancelled'],
             },
             startTime: { type: 'string', format: 'time' },
             endTime: { type: 'string', format: 'time' },
@@ -92,7 +92,7 @@ const options = {
             shiftDate: { type: 'string', format: 'date' },
             shiftType: {
               type: 'string',
-              enum: ['working', 'annual_leave', 'sick', 'cppe_training', 'cover', 'bank_holiday'],
+              enum: ['working', 'annual_leave', 'sick', 'cppe_training', 'cover', 'gap', 'cancelled'],
             },
             startTime: { type: 'string', format: 'time' },
             endTime: { type: 'string', format: 'time' },

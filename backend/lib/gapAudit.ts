@@ -1,0 +1,55 @@
+/**
+ * Module 05 ROT 13 — booking, cancelling or removing a shift also changes other records: the gap, its own
+ * shift, its cover request, and cover that is handed over. Each of them gets its own audit entry, with the
+ * values before and after, next to the entry of the shift the user worked on.
+ */
+import { Request } from "express";
+import { query } from "../config/db.js";
+import { logAudit } from "../middleware/auditLogger.js";
+import Shift from "../models/Shift.js";
+import { toDateOnly } from "./dateOnly.js";
+
+type Rows = Map<string, any>;
+
+const KINDS = [
+  {
+    table: "shifts", entity: "Shift", key: "shift", map: (r: any) => (Shift as any)._mapRow(r),
+    ofGaps: `gap_id = ANY($1::uuid[]) OR id IN (SELECT shift_id FROM gaps WHERE id = ANY($1::uuid[]))`,
+  },
+  { table: "gaps", entity: "Gap", key: "gap", map: (r: any) => ({ ...r, date: toDateOnly(r.date) }), ofGaps: `id = ANY($1::uuid[])` },
+  { table: "cover_requests", entity: "CoverRequest", key: "cover_request", map: (r: any) => r, ofGaps: `gap_id = ANY($1::uuid[])` },
+];
+
+const read = async (kind: (typeof KINDS)[number], where: string, ids: string[]): Promise<Rows> => {
+  const { rows } = await query(`SELECT * FROM ${kind.table} WHERE ${where}`, [ids]);
+  return new Map(rows.map((r: any) => [String(r.id), kind.map(r)]));
+};
+
+const content = ({ updated_at, ...rest }: any) => JSON.stringify(rest);
+
+/** Runs `change` and logs what it did to the records of these gaps. `shiftId` is the shift the caller logs itself. */
+export async function auditGapChange<T>(
+  req: Request, gapIds: (string | null | undefined)[], shiftId: string | null, change: () => Promise<T>
+): Promise<T> {
+  const ids = [...new Set(gapIds.filter(Boolean) as string[])];
+  if (ids.length === 0) return change();
+
+  const before = await Promise.all(KINDS.map((kind) => read(kind, kind.ofGaps, ids)));
+  const result = await change();
+  for (const [i, kind] of KINDS.entries()) {
+    const after = await read(kind, `id = ANY($1::uuid[])`, [...before[i].keys()]);
+    for (const [id, was] of before[i]) {
+      if (id === shiftId) continue;
+      const is = after.get(id);
+      if (is && content(is) === content(was)) continue;
+      const action = `${is ? "UPDATE" : "DELETE"}_${kind.key.toUpperCase()}`;
+      await logAudit(req as any, action, kind.entity, {
+        resourceId: id,
+        detail: `${kind.entity} ${id} ${is ? "changed" : "removed"} with ${shiftId ? `shift ${shiftId}` : "the booking of cover"}`,
+        before: { [kind.key]: was },
+        after: is ? { [kind.key]: is } : null,
+      });
+    }
+  }
+  return result;
+}
