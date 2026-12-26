@@ -119,10 +119,13 @@ function prepareAudit(
         .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
     : "";
 
+  const recordAfter: any = opts.after ? sanitizeAuditPayload(opts.after) : {};
   const enrichedAfter = {
-    ...(opts.after ? sanitizeAuditPayload(opts.after) : {}),
+    ...recordAfter,
     correlationId,
-    status: opts.status ?? "success",
+    // The outcome of the action, unless the record has a status of its own ("approved"): that is the
+    // value after the change and must not be written over.
+    status: opts.status ?? recordAfter.status ?? "success",
     detail: sanitizedDetail || undefined,
     clinician_id: opts.clinician_id ? String(opts.clinician_id) : undefined,
   };
