@@ -79,6 +79,14 @@ class CoverRequest {
     );
   }
 
+  /** The slot is not needed any more: its request is closed, unless it was filled. */
+  static async cancelForGap(gapId: string) {
+    await query(
+      `UPDATE cover_requests SET status = 'cancelled', updated_at = NOW() WHERE gap_id = $1 AND status NOT IN ('filled', 'cancelled')`,
+      [gapId]
+    );
+  }
+
   /**
    * Open the closed request of a gap again, as if it was raised now, when nobody works the slot.
    * Returns false when there was nothing to open.

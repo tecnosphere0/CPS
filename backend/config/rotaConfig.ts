@@ -12,6 +12,9 @@ export const LEAVE_STATUSES = ["annual_leave", "sick", "cppe_training"] as const
 
 export const BOOKING_STATUSES = ["provisional", "confirmed"] as const;
 
+/** §10 pt5 — the service codes of a cover booking. */
+export const SERVICE_CODES = ["PCN", "GP", "EA"] as const;
+
 /** §10 pt4 — why a slot is unfilled. */
 export const GAP_REASONS = ["approved_leave", "sick", "vacancy"] as const;
 export type GapReason = (typeof GAP_REASONS)[number];
@@ -40,4 +43,21 @@ export const gapUrgencyBand = (date: string, today: string = londonToday()): Urg
   if (days <= 28) return "amber";
   if (days <= 60) return "yellow";
   return "grey";
+};
+
+/**
+ * §10 pt12 — who may do what on the rota API. compliance_training has no access at all, and a clinician
+ * only reaches their own rota. An ops manager may only change their own clients' rota: lib/rotaAccess.
+ * ASSUMPTION: pt12 does not say who may send, so that stays with the roles that could: super_admin and ops_manager.
+ */
+export const ROTA_ROLES = {
+  view: ["super_admin", "ops_manager", "workforce", "director", "finance"],
+  generate: ["super_admin", "ops_manager"],
+  edit: ["super_admin", "ops_manager", "workforce"],
+  confirm: ["super_admin", "ops_manager", "workforce"],
+  send: ["super_admin", "ops_manager"],
+  /** Of a shift that is not in the past; past ones only by super_admin (pt20). */
+  remove: ["super_admin", "ops_manager"],
+  /** pt14 — it shows names with leave and sickness. */
+  dailyBreakdown: ["super_admin", "ops_manager", "workforce", "director"],
 };

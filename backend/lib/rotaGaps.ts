@@ -6,7 +6,7 @@ import { hoursBetween } from "./shiftHours.js";
 import CoverRequest from "../models/CoverRequest.js";
 import Gap from "../models/Gap.js";
 import type { GapReason } from "../config/rotaConfig.js";
-import { getResponsibleOpsManagerForClient } from "../controllers/contractController.js";
+import { getResponsibleOpsManagerForClient, getResponsibleOpsManagersForClients } from "../controllers/contractController.js";
 
 export interface ShiftClient {
   client_id: string | null;
@@ -38,6 +38,21 @@ async function responsibleOpsManager(practiceId: string, client: ShiftClient): P
   const own = await getResponsibleOpsManagerForClient("Practice", practiceId);
   if (own || !client.client_id || client.client_type !== "PCN") return own;
   return getResponsibleOpsManagerForClient("PCN", client.client_id);
+}
+
+/** The same for many practices at once; practices without an ops manager are absent. */
+export async function opsManagersForPractices(practiceIds: string[]): Promise<Map<string, string>> {
+  const { rows } = await query(
+    `SELECT id, MAX(CASE WHEN jsonb_typeof(data->'pcn') = 'string' THEN NULLIF(TRIM(data->>'pcn'), '') END) AS pcn
+       FROM app_records WHERE model IN ('practice', 'Practice') AND id = ANY($1) GROUP BY id`,
+    [practiceIds]
+  );
+  const own = await getResponsibleOpsManagersForClients("Practice", practiceIds);
+  const byPcn = await getResponsibleOpsManagersForClients("PCN", rows.map((r: any) => r.pcn).filter(Boolean));
+  for (const { id, pcn } of rows) {
+    if (!own.has(id) && byPcn.has(pcn)) own.set(id, byPcn.get(pcn)!);
+  }
+  return own;
 }
 
 /**

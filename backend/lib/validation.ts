@@ -6,6 +6,8 @@
  */
 
 import { z } from "zod";
+import { COVER_REQUEST_STATUSES, SERVICE_CODES, SHIFT_STATUSES, isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
+import { daysBetween } from "./dateOnly.js";
 import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
 import { validateDocumentFile } from "./documentPolicy.js";
@@ -291,29 +293,80 @@ export const addRestrictedClientSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
+// ── Module 05 rota API (AUTH 14) ─────────────────────────────────────────────
+
+const isoDate = z.string().trim().refine(
+  (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v,
+  "must be a date, YYYY-MM-DD"
+);
+const clockTime = z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/, "must be a time, HH:MM");
+const recordId = z.string().trim().min(1).max(100);
+const month = z.coerce.number().int().min(1).max(12);
+const year = z.coerce.number().int().min(2000).max(2100);
+const emptyToNull = (v: unknown) => (v === "" ? null : v);
+/** Optional: "" and null both mean "none". */
+const orNone = <T extends z.ZodTypeAny>(schema: T) => z.preprocess(emptyToNull, schema.nullable().optional());
+const amount = orNone(z.coerce.number().min(0).max(100000));
+const shiftStatus = z.string().trim().transform((v) => normaliseShiftStatus(v))
+  .refine(isShiftStatus, { message: `status must be one of: ${SHIFT_STATUSES.join(", ")}` });
+const serviceCode = orNone(z.string().trim().toUpperCase().pipe(z.enum(SERVICE_CODES)));
+const flag = z.union([z.boolean(), z.enum(["true", "false"]).transform((v) => v === "true")]);
+
+export const rotaMonthQuerySchema = z.object({ month, year });
+
+export const myRotaQuerySchema = z.object({
+  month: month.optional(), year: year.optional(), scope: z.enum(["all", "month"]).optional(), all: z.string().max(5).optional(),
+});
+
+export const rotaGapsQuerySchema = z.object({ days: z.coerce.number().int().min(1).max(186).optional() });
+
+export const coverRequestsQuerySchema = z.object({ status: z.enum(COVER_REQUEST_STATUSES).optional() });
+
+export const rotaRecordsQuerySchema = z.object({ month: month.optional(), year: year.optional(), client_id: recordId.optional() });
+
+export const dailyBreakdownQuerySchema = z.object({ date: isoDate.optional() });
+
 export const createCoverRequestSchema = z.object({
-  shift_id: z.string().trim().max(100).optional(),
-  date: z.string().trim().max(50).optional(),
-  start_time: z.string().trim().max(50).optional(),
-  end_time: z.string().trim().max(50).optional(),
-  surgery_id: z.string().trim().max(100).optional(),
-  practice_id: z.string().trim().max(100).optional(),
+  shift_id: recordId.optional(),
+  date: isoDate.optional(),
+  start_time: orNone(clockTime),
+  end_time: orNone(clockTime),
+  surgery_id: recordId.optional(),
+  practice_id: recordId.optional(),
   reason: z.string().trim().max(500).optional(),
-  notes: z.string().trim().max(2000).optional(),
-  status: z.string().trim().max(50).optional(),
-  hourly_rate: z.union([z.number(), z.string()]).optional(),
+  status: z.enum(COVER_REQUEST_STATUSES).optional(),
 });
 
 export const assignCoverRequestSchema = z.object({
-  clinician_id: z.string().trim().min(1).max(100).optional(),
-  assigned_to: z.string().trim().min(1).max(100).optional(),
+  clinician_id: recordId.optional(),
+  assigned_to: recordId.optional(),
 }).refine(d => d.clinician_id || d.assigned_to, {
   message: "clinician_id or assigned_to is required",
 });
 
-export const updateCoverStatusSchema = z.object({
-  status: z.string().trim().min(1, "status is required").max(50),
-});
+/** Book cover for a gap. The screens send the camelCase names; the handler gets the one set below. */
+export const bookCoverSchema = z.object({
+  gapId: z.guid().optional(), gap_id: z.guid().optional(), original_gap_id: z.guid().optional(),
+  clinicianId: recordId.optional(), clinician_id: recordId.optional(),
+  startTime: orNone(clockTime), start_time: orNone(clockTime),
+  endTime: orNone(clockTime), end_time: orNone(clockTime),
+  serviceCode, service_code: serviceCode,
+  coverReason: orNone(z.string().trim().max(500)), cover_reason: orNone(z.string().trim().max(500)),
+  workstreamsNotes: orNone(z.string().trim().max(2000)), workstreams_notes: orNone(z.string().trim().max(2000)),
+  accessRequestNeeded: flag.optional(), access_request_needed: flag.optional(),
+}).transform((b) => ({
+  gap_id: b.gapId ?? b.gap_id ?? b.original_gap_id,
+  clinician_id: b.clinicianId ?? b.clinician_id,
+  start_time: b.startTime ?? b.start_time,
+  end_time: b.endTime ?? b.end_time,
+  service_code: b.serviceCode ?? b.service_code,
+  cover_reason: b.coverReason ?? b.cover_reason,
+  workstreams_notes: b.workstreamsNotes ?? b.workstreams_notes,
+  access_request_needed: b.accessRequestNeeded ?? b.access_request_needed ?? false,
+})).refine((b) => b.gap_id, { message: "gapId is required", path: ["gapId"] })
+  .refine((b) => b.clinician_id, { message: "clinicianId is required", path: ["clinicianId"] });
+
+export const updateCoverStatusSchema = z.object({ status: z.enum(COVER_REQUEST_STATUSES) });
 
 export const clockInSchema = z.object({
   planned_hours: z.union([z.number(), z.string()]).optional(),
@@ -402,67 +455,71 @@ export const reviewLeaveSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
-export const generateRotaSchema = z.object({
-  month: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
-  year: z.union([z.number(), z.string().regex(/^\d+$/)]).transform(v => Number(v)),
-});
+export const generateRotaSchema = z.object({ month, year });
 
+/** The client is not an input: it follows from the practice. */
 export const createShiftSchema = z.object({
-  practice_id: z.string().trim().min(1, "practice_id is required").max(100),
-  date: z.string().trim().min(1, "date is required").max(50),
-  clinician_id: z.string().trim().max(100).nullable().optional(),
-  client_id: z.string().trim().max(100).nullable().optional(),
-  day_of_week: z.union([z.number(), z.string()]).nullable().optional(),
-  start_time: z.string().trim().max(50).nullable().optional(),
-  end_time: z.string().trim().max(50).nullable().optional(),
-  hours: z.union([z.number(), z.string()]).nullable().optional(),
-  hourly_rate: z.union([z.number(), z.string()]).nullable().optional(),
-  clinical_system: z.string().trim().max(100).nullable().optional(),
-  status: z.string().trim().max(50).optional(),
-  is_cover: z.union([z.boolean(), z.string()]).optional(),
-  project_code: z.string().trim().max(50).nullable().optional(),
-  service_code: z.string().trim().max(50).nullable().optional(),
-  cover_reason: z.string().trim().max(500).nullable().optional(),
-  notes: z.string().trim().max(2000).nullable().optional(),
-  workstreams_notes: z.string().trim().max(2000).nullable().optional(),
+  practice_id: recordId,
+  date: isoDate,
+  clinician_id: orNone(recordId),
+  day_of_week: z.union([z.number(), z.string().max(20)]).nullable().optional(),
+  start_time: orNone(clockTime),
+  end_time: orNone(clockTime),
+  hours: orNone(z.coerce.number().min(0).max(24)),
+  hourly_rate: amount,
+  clinical_system: orNone(z.string().trim().max(100)),
+  status: shiftStatus.optional(),
+  is_cover: flag.optional(),
+  project_code: orNone(z.string().trim().max(50)),
+  service_code: serviceCode,
+  cover_reason: orNone(z.string().trim().max(500)),
+  workstreams_notes: orNone(z.string().trim().max(2000)),
 });
 
 export const updateShiftSchema = z.object({
-  clinician_id: z.string().trim().max(100).nullable().optional(),
-  practice_id: z.string().trim().max(100).optional(),
-  surgery_id: z.string().trim().max(100).optional(),
-  date: z.string().trim().max(50).optional(),
-  shift_date: z.string().trim().max(50).optional(),
-  status: z.string().trim().max(50).optional(),
-  shift_type: z.string().trim().max(50).optional(),
-  start_time: z.string().trim().max(50).optional(),
-  end_time: z.string().trim().max(50).optional(),
-  hours: z.union([z.number(), z.string()]).optional(),
-  hourly_rate: z.union([z.number(), z.string()]).nullable().optional(),
-  clinical_system: z.string().trim().max(100).nullable().optional(),
-  notes: z.string().trim().max(2000).nullable().optional(),
+  clinician_id: orNone(recordId),
+  practice_id: recordId.optional(),
+  surgery_id: recordId.optional(),
+  date: isoDate.optional(),
+  status: shiftStatus.optional(),
+  shift_type: shiftStatus.optional(),
+  start_time: clockTime.optional(),
+  end_time: clockTime.optional(),
+  hourly_rate: amount,
+  clinical_system: orNone(z.string().trim().max(100)),
+  service_code: serviceCode,
+  workstreams_notes: orNone(z.string().trim().max(2000)),
 });
+
+const MAX_BULK_DAYS = 366;
 
 export const bulkRotaSchema = z.object({
-  shifts: z.array(z.record(z.string(), z.any())).optional(),
-  entries: z.array(z.record(z.string(), z.any())).optional(),
-  month: z.union([z.number(), z.string()]).optional(),
-  year: z.union([z.number(), z.string()]).optional(),
-  practice_id: z.string().trim().max(100).optional(),
-  clinician_id: z.string().trim().max(100).optional(),
-  start_date: z.string().trim().max(50).optional(),
-  end_date: z.string().trim().max(50).optional(),
-  days: z.array(z.any()).optional(),
-  shift_start: z.string().trim().max(50).optional(),
-  shift_end: z.string().trim().max(50).optional(),
-  total_hours: z.union([z.number(), z.string()]).optional(),
-  hourly_rate: z.union([z.number(), z.string()]).optional(),
-  status: z.string().trim().max(50).optional(),
-});
+  practice_id: recordId,
+  practice_name: orNone(z.string().trim().max(255)),
+  pcn_id: orNone(recordId),
+  clinician_id: orNone(recordId),
+  clinician_name: orNone(z.string().trim().max(255)),
+  date_from: isoDate,
+  date_to: isoDate,
+  days_of_week: z.array(z.coerce.number().int().min(0).max(6)).min(1).default([1, 2, 3, 4, 5]),
+  shift_start: clockTime.default("09:00"),
+  shift_end: clockTime.default("17:00"),
+  hourly_rate: amount,
+  status: shiftStatus.default("working"),
+  clinical_system: orNone(z.string().trim().max(100)),
+  service_code: serviceCode,
+  notes: orNone(z.string().trim().max(2000)),
+}).refine((b) => b.date_to >= b.date_from, { message: "date_to must be on or after date_from", path: ["date_to"] })
+  .refine((b) => daysBetween(b.date_from, b.date_to) < MAX_BULK_DAYS, { message: `at most ${MAX_BULK_DAYS} days at a time`, path: ["date_to"] })
+  .refine((b) => b.shift_end > b.shift_start, { message: "shift_end must be after shift_start", path: ["shift_end"] })
+  .refine((b) => b.status === "gap" || b.clinician_id, { message: "clinician_id is required unless status is gap", path: ["clinician_id"] });
 
-export const sendRotaSchema = z.object({
-  month: z.union([z.number(), z.string()]).optional(),
-  year: z.union([z.number(), z.string()]).optional(),
+export const confirmRotaSchema = z.object({ client_id: recordId, month, year, by: z.enum(["ops", "workforce"]).optional() });
+
+export const sendRotaSchema = z.object({ month, year });
+
+export const sendRotaToClientSchema = sendRotaSchema.extend({
+  recipients: z.array(z.string().trim().toLowerCase().pipe(z.email())).min(1, "recipients are required").max(50),
 });
 
 export const setAvailabilitySchema = z.object({

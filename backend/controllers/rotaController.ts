@@ -6,14 +6,13 @@ import { Request, Response, NextFunction } from "express";
  * ✅ Business Rules enforced
  * ✅ Proper model imports
  * ✅ Complete error handling
- * ✅ FIX: getRotaGrid now resolves clinician + practice names from UUIDs
  * ✅ FIX: getClinicianRota now uses SQL fetchRotaShifts instead of Mongoose
  * ✅ Module 05 §10 pt2: every shift is read from and written to ONE table, `shifts`
  */
 
 import nodemailer from "nodemailer";
 import { query } from "../config/db.js";
-import { logAudit } from "../middleware/auditLogger.js";
+import { logAudit, maskEmail } from "../middleware/auditLogger.js";
 import {
   normalizeClinicianId,
   resolveClinicianIdForUser,
@@ -24,7 +23,10 @@ import { addDays, londonToday, toDateOnly } from "../lib/dateOnly.js";
 import { clientForPractice, closeGap, handOverCover, recordGap, reopenGap } from "../lib/rotaGaps.js";
 import { hoursBetween } from "../lib/shiftHours.js";
 import { sumShiftsPerDay } from "../lib/timesheetPrefill.js";
-import { isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
+import { logBlockedBooking } from "../lib/blockedBooking.js";
+import { auditGapChange } from "../lib/gapAudit.js";
+import { editableClients, editablePractices, findRotaClient, refuseClient, refusePractice, userIdOf } from "../lib/rotaAccess.js";
+import { LEAVE_STATUSES, isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
 import { readFile } from "fs/promises";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -32,8 +34,8 @@ import { fileURLToPath } from "url";
 import Shift from "../models/Shift.js";
 import Gap, { UNFILLED_STATUSES } from "../models/Gap.js";
 import CoverRequest from "../models/CoverRequest.js";
+import RotaConfirmation from "../models/RotaConfirmation.js";
 import RotaSend from "../models/RotaSend.js";
-import { prisma } from "../lib/prisma.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ContactHistory from "../models/ContactHistory.js";
@@ -152,6 +154,32 @@ export async function checkMandatoryCompliance(clinicianId: any) {
   return { passed: missing.length === 0, missing };
 }
 
+/** A shift with one of these statuses books its clinician; leave, a gap and a cancelled shift do not. */
+const isBooking = (status: string) => ["working", "cover"].includes(status);
+
+const mayOverrideCompliance = (req: Request) => ["super_admin", "ops_manager"].includes(String((req as any).user?.role || ""));
+
+/**
+ * The checks before a clinician is booked, for every way to book one. Returns the refusal, after it is
+ * written to the audit log, or null when the booking may go ahead.
+ */
+async function refuseBooking(
+  req: Request,
+  slot: { clinician_id: string; practice_id: string; date?: string | null; shift_id?: string | null; gap_id?: string | null },
+  { compliance = true } = {}
+): Promise<{ status: number; message: string; data: any } | null> {
+  const restriction = await checkRestrictedClinician(slot.clinician_id, slot.practice_id);
+  if (restriction.blocked) {
+    await logBlockedBooking(req, "RESTRICTED", restriction.reason, slot);
+    return { status: 403, message: restriction.reason, data: null };
+  }
+  if (!compliance || mayOverrideCompliance(req)) return null;
+  const { passed, missing } = await checkMandatoryCompliance(slot.clinician_id);
+  if (passed) return null;
+  await logBlockedBooking(req, "COMPLIANCE", `Missing mandatory compliance: ${missing.join(", ")}`, { ...slot, missing });
+  return { status: 409, message: "Clinician missing mandatory compliance", data: { missing } };
+}
+
 export function validateCoverEntry(entry: any = {}) {
   const isCover = entry.is_cover === true || entry.is_cover === "true";
 
@@ -214,34 +242,21 @@ export const checkMandatoryComplianceEntry = async (req: Request, res: Response,
   }
 };
 
-function buildRotaEmailHTML(rotaData: any[], month: any, year: any) {
-  const title = `Rota for ${String(month).padStart(2, "0")}/${year}`;
-  const rows = Array.isArray(rotaData) ? rotaData : [];
-  const bodyRows = rows
-    .map((s: any) => `
-    <tr>
-      <td style="padding:8px;border:1px solid #e5e7eb;">${String(s.date || "").slice(0, 10)}</td>
-      <td style="padding:8px;border:1px solid #e5e7eb;">${s.start_time || ""} - ${s.end_time || ""}</td>
-      <td style="padding:8px;border:1px solid #e5e7eb;">${s.status || ""}</td>
-      <td style="padding:8px;border:1px solid #e5e7eb;">${s.practice_name || s.practice_id || ""}</td>
-      <td style="padding:8px;border:1px solid #e5e7eb;">${s.clinician_name || s.clinician_id || ""}</td>
-    </tr>
-  `)
-    .join("\n");
+const escapeHtml = (v: any) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
+/** §10 pt14 — what a client gets: clinician, practice, date and times. No contact details, no leave or sickness. */
+function buildRotaEmailHTML(shifts: any[], month: any, year: any) {
+  const cell = "padding:8px;border:1px solid #e5e7eb;";
+  const row = (tag: string, values: any[]) =>
+    `<tr>${values.map((v) => `<${tag} align="left" style="${cell}">${escapeHtml(v)}</${tag}>`).join("")}</tr>`;
+  const time = (t: any) => String(t || "").slice(0, 5);
   return `
     <div style="font-family:Segoe UI,Arial,sans-serif;">
-      <h2 style="margin:0 0 10px;">${title}</h2>
-      <p style="margin:0 0 16px;color:#6b7280;font-size:13px;">Generated by CPS Intranet.</p>
+      <h2 style="margin:0 0 10px;">Rota for ${String(month).padStart(2, "0")}/${year}</h2>
       <table style="border-collapse:collapse;width:100%;font-size:13px;">
-        <thead><tr>
-          <th align="left" style="padding:8px;border:1px solid #e5e7eb;background:#f9fafb;">Date</th>
-          <th align="left" style="padding:8px;border:1px solid #e5e7eb;background:#f9fafb;">Time</th>
-          <th align="left" style="padding:8px;border:1px solid #e5e7eb;background:#f9fafb;">Status</th>
-          <th align="left" style="padding:8px;border:1px solid #e5e7eb;background:#f9fafb;">Practice</th>
-          <th align="left" style="padding:8px;border:1px solid #e5e7eb;background:#f9fafb;">Clinician</th>
-        </tr></thead>
-        <tbody>${bodyRows}</tbody>
+        <thead>${row("th", ["Date", "Time", "Practice", "Clinician"])}</thead>
+        <tbody>${shifts.map((s) => row("td", [s.date, `${time(s.start_time)} - ${time(s.end_time)}`, s.practice_name, s.clinician_name])).join("")}</tbody>
       </table>
     </div>`;
 }
@@ -271,291 +286,86 @@ const normalizeTime = (t: any) => {
   return s.length === 5 ? `${s}:00` : s;
 };
 
-const SERVICE_CODES = new Set(["PCN", "GP", "EA"]);
+/** Every shift but a gap and a cancelled one needs somebody: such a shift would show on no rota and in no gap list. */
+const needsClinician = (status: string) => !["gap", "cancelled"].includes(status);
+const NO_CLINICIAN = "Choose a clinician, or set the status to Gap";
 
-const calcRotaEntryHours = (shiftStart: any, shiftEnd: any) => {
-  const [startH, startM] = String(shiftStart || "").split(":").map(Number);
-  const [endH, endM] = String(shiftEnd || "").split(":").map(Number);
-  if (![startH, startM, endH, endM].every(Number.isFinite)) return null;
-  const total = ((endH * 60 + endM) - (startH * 60 + startM)) / 60;
-  return total > 0 ? Math.round(total * 100) / 100 : null;
-};
+/** pt20 — a past shift is a record: only a super_admin removes it, or moves it to another day. Sends the refusal. */
+async function refusePastChange(req: Request, res: Response, shift: any, message: string): Promise<boolean> {
+  if (shift.date >= londonToday() || (req as any).user?.role === "super_admin") return false;
+  await logAudit(req, "ACCESS_DENIED", "Shift", { resourceId: shift.id, detail: message, status: "forbidden" });
+  fail(res, 403, message);
+  return true;
+}
 
+/* ─── POST /api/v1/rota/bulk ────────────────────────────────────────────── */
 export const createBulkShifts = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
-      clinician_id,
-      clinician_name,
-      practice_id,
-      practice_name,
-      pcn_id,
-      date_from,
-      date_to,
-      days_of_week = [1, 2, 3, 4, 5],
-      shift_start = "09:00",
-      shift_end = "17:00",
-      hourly_rate,
-      status = "working",
-      clinical_system,
-      service_code,
-      notes = "",
+      clinician_id, clinician_name, practice_id, practice_name, pcn_id, date_from, date_to,
+      shift_start, shift_end, status, clinical_system, service_code, notes,
     } = req.body;
+    const rate = req.body.hourly_rate ?? null;
+    const total_hours = hoursBetween(shift_start, shift_end);
+    const total_cost = rate !== null && total_hours !== null ? Math.round(total_hours * rate * 100) / 100 : null;
 
-    if (!practice_id || !date_from || !date_to) {
-      return fail(res, 400, "practice_id, date_from, and date_to are required");
+    const weekdays = new Set(req.body.days_of_week);
+    const dates: string[] = [];
+    for (let date = date_from; date <= date_to; date = addDays(date, 1)) {
+      if (weekdays.has(new Date(`${date}T00:00:00Z`).getUTCDay())) dates.push(date);
     }
+    if (dates.length === 0) return fail(res, 400, "None of the chosen days of the week is in this date range");
 
-    const finalStatus = normaliseShiftStatus(status);
-    if (!isShiftStatus(finalStatus)) {
-      return fail(res, 400, "Invalid rota status");
+    if (await refusePractice(req, res, practice_id)) return;
+    if (isBooking(status)) {
+      const refused = await refuseBooking(req, { clinician_id, practice_id, date: dates[0] });
+      if (refused) return fail(res, refused.status, refused.message, refused.data);
     }
-    if (finalStatus !== "gap" && !clinician_id) {
-      return fail(res, 400, "clinician_id is required unless status is gap");
-    }
-
-    const finalServiceCode = service_code
-      ? String(service_code).toUpperCase()
-      : null;
-    if (finalServiceCode && !SERVICE_CODES.has(finalServiceCode)) {
-      return fail(res, 400, "Invalid service_code");
-    }
-
-    const total_hours = calcRotaEntryHours(shift_start, shift_end);
-    if (!total_hours) {
-      return fail(res, 400, "shift_end must be after shift_start");
-    }
-
-    const rate =
-      hourly_rate !== undefined && hourly_rate !== null && hourly_rate !== ""
-        ? Number(hourly_rate)
-        : null;
-    const total_cost =
-      rate !== null
-        ? Math.round(total_hours * rate * 100) / 100
-        : null;
-
-    const selectedDays = new Set(
-      (Array.isArray(days_of_week) ? days_of_week : [1, 2, 3, 4, 5]).map(
-        (day: any) => Number(day)
-      )
-    );
-
-    const userId = String((req as any).user._id || (req as any).user?.id);
-    const created = [];
-    const current = new Date(`${date_from}T00:00:00Z`);
-    const end = new Date(`${date_to}T00:00:00Z`);
 
     const client = await clientForPractice(practice_id);
-
-    while (current <= end) {
-      const dayOfWeek = current.getUTCDay();
-
-      if (selectedDays.has(dayOfWeek)) {
-        const dateStr = current.toISOString().slice(0, 10);
-
-        const shift: any = await Shift.create({
-          ...client,
-          clinician_id:    finalStatus === "gap" ? null : clinician_id,
-          practice_id,
-          date:            dateStr,
-          status:          finalStatus,
-          start_time:      shift_start,
-          end_time:        shift_end,
-          is_cover:        finalStatus === "cover",
-          project_code:    finalStatus === "cover" ? "COVER" : null,
-          service_code:    finalServiceCode,
-          hourly_rate:     rate,
-          clinical_system: clinical_system || null,
-          created_by:      userId,
-        });
-        if (finalStatus === "gap") await recordGap(shift);
-
-        created.push({
-          id:             shift.id,
-          clinician_id:   shift.clinician_id,
-          clinician_name: finalStatus === "gap" ? null : (clinician_name || null),
-          practice_id,
-          practice_name:  practice_name || null,
-          pcn_id:         pcn_id || null,
-          date:           dateStr,
-          shift_start,
-          shift_end,
-          total_hours,
-          hourly_rate:    rate,
-          total_cost,
-          status:         finalStatus,
-          clinical_system: clinical_system || null,
-          service_code:   finalServiceCode,
-          is_cover:       finalStatus === "cover",
-          notes:          notes || null,
-        });
-      }
-
-      current.setUTCDate(current.getUTCDate() + 1);
-    }
-
-    return ok(
-      res,
-      { created_count: created.length, entries: created },
-      `${created.length} shifts created successfully`,
-      201
-    );
-  } catch (err: any) {
-    next(err);
-  }
-};
-
-/* ─────────────────────────────────────────────────────────────────────────────
-   HELPER: Load all clinicians + practices from app_records (PostgreSQL)
-   so we can resolve UUID → name for shifts display
-   ───────────────────────────────────────────────────────────────────────────── */
-async function buildLookupMaps() {
-  // Clinicians: id (UUID from app_records) → { fullName, email, clinicianType, contractType }
-  const clinicianRows = await query(
-    `SELECT id, data FROM app_records WHERE model = 'Clinician'`
-  );
-  const clinicianMap = new Map();
-  for (const row of clinicianRows.rows) {
-    const d = row.data || {};
-    clinicianMap.set(String(row.id), {
-      _id:           String(row.id),
-      id:            String(row.id),
-      fullName:      d.fullName || d.name || "Unknown Clinician",
-      email:         d.email || "",
-      clinicianType: d.clinicianType || "",
-      contractType:  d.contractType || "",
-    });
-  }
-
-  // Also load user accounts with clinician role → same UUID resolution
-  const userRows = await prisma.user.findMany({
-    where: { role: "clinician" },
-  });
-  for (const user of userRows) {
-    if (!clinicianMap.has(String(user.id))) {
-      clinicianMap.set(String(user.id), {
-        _id: String(user.id),
-        id: String(user.id),
-        fullName: user.fullName || user.email || "Clinician",
-        email: user.email || "",
+    const shifts: any[] = [];
+    for (const date of dates) {
+      const shift: any = await Shift.create({
+        ...client,
+        clinician_id:       status === "gap" ? null : clinician_id,
+        practice_id,
+        date,
+        status,
+        start_time:         shift_start,
+        end_time:           shift_end,
+        is_cover:           status === "cover",
+        project_code:       status === "cover" ? "COVER" : null,
+        service_code:       service_code || null,
+        hourly_rate:        rate,
+        clinical_system:    clinical_system || null,
+        workstreams_notes:  notes || null,
+        compliance_checked: isBooking(status),
+        created_by:         userIdOf(req),
       });
-    }
-  }
-
-  // Practices: id (UUID from app_records) → { name, odsCode }
-  const practiceRows = await query(
-    `SELECT id, data FROM app_records WHERE model = 'practice'`
-  );
-  const practiceMap = new Map();
-  for (const row of practiceRows.rows) {
-    const d = row.data || {};
-    practiceMap.set(String(row.id), {
-      _id:     String(row.id),
-      id:      String(row.id),
-      name:    d.name || "Unknown Practice",
-      odsCode: d.odsCode || "",
-    });
-  }
-
-  return { clinicianMap, practiceMap };
-}
-
-/* ─── GET /api/rota?month=&year= ────────────────────────────────────────── */
-export const getRotaGrid = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const range = monthRange(req.query.month, req.query.year);
-    if (!range) return fail(res, 400, "month and year are required");
-
-    // ── Load lookup maps for name resolution ──────────────────────────────
-    const { clinicianMap, practiceMap } = await buildLookupMaps();
-
-    // ── Fetch all shifts for the month from Supabase ──────────────────────
-    const shifts = await Shift.find({
-      dateRange: { start: range.startDate, end: range.endDate },
-    });
-
-    // ── Enrich each shift with resolved names ─────────────────────────────
-    const enrichedShifts = shifts.map((s: any) => {
-      const raw = typeof s.toObject === "function" ? s.toObject() : { ...s };
-
-      // Resolve clinician
-      const cId = raw.clinician_id ? String(raw.clinician_id) : null;
-      const clinicianRecord = cId ? (clinicianMap.get(cId) ?? null) : null;
-      raw.clinician_name = clinicianRecord?.fullName || null;
-
-      // Resolve practice
-      const pId = raw.practice_id ? String(raw.practice_id) : null;
-      const practiceRecord = pId ? (practiceMap.get(pId) ?? null) : null;
-      raw.practice_name = practiceRecord?.name || null;
-
-      return raw;
-    });
-
-    // ── Build per-clinician grid ───────────────────────────────────────────
-    const allClinicians = Array.from(clinicianMap.values()).sort((a, b: any) =>
-      String(a.fullName).localeCompare(String(b.fullName))
-    );
-
-    const byClinician = new Map();
-
-    for (const c of allClinicians) {
-      byClinician.set(c._id, { clinician: c, shifts: {} });
+      if (status === "gap") await recordGap(shift);
+      shifts.push(shift);
     }
 
-    for (const s of enrichedShifts) {
-      const cId = s.clinician_id ? String(s.clinician_id) : null;
-      const dayKey = String(s.date).slice(0, 10);
-
-      if (!cId || s.status === "gap") {
-        const gapKey = `gap_${s.practice_id || "unknown"}`;
-        if (!byClinician.has(gapKey)) {
-          const practiceName = s.practice_name || s.practice_id || "Unknown Practice";
-          byClinician.set(gapKey, {
-            clinician: {
-              _id:      gapKey,
-              id:       gapKey,
-              fullName: `⚠ Gap — ${practiceName}`,
-              isGapRow: true,
-            },
-            shifts: {},
-          });
-        }
-        const existing = byClinician.get(gapKey).shifts[dayKey];
-        if (!existing) byClinician.get(gapKey).shifts[dayKey] = s;
-        continue;
-      }
-
-      if (!byClinician.has(cId)) {
-        const c = clinicianMap.get(cId) ?? {
-          _id:      cId,
-          id:       cId,
-          fullName: s.clinician_name || cId,
-        };
-        byClinician.set(cId, { clinician: c, shifts: {} });
-      }
-
-      const existing = byClinician.get(cId).shifts[dayKey];
-      if (!existing || s.status === "working") {
-        byClinician.get(cId).shifts[dayKey] = s;
-      }
-    }
-
-    const cliniciansWithShifts = Array.from(byClinician.values()).filter(
-      (row: any) => Object.keys(row.shifts).length > 0
-    );
-
-    return ok(res, {
-      month: parseIntStrict(req.query.month),
-      year:  parseIntStrict(req.query.year),
-      clinicians:  cliniciansWithShifts,
-      totalShifts: shifts.length,
+    await logAudit(req, "CREATE_SHIFTS", "Shift", {
+      clinician_id: status === "gap" ? null : clinician_id,
+      detail: `Created ${shifts.length} shifts (${status}) from ${date_from} to ${date_to}`,
+      after:  { shifts: safeJson(shifts) },
     });
+
+    const entries = shifts.map((s) => ({
+      id: s.id, clinician_id: s.clinician_id, clinician_name: s.clinician_id ? clinician_name || null : null,
+      practice_id, practice_name: practice_name || null, pcn_id: pcn_id || null, date: s.date,
+      shift_start, shift_end, total_hours, hourly_rate: rate, total_cost, status: s.status,
+      clinical_system: s.clinical_system, service_code: s.service_code, is_cover: s.is_cover, notes: s.workstreams_notes,
+    }));
+    return ok(res, { created_count: entries.length, entries }, `${entries.length} shifts created successfully`, 201);
   } catch (err: any) {
+    if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
   }
 };
 
-/* ─── GET /api/rota/clinician/:id?month=&year= ──────────────────────────────── */
+/* ─── GET /api/v1/rota/clinician/:id?month=&year= ──────────────────────────────── */
 export const getClinicianRota = async (req: Request, res: Response, next: NextFunction) => {
   try {
     // ✅ FIX: Accept BOTH UUID (from app_records) AND MongoDB ID (legacy)
@@ -612,26 +422,7 @@ export const getClinicianRota = async (req: Request, res: Response, next: NextFu
   }
 };
 
-/* ─── POST /api/rota/generate ───────────────────────────────────────────── */
-export const generateMonthlyRota = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const month = parseIntStrict(req.body?.month);
-    const year  = parseIntStrict(req.body?.year);
-    const range = monthRange(month, year);
-    if (!range) return fail(res, 400, "month and year are required");
-
-    await logAudit(req, "ROTA_GENERATE_REQUESTED", "Shift", {
-      detail: `Generate rota requested for ${String(month).padStart(2, "0")}/${year}`,
-      after: { month, year },
-    });
-
-    return ok(res, { month, year, queued: true }, "Rota generation queued", 202);
-  } catch (err: any) {
-    next(err);
-  }
-};
-
-/* ─── POST /api/rota/shift ──────────────────────────────────────────────── */
+/* ─── POST /api/v1/rota/shift ──────────────────────────────────────────────── */
 export const createShift = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const practiceId = toPracticeId(req.body?.practice_id);
@@ -641,7 +432,6 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
     const payload: any = {
       clinician_id: toUUID(req.body?.clinician_id) || toMongoId(req.body?.clinician_id) || null,
       practice_id:  practiceId,
-      client_id:    toUUID(req.body?.client_id) || null,
       date:         req.body?.date,
       day_of_week:  req.body?.day_of_week || null,
       start_time:   req.body?.start_time || null,
@@ -680,34 +470,17 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
       created_by:     toUUID((req as any).user?._id || (req as any).user?.id) || toMongoId((req as any).user?._id || (req as any).user?.id) || null,
     };
 
+    if (await refusePractice(req, res, practiceId)) return;
+
     const withCover = await applyCoverShiftDefaults(payload, practiceId);
     Object.assign(payload, withCover);
     validateCoverEntry(payload);
 
-    if (payload.clinician_id) {
-      const restriction = await checkRestrictedClinician(payload.clinician_id, payload.practice_id);
-      if (restriction.blocked) {
-        await logAudit(req, "ROTA_BOOKING_BLOCKED_RESTRICTED", "Shift", {
-          detail: `Blocked: restricted clinician at practice ${payload.practice_id}`,
-          after:  { clinicianId: payload.clinician_id, practiceId: payload.practice_id },
-          status: "blocked",
-        });
-        return fail(res, 403, restriction.reason);
-      }
+    if (!payload.clinician_id && needsClinician(payload.status)) return fail(res, 400, NO_CLINICIAN);
 
-      const compliance = await checkMandatoryCompliance(payload.clinician_id);
-      if (!compliance.passed) {
-        const canOverride = ["super_admin", "ops_manager"].includes(String((req as any).user?.role || ""));
-        if (!canOverride) {
-          await logAudit(req, "ROTA_BOOKING_BLOCKED_COMPLIANCE", "Shift", {
-            detail: `Blocked: missing compliance (${compliance.missing.join(", ")})`,
-            after:  { clinicianId: payload.clinician_id, missing: compliance.missing },
-            status: "blocked",
-          });
-          // @ts-ignore
-          return fail(res, 409, "Clinician missing mandatory compliance", { missing: compliance.missing });
-        }
-      }
+    if (payload.clinician_id && isBooking(payload.status)) {
+      const refused = await refuseBooking(req, payload);
+      if (refused) return fail(res, refused.status, refused.message, refused.data);
       payload.compliance_checked = true;
     }
 
@@ -719,7 +492,8 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
       resourceId: shift.id,
       // @ts-ignore
       detail:     `Created shift (${shift.status}) on ${shift.date}`,
-      after:      safeJson(shift),
+      before:     null,
+      after:      { shift: safeJson(shift) },
     });
 
     return ok(res, shift, "Shift created", 201);
@@ -729,7 +503,7 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
   }
 };
 
-/* ─── PATCH /api/rota/shift/:id ─────────────────────────────────────────── */
+/* ─── PATCH /api/v1/rota/shift/:id ─────────────────────────────────────────── */
 export const updateShift = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const shiftId = toUUID(req.params.id);
@@ -745,7 +519,6 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       ...((req.body?.practice_id !== undefined || req.body?.surgery_id !== undefined) && {
         practice_id: toPracticeId(req.body?.practice_id || req.body?.surgery_id),
       }),
-      ...(req.body?.client_id   !== undefined && { client_id: toUUID(req.body?.client_id) || null }),
       ...(req.body?.date        !== undefined && { date: req.body?.date }),
       ...((req.body?.status !== undefined || req.body?.shift_type !== undefined) && {
         status: normaliseShiftStatus(req.body?.status || req.body?.shift_type),
@@ -760,56 +533,109 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
       ...(req.body?.service_code !== undefined && { service_code: req.body?.service_code }),
     };
 
-    if (patch.clinician_id) {
-      const restriction = await checkRestrictedClinician(
-        patch.clinician_id,
-        patch.practice_id || before.practice_id
-      );
-      if (restriction.blocked) {
-        await logAudit(req, "ROTA_UPDATE_BLOCKED_RESTRICTED", "Shift", {
-          resourceId: shiftId,
-          detail:     "Blocked update: restricted clinician",
-          status:     "blocked",
-        });
-        return fail(res, 403, restriction.reason);
+    for (const practiceId of new Set([before.practice_id, patch.practice_id || before.practice_id])) {
+      if (await refusePractice(req, res, practiceId)) return;
+    }
+
+    if (patch.date && patch.date !== before.date &&
+        (await refusePastChange(req, res, before, "Only a super admin can move a past shift to another day"))) return;
+
+    // Nobody works a gap: booking someone on it means giving it another status, so that the checks are done.
+    if ((patch.status || before.status) === "gap") {
+      if (before.status === "gap" && patch.clinician_id) {
+        return fail(res, 400, "A gap has no clinician. Change the status to book one, or assign cover");
       }
+      patch.clinician_id = null;
+    }
+
+    // Checked when the edit books someone: another clinician or practice, or a shift that was no booking.
+    const now = { clinician_id: before.clinician_id, practice_id: before.practice_id, status: before.status, date: before.date, ...patch };
+    const statusChanged = now.status !== before.status;
+    if (!now.clinician_id && needsClinician(now.status) && (statusChanged || patch.clinician_id !== undefined)) {
+      return fail(res, 400, NO_CLINICIAN);
+    }
+    const newBooking = now.clinician_id !== before.clinician_id || now.practice_id !== before.practice_id || !isBooking(before.status);
+    if (now.clinician_id && isBooking(now.status) && (newBooking || patch.clinician_id)) {
+      const refused = await refuseBooking(
+        req,
+        { clinician_id: now.clinician_id, practice_id: now.practice_id, date: now.date, shift_id: shiftId, gap_id: before.gap_id },
+        { compliance: newBooking }
+      );
+      if (refused) return fail(res, refused.status, refused.message, refused.data);
+    }
+
+    // Cover has the project code COVER (ROT 04), and a shift that is no cover any more loses it. A cancelled one keeps what it was.
+    if (statusChanged && now.status !== "cancelled") {
+      patch.is_cover = now.status === "cover";
+      if (patch.is_cover) patch.project_code = "COVER";
+      else if (before.is_cover || before.status === "cover") patch.project_code = null;
+    }
+
+    const ownGap: any = await Gap.findByIdOrShiftId(shiftId);
+    const moved = now.date !== before.date || now.practice_id !== before.practice_id;
+    if (moved && ownGap && (await Gap.hasCover(ownGap.id))) {
+      return fail(res, 409, "Someone covers this shift. Cancel the cover before you move it");
+    }
+    // Cover that is moved to another day or practice, or a cancelled one that becomes leave, does not fill its gap any more.
+    const leavesGap = Boolean(before.gap_id) && (moved || (before.status === "cancelled" && (LEAVE_STATUSES as readonly string[]).includes(now.status)));
+    if (leavesGap) patch.gap_id = null;
+    // Cover that was moved by mistake and is put back fills its gap again, when that is still open.
+    let backTo: any = null;
+    if (moved && !before.gap_id && before.original_gap_id && now.status === "cover") {
+      const gap: any = await Gap.findByIdOrShiftId(before.original_gap_id);
+      const sameSlot = gap && gap.date === now.date && gap.practice_id === now.practice_id;
+      if (sameSlot && UNFILLED_STATUSES.includes(gap.shift_status) && !(await Gap.hasCover(gap.id))) backTo = gap;
+      if (backTo) patch.gap_id = backTo.id;
     }
 
     // A cancelled cover shift that is taken up again fills its gap again, if nobody else does by now.
-    const coversAgain = Boolean(before.gap_id) && before.status === "cancelled" && ["cover", "working"].includes(patch.status);
+    const coversAgain = Boolean(before.gap_id) && !leavesGap && before.status === "cancelled" && ["cover", "working"].includes(patch.status);
     if (coversAgain) {
       const gap: any = await Gap.findById(before.gap_id);
       if ((await Gap.hasCover(before.gap_id)) || ["working", "cover"].includes(gap?.shift_status)) {
+        await logBlockedBooking(req, "GAP_COVERED", "This gap already has cover", { ...now, shift_id: shiftId, gap_id: before.gap_id });
         return fail(res, 409, "This gap already has cover");
       }
     }
 
-    const updated: any = await Shift.findByIdAndUpdate(shiftId, patch);
-    if (coversAgain) await closeGap(before.gap_id, updated.clinician_id);
-    if (updated.status === "gap") {
-      const gap: any = await recordGap(updated);
-      if (before.status !== "gap") await CoverRequest.reopenForGap(gap.id);
-    }
-    if (before.gap_id && before.status !== "cancelled" && updated.status === "cancelled") {
-      await handOverCover(shiftId, before.gap_id);
-      await reopenGap(before.gap_id);
-    }
+    const updated: any = await auditGapChange(req, [before.gap_id, ownGap?.id, backTo?.id], shiftId, async () => {
+      const shift: any = await Shift.findByIdAndUpdate(shiftId, patch);
+      if (coversAgain) await closeGap(before.gap_id, shift.clinician_id);
+      if (backTo) await closeGap(backTo.id, shift.clinician_id);
+      // The gap this shift is, or was, has the same date, times and practice, and its cover request follows.
+      const wasUnfilled = UNFILLED_STATUSES.includes(before.status);
+      const isUnfilled = UNFILLED_STATUSES.includes(shift.status);
+      const gap: any = shift.status === "gap" || (ownGap && isUnfilled) ? await recordGap(shift) : ownGap;
+      if (gap && isUnfilled && !wasUnfilled) await CoverRequest.reopenForGap(gap.id);
+      if (gap && wasUnfilled && !isUnfilled && !(await Gap.hasCover(gap.id))) {
+        if (isBooking(shift.status)) await CoverRequest.markGapFilled(gap.id, shift.clinician_id);
+        else await CoverRequest.cancelForGap(gap.id);
+      }
+      if (before.gap_id && before.status !== "cancelled" && (leavesGap || shift.status === "cancelled")) {
+        await handOverCover(shiftId, before.gap_id);
+        await reopenGap(before.gap_id);
+      }
+      return shift;
+    });
 
     await logAudit(req, "UPDATE_SHIFT", "Shift", {
       resourceId: shiftId,
       detail:     `Updated shift ${shiftId}`,
-      before:     safeJson(before),
-      after:      safeJson(updated),
+      // Under a name of its own: the audit entry has a "status" too, which would take the shift's place.
+      before:     { shift: safeJson(before) },
+      after:      { shift: safeJson(updated) },
     });
 
     return ok(res, updated, "Shift updated");
   } catch (err: any) {
+    // One shift per base pattern and day: the unique index of the generated shifts.
+    if (err.code === "23505") return fail(res, 409, "This clinician's pattern already has a shift on that day");
     if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
   }
 };
 
-/* ─── DELETE /api/rota/shift/:id ────────────────────────────────────────── */
+/* ─── DELETE /api/v1/rota/shift/:id ────────────────────────────────────────── */
 export const deleteShift = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const shiftId = toUUID(req.params.id);
@@ -818,14 +644,21 @@ export const deleteShift = async (req: Request, res: Response, next: NextFunctio
     const before = await Shift.findById(shiftId);
     if (!before) return fail(res, 404, "Shift not found");
 
-    if (before.gap_id) await handOverCover(shiftId, before.gap_id);
-    await Shift.findByIdAndDelete(shiftId);
-    if (before.gap_id && before.status !== "cancelled") await reopenGap(before.gap_id);
+    if (await refusePractice(req, res, before.practice_id)) return;
+    if (await refusePastChange(req, res, before, "Only a super admin can delete a past shift")) return;
+
+    const ownGap: any = await Gap.findByIdOrShiftId(shiftId);
+    await auditGapChange(req, [before.gap_id, ownGap?.id], shiftId, async () => {
+      if (before.gap_id) await handOverCover(shiftId, before.gap_id);
+      await Shift.findByIdAndDelete(shiftId);
+      if (before.gap_id && before.status !== "cancelled") await reopenGap(before.gap_id);
+    });
 
     await logAudit(req, "DELETE_SHIFT", "Shift", {
       resourceId: shiftId,
       detail:     `Deleted shift ${shiftId}`,
-      before:     safeJson(before),
+      before:     { shift: safeJson(before) },
+      after:      null,
     });
 
     return ok(res, { id: shiftId }, "Shift deleted");
@@ -848,117 +681,98 @@ const openGaps = async (days: number) => {
   }));
 };
 
-/* ─── GET /api/rota/gaps?days=14 ────────────────────────────────────────── */
-export const getGapReport = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const days = parseIntStrict(req.query.days) ?? 14;
-    const gapsWithUrgency = (await openGaps(days)).map((g: any) => ({
-      ...g,
-      urgent: new Date(`${g.date}T00:00:00Z`).getTime() - Date.now() <= 48 * 3_600_000,
-    }));
-
-    return ok(res, {
-      days,
-      gaps:   gapsWithUrgency,
-      total:  gapsWithUrgency.length,
-      urgent: gapsWithUrgency.filter((g: any) => g.urgent).length,
-    });
-  } catch (err: any) {
-    next(err);
-  }
-};
-
-/* ─── POST /api/rota/cover ──────────────────────────────────────────────── */
+/* ─── POST /api/v1/rota/cover ───────────────────────────────────────────── */
 export const assignCover = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const gapId      = toUUID(req.body?.gapId || req.body?.original_gap_id);
-    const clinicianId = toMongoId(req.body?.clinicianId || req.body?.clinician_id);
-
-    if (!gapId)       return fail(res, 400, "gapId is required");
-    if (!clinicianId) return fail(res, 400, "clinicianId is required");
-
-    // The screens send the id of the gap's shift; a gap without a shift is sent by its own id.
-    let gap: any = await Gap.findByIdOrShiftId(gapId);
-    if (!gap) {
-      const shift: any = await Shift.findById(gapId);
-      if (!shift) return fail(res, 404, "Gap shift not found");
-      if (!UNFILLED_STATUSES.includes(shift.status)) return fail(res, 409, "Shift is not a gap");
-      gap = await recordGap(shift);
-    }
-    if (await Gap.hasCover(gap.id)) return fail(res, 409, "This gap already has cover");
-    // Approved leave and sickness are gaps too (§10 pt4).
-    if (gap.shift_status && !UNFILLED_STATUSES.includes(gap.shift_status)) return fail(res, 409, "Shift is not a gap");
-
-    const restriction = await checkRestrictedClinician(clinicianId, gap.practice_id);
-    if (restriction.blocked) {
-      await logAudit(req, "COVER_ASSIGN_BLOCKED_RESTRICTED", "Shift", {
-        detail: "Blocked cover: restricted clinician",
-        status: "blocked",
-      });
-      return fail(res, 403, restriction.reason);
-    }
-
-    const compliance = await checkMandatoryCompliance(clinicianId);
-    if (!compliance.passed) {
-      const canOverride = ["super_admin", "ops_manager"].includes(String((req as any).user?.role || ""));
-      if (!canOverride) {
-        // @ts-ignore
-        return fail(res, 409, "Clinician missing mandatory compliance", { missing: compliance.missing });
-      }
-    }
-
-    // A cover shift whose clinician dropped out is a gap too. New cover then fills the slot it was for.
-    const ownShift: any = gap.shift_status === "gap" ? await Shift.findById(gap.shift_id) : null;
-    const slotGapId = ownShift?.gap_id || gap.id;
-
-    const coverPayload: any = {
-      clinician_id:  clinicianId,
-      practice_id:   gap.practice_id,
-      client_id:     gap.client_id || null,
-      client_type:   gap.client_type || null,
-      date:          gap.date,
-      day_of_week:   gap.day_of_week,
-      start_time:    req.body?.start_time || gap.start_time,
-      end_time:      req.body?.end_time   || gap.end_time,
-      hours:
-        req.body?.hours != null && req.body?.hours !== ""
-          ? Number(req.body?.hours)
-          : gap.hours,
-      status:      "cover",
-      is_cover:    true,
-      project_code: "COVER",
-      service_code: String(req.body?.service_code || gap.service_code || "PCN").toUpperCase(),
-      original_gap_id:   gap.shift_id || null,
-      gap_id:            slotGapId,
-      compliance_checked: true,
-      source:    "manual",
-      created_by: toUUID((req as any).user?._id || (req as any).user?.id) || null,
-    };
-
-    const coverShift = await Shift.create(coverPayload);
-    await closeGap(gap.id, clinicianId);
-    if (slotGapId !== gap.id) await closeGap(slotGapId, clinicianId);
-
-    await logAudit(req, "ASSIGN_COVER", "Shift", {
-      // @ts-ignore
-      resourceId: coverShift.id,
-      detail:     `Assigned cover for gap ${gapId}`,
-      // @ts-ignore
-      after:      safeJson({ gapId, coverShiftId: coverShift.id }),
-    });
-
-    return ok(res, { gapId, coverShift }, "Cover assigned", 201);
+    await bookCover(req, res, req.body);
   } catch (err: any) {
     if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
   }
 };
 
-/* ─── GET /api/rota/cover-requests ──────────────────────────────────────── */
+/** Book a clinician for a gap: a cover shift is created, and the gap and its cover request are closed. Sends the reply. */
+export async function bookCover(
+  req: Request,
+  res: Response,
+  input: { gap_id: string; clinician_id: string; start_time?: string | null; end_time?: string | null; service_code?: string | null;
+    cover_reason?: string | null; workstreams_notes?: string | null; access_request_needed?: boolean }
+) {
+  const { gap_id: gapId, clinician_id: clinicianId } = input;
+
+  // The screens send the id of the gap's shift; a gap without a shift is sent by its own id.
+  let gap: any = await Gap.findByIdOrShiftId(gapId);
+  const shift: any = gap ? null : await Shift.findById(gapId);
+  if (!gap && !shift) return fail(res, 404, "Gap shift not found");
+  if (await refusePractice(req, res, (gap || shift).practice_id)) return;
+  const refuseStaffed = async (blocked: any) => {
+    await logBlockedBooking(req, "GAP_COVERED", "Shift is not a gap", { ...blocked, clinician_id: clinicianId });
+    return fail(res, 409, "Shift is not a gap");
+  };
+  if (!gap) {
+    if (!UNFILLED_STATUSES.includes(shift.status)) {
+      return refuseStaffed({ practice_id: shift.practice_id, date: shift.date, shift_id: shift.id });
+    }
+    gap = await recordGap(shift);
+  }
+  const slot = { clinician_id: clinicianId, practice_id: gap.practice_id, date: gap.date, shift_id: gap.shift_id, gap_id: gap.id };
+  if (await Gap.hasCover(gap.id)) {
+    await logBlockedBooking(req, "GAP_COVERED", "This gap already has cover", slot);
+    return fail(res, 409, "This gap already has cover");
+  }
+  // Approved leave and sickness are gaps too (§10 pt4).
+  if (gap.shift_status && !UNFILLED_STATUSES.includes(gap.shift_status)) return refuseStaffed(slot);
+
+  const refused = await refuseBooking(req, slot);
+  if (refused) return fail(res, refused.status, refused.message, refused.data);
+
+  // A cover shift whose clinician dropped out is a gap too. New cover then fills the slot it was for.
+  const ownShift: any = gap.shift_status === "gap" ? await Shift.findById(gap.shift_id) : null;
+  const slotGapId = ownShift?.gap_id || gap.id;
+
+  const coverShift: any = await auditGapChange(req, [gap.id, slotGapId], null, async () => {
+    const created = await Shift.create({
+      clinician_id:  clinicianId,
+      practice_id:   gap.practice_id,
+      client_id:     gap.client_id || null,
+      client_type:   gap.client_type || null,
+      date:          gap.date,
+      day_of_week:   gap.day_of_week,
+      start_time:    input.start_time || gap.start_time,
+      end_time:      input.end_time || gap.end_time,
+      hours:         gap.hours,
+      status:        "cover",
+      is_cover:      true,
+      project_code:  "COVER",
+      service_code:  String(input.service_code || gap.service_code || "PCN").toUpperCase(),
+      cover_reason:  input.cover_reason || null,
+      workstreams_notes:     input.workstreams_notes || null,
+      access_request_needed: Boolean(input.access_request_needed),
+      original_gap_id:    gap.shift_id || null,
+      gap_id:             slotGapId,
+      compliance_checked: true,
+      source:     "manual",
+      created_by: toUUID(userIdOf(req)),
+    });
+    await closeGap(gap.id, clinicianId);
+    if (slotGapId !== gap.id) await closeGap(slotGapId, clinicianId);
+    return created;
+  });
+
+  await logAudit(req, "ASSIGN_COVER", "Shift", {
+    resourceId:   coverShift.id,
+    clinician_id: clinicianId,
+    detail:       `Assigned cover for gap ${gap.id}`,
+    before:       { gap: safeJson(gap) },
+    after:        { shift: safeJson(coverShift) },
+  });
+  return ok(res, { gapId, coverShift }, "Cover assigned", 201);
+}
+
+/* ─── GET /api/v1/rota/cover-requests ──────────────────────────────────────── */
 export const getCoverRequests = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const status      = String(req.query.status || "open").toLowerCase();
-    const finalStatus = ["open", "filled", "cancelled"].includes(status) ? status : "open";
+    const finalStatus = String(req.query.status || "open");
 
     const requests = await CoverRequest.find({ status: finalStatus });
 
@@ -972,41 +786,41 @@ export const getCoverRequests = async (req: Request, res: Response, next: NextFu
   }
 };
 
-/* ─── POST /api/rota/send/:clientId ────────────────────────────────────── */
+/* ─── POST /api/v1/rota/send/:clientId ──────────────────────────────────── */
 export const sendRotaToClient = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const clientId   = toPracticeId(req.params.clientId);
-    if (!clientId) return fail(res, 400, "Invalid clientId");
+    const { month, year, recipients } = req.body;
+    const client = await findRotaClient(String(req.params.clientId));
+    if (!client) return fail(res, 404, "Client not found");
+    if (await refuseClient(req, res, client)) return;
+    const clientId = client.id;
 
-    const month      = parseIntStrict(req.body?.month);
-    const year       = parseIntStrict(req.body?.year);
-    const recipients = Array.isArray(req.body?.recipients)
-      ? req.body.recipients.filter(Boolean)
-      : [];
-    const range = monthRange(month, year);
+    // §10 pt13 — a rota that both people have not confirmed is not sent; pt14 — it goes to the client's contacts.
+    const confirmation: any = await RotaConfirmation.findOne(clientId, month, year);
+    if (!confirmation?.is_confirmed) {
+      return fail(res, 409, "The rota is not confirmed yet by both the Workforce VA and the ops manager");
+    }
+    const unknown = recipients.filter((r: string) => !client.contactEmails.includes(r));
+    if (unknown.length) return fail(res, 400, `Not a contact of this client: ${unknown.join(", ")}`);
 
-    if (!range)                  return fail(res, 400, "month and year are required");
-    if (recipients.length === 0) return fail(res, 400, "recipients are required");
+    const range = monthRange(month, year)!;
+    const shifts = (await fetchShiftRows({ start: range.startDate, end: range.endDate, clientId }))
+      .filter((s: any) => isBooking(s.status));
+    if (shifts.length === 0) return fail(res, 409, "There are no shifts to send for this month");
 
-    const shifts = await Shift.find({
-      client_id: clientId,
-      dateRange: { start: range.startDate, end: range.endDate },
-    });
-
-    const html = buildRotaEmailHTML(shifts, month, year);
     await transporter.sendMail({
       from:    process.env.EMAIL_FROM || process.env.EMAIL_USER,
       to:      recipients.join(","),
       subject: `CPS Rota ${String(month).padStart(2, "0")}/${year}`,
-      html,
+      html:    buildRotaEmailHTML(shifts, month, year),
     });
 
     const distribution = await RotaSend.record({
       client_id:        clientId,
-      client_type:      shifts.find((s: any) => s.client_type)?.client_type || null,
-      client_name:      req.body?.client_name || "",
-      month:            month as number,
-      year:             year as number,
+      client_type:      client.type,
+      client_name:      client.name,
+      month,
+      year,
       sent_by:          toUUID((req as any).user?._id || (req as any).user?.id) || null,
       recipient_emails: recipients,
     });
@@ -1015,12 +829,14 @@ export const sendRotaToClient = async (req: Request, res: Response, next: NextFu
       // @ts-ignore
       resourceId: distribution.id,
       detail:     `Sent rota to client ${clientId} for ${String(month).padStart(2, "0")}/${year}`,
-      after:      safeJson(distribution),
+      before:     null,
+      // The addresses themselves are in rota_sends and the contact history.
+      after:      { ...safeJson(distribution), recipient_emails: recipients.map(maskEmail) },
     });
 
     await ContactHistory.create({
-      entityType: "Client",
-      entityId:   String(clientId),
+      entityType: client.type,
+      entityId:   clientId,
       type:       "email",
       subject:    `Rota sent ${String(month).padStart(2, "0")}/${year}`,
       notes:      `Rota distribution sent to ${recipients.join(", ")}`,
@@ -1035,11 +851,12 @@ export const sendRotaToClient = async (req: Request, res: Response, next: NextFu
 
     return ok(res, distribution, "Rota sent");
   } catch (err: any) {
+    if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);
   }
 };
 
-/* ─── POST /api/rota/seed-shifts ───────────────────────────────────────── */
+/* ─── POST /api/v1/rota/seed-shifts ───────────────────────────────────────── */
 export const seedShiftsFromJson = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const seedDataPath = join(__dirname, "../seed-data/shifts.json");
@@ -1131,7 +948,7 @@ export const seedShiftsFromJson = async (req: Request, res: Response, next: Next
   }
 };
 
-/* ─── GET /api/rota/shift/:id ───────────────────────────────────────────── */
+/* ─── GET /api/v1/rota/shift/:id ───────────────────────────────────────────── */
 export const getRotaById = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const shiftId = toUUID(req.params.id);
@@ -1227,8 +1044,8 @@ const mapShiftTableRow = (row: any = {}) => {
   });
 };
 
-/** Assigned shifts with their names, for a date range and/or one clinician. `end` is not included. */
-const fetchShiftRows = async ({ start = null, end = null, clinicianId = null }: any) => {
+/** Assigned shifts with their names, for a date range, one clinician and/or one client. `end` is not included. */
+export const fetchShiftRows = async ({ start = null, end = null, clinicianId = null, clientId = null }: any) => {
   const result = await query(
     `SELECT s.*,
             COALESCE(c.full_name, cr.data->>'fullName', cr.data->>'name', c.email) AS clinician_name,
@@ -1244,8 +1061,9 @@ const fetchShiftRows = async ({ start = null, end = null, clinicianId = null }: 
         AND ($2::date IS NULL OR s.date <  $2::date)
         AND COALESCE(TRIM(s.clinician_id), '') <> ''
         AND ($3::text IS NULL OR TRIM(s.clinician_id) = TRIM($3::text))
+        AND ($4::text IS NULL OR s.client_id = $4)
       ORDER BY s.date ASC, clinician_name ASC, s.start_time ASC`,
-    [start, end, clinicianId]
+    [start, end, clinicianId, clientId]
   );
   // A practice stored under two model names joins twice.
   return Array.from(new Map(result.rows.map((r: any) => [r.id, mapShiftTableRow(r)])).values()) as any[];
@@ -1378,10 +1196,14 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
         ORDER BY clinician_id, day_of_week`,
       [range.endInclusive, range.startDate]
     );
-    let created = 0;
+    const createdIds: string[] = [];
     let skipped = 0;
-    const userId = toUUID((req as any).user?._id || (req as any).user?.id);
+    const userId = toUUID(userIdOf(req));
+    const editable = await editablePractices(req, patterns.rows.map((p: any) => p.surgery_id));
     for (const pattern of patterns.rows) {
+      if (!editable.has(String(pattern.surgery_id))) continue; // another ops manager's client (§10 pt12)
+      const restriction = await checkRestrictedClinician(pattern.clinician_id, pattern.surgery_id);
+      let blockedOn: string | null = null;
       const client = await clientForPractice(pattern.surgery_id);
       const from = toDateOnly(pattern.effective_from);
       const to = toDateOnly(pattern.effective_to);
@@ -1398,8 +1220,8 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
               LIMIT 1`,
             [pattern.clinician_id, date]
           );
-          const restriction = await checkRestrictedClinician(pattern.clinician_id, pattern.surgery_id);
           if (leave.rows[0] || restriction.blocked) {
+            if (restriction.blocked) blockedOn ??= date;
             skipped++;
           } else {
             // Only fills what is missing (§10 pt3): one shift per pattern and day. A shift for the same
@@ -1431,13 +1253,25 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
               [pattern.clinician_id, pattern.surgery_id, date, pattern.start_time, pattern.end_time, hours,
                userId, client.client_id, client.client_type, pattern.id]
             );
-            if (inserted.rows[0]) created++;
+            if (inserted.rows[0]) createdIds.push(inserted.rows[0].id);
             else skipped++;
           }
         }
         cursor.setUTCDate(cursor.getUTCDate() + 1);
       }
+      // One entry for the pattern, not one for each of its days.
+      if (blockedOn) {
+        await logBlockedBooking(req, "RESTRICTED", restriction.reason, {
+          clinician_id: pattern.clinician_id, practice_id: pattern.surgery_id, date: blockedOn,
+        });
+      }
     }
+    const created = createdIds.length;
+    await logAudit(req, "GENERATE_ROTA", "Shift", {
+      detail: `Generated the rota for ${month}/${year}: ${created} shifts created, ${skipped} skipped`,
+      before: null,
+      after:  { month, year, created, skipped, shift_ids: createdIds },
+    });
     return ok(res, { created, skipped }, "Monthly rota generated", 201);
   } catch (err: any) {
     if (err.statusCode) return fail(res, err.statusCode, err.message);
@@ -1447,26 +1281,39 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
 
 export const getRotaGaps = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const gaps = (await openGaps(14)).map((shift: any) => {
+    const days = Number(req.query.days) || 14;
+    const gaps = (await openGaps(days)).map((shift: any) => {
       const startsAt = new Date(`${shift.shift_date}T${shift.start_time || "00:00:00"}Z`).getTime();
       const hoursUntil = (startsAt - Date.now()) / 3600000;
-      return { ...shift, urgency: hoursUntil <= 24 ? "critical" : hoursUntil <= 48 ? "urgent" : "normal", isCritical: hoursUntil <= 24, isUrgent: hoursUntil <= 48 };
+      return { ...shift, urgent: hoursUntil <= 48, urgency: hoursUntil <= 24 ? "critical" : hoursUntil <= 48 ? "urgent" : "normal", isCritical: hoursUntil <= 24, isUrgent: hoursUntil <= 48 };
     });
-    return ok(res, { gaps, total: gaps.length, urgent: gaps.filter((g: any) => g.urgency === "urgent").length, critical: gaps.filter((g: any) => g.urgency === "critical").length });
+    return ok(res, { days, gaps, total: gaps.length, urgent: gaps.filter((g: any) => g.urgency === "urgent").length, critical: gaps.filter((g: any) => g.urgency === "critical").length });
   } catch (err: any) {
     next(err);
   }
 };
 
+/** POST /api/v1/rota/send-to-clients — marks the month's shifts of every confirmed client as sent. It sends no email. */
 export const sendRotaToClients = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const month = parseIntStrict(req.body?.month || req.query?.month);
-    const year = parseIntStrict(req.body?.year || req.query?.year);
-    if (!monthRange(month, year)) return fail(res, 400, "month and year are required");
-    // This only marks the shifts. It sends nothing, so it writes no rota_sends row.
+    const { month, year } = req.body;
     const range = monthRange(month, year)!;
-    await query(`UPDATE shifts SET sent_to_client = true, updated_at = NOW() WHERE date >= $1::date AND date < $2::date`, [range.startDate, range.endDate]);
-    return ok(res, { month, year }, "Rota marked as sent to clients");
+    // Only what both people have confirmed (§10 pt13), and for an ops manager only their own clients (pt12).
+    const confirmed = (await RotaConfirmation.find({ month, year })).filter((c: any) => c.is_confirmed);
+    const { rows: marked } = await query(
+      `SELECT id, client_id FROM shifts
+        WHERE client_id = ANY($1) AND date >= $2::date AND date < $3::date AND sent_to_client IS NOT TRUE`,
+      [[...(await editableClients(req, confirmed as any))], range.startDate, range.endDate]
+    );
+    await query(`UPDATE shifts SET sent_to_client = true, updated_at = NOW() WHERE id = ANY($1::uuid[])`, [marked.map((r: any) => r.id)]);
+
+    const clients = new Set(marked.map((r: any) => r.client_id)).size;
+    await logAudit(req, "MARK_ROTA_SENT", "Shift", {
+      detail: `Marked ${marked.length} shifts of ${clients} clients as sent for ${month}/${year}`,
+      before: { sent_to_client: false },
+      after:  { sent_to_client: true, month, year, shift_ids: marked.map((r: any) => r.id) },
+    });
+    return ok(res, { month, year, clients, shifts: marked.length }, `Rota marked as sent for ${clients} confirmed clients`);
   } catch (err: any) {
     next(err);
   }
@@ -1819,9 +1666,3 @@ export const rejectTimesheet = async (req: Request, res: Response, next: NextFun
     next(err);
   }
 };
-
-export const createRota        = createShift;
-export const getRota           = getRotaGrid;
-export const getRotaByIdAlias  = getRotaById;
-export const updateRota        = updateShift;
-export const deleteRota        = deleteShift;

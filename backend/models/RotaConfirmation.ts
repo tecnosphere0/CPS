@@ -34,6 +34,21 @@ class RotaConfirmation {
     return this.mapRow(rows[0]);
   }
 
+  /** With the names of the client and of the people who confirmed. */
+  static async find(filter: { client_id?: string; month?: number; year?: number } = {}) {
+    const { rows } = await query(
+      `SELECT rc.*, w.full_name AS workforce_confirmed_by_name, o.full_name AS ops_confirmed_by_name,
+              (SELECT NULLIF(TRIM(a.data->>'name'), '') FROM app_records a WHERE a.id = rc.client_id AND a.data ? 'name' LIMIT 1) AS client_name
+         FROM rota_confirmations rc
+         LEFT JOIN users w ON w.id::text = rc.workforce_confirmed_by::text
+         LEFT JOIN users o ON o.id::text = rc.ops_confirmed_by::text
+        WHERE ($1::text IS NULL OR rc.client_id = $1) AND ($2::int IS NULL OR rc.month = $2) AND ($3::int IS NULL OR rc.year = $3)
+        ORDER BY rc.year DESC, rc.month DESC, client_name`,
+      [filter.client_id || null, filter.month || null, filter.year || null]
+    );
+    return rows.map((r: any) => this.mapRow(r));
+  }
+
   static mapRow(row: any) {
     if (!row) return null;
     return { ...row, _id: row.id, is_confirmed: !!(row.workforce_confirmed_at && row.ops_confirmed_at) };
