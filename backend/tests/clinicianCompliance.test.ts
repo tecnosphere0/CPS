@@ -1,11 +1,13 @@
 import dotenv from "dotenv";
 dotenv.config();
+import { jest } from "@jest/globals";
 import request from "supertest";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
+import { emailServiceDelegate } from "../utils/sendEmail.js";
 import {
   computeCompliancePercentage,
   recalcCompliancePercentage,
@@ -135,15 +137,19 @@ describe("Module 03 / Step 4 — compliance", () => {
   });
 
   it("CLN 04: scheduled expiry cron marks expired, recalcs %, and raises reminders at an agreed point", async () => {
-    const c = idOf(await (Clinician as any).create({ fullName: "Expiry Clin", clinicianType: "ip" }));
+    const c = idOf(await (Clinician as any).create({ fullName: "Expiry Clin", clinicianType: "ip", email: "expiry.clin@example.test" }));
     await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "DBS", mandatory: true, status: "approved", expiryDate: daysFromNow(-1) }); // expired
     await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "Indemnity", mandatory: true, status: "approved", expiryDate: daysFromNow(7) }); // reminder point
 
+    const mail = jest.spyOn(emailServiceDelegate, "sendComplianceReminderEmail").mockImplementation(async () => {});
     const res = await request(app).post("/api/clinicians/cron/compliance-expiry").set("Authorization", `Bearer ${CRON}`);
+    const sent = mail.mock.calls.map(([m]) => m).filter((m) => m.clinicianId === c).map((m) => [m.document, m.daysLeft]);
+    mail.mockRestore();
     expect(res.status).toBe(200);
+    expect(sent.sort()).toEqual([["DBS", -1], ["Indemnity", 7]]);
     expect(res.body.success).toBe(true);
     expect(res.body.expired).toBeGreaterThanOrEqual(1);
-    expect(res.body.reminders).toBeGreaterThanOrEqual(1);
+    expect(res.body.reminders.sent).toBeGreaterThanOrEqual(2);
 
     const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
     const dbs = docs.find((d: any) => d.docName === "DBS");
