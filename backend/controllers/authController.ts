@@ -896,9 +896,14 @@ export const exportUserData = async (req: Request, res: Response) => {
       // 5. Compliance docs with explicit allowlist (omits internal storage_path, bucket, reviewer user IDs)
       try {
         const compRes = await query(
-          `SELECT id, clinician_id, doc_name, doc_key, status, file_name,
-                  expiry_date, mandatory, uploaded_at, approved_at, rejected_at, created_at
-           FROM clinician_compliance_docs WHERE clinician_id = $1::uuid LIMIT 500`,
+          `SELECT d.id, d.clinician_id, d.doc_name, d.doc_key, d.status, d.file_name,
+                  d.expiry_date::text AS expiry_date, d.mandatory, d.no_file_on_record,
+                  d.uploaded_at, d.approved_at, d.rejected_at, d.reject_reason, d.created_at,
+                  COALESCE((SELECT json_agg(json_build_object(
+                      'id', c.id, 'name', c.name, 'status', c.status, 'file_name', c.file_name,
+                      'expiry_date', c.expiry_date, 'uploaded_at', c.uploaded_at) ORDER BY c.created_at)
+                    FROM compliance_certificates c WHERE c.document_id = d.id), '[]') AS certificates
+           FROM clinician_compliance_docs d WHERE d.clinician_id = $1::uuid LIMIT 500`,
           [clinicianId]
         );
         complianceDocs = compRes.rows || [];
