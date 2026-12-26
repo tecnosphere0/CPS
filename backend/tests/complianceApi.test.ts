@@ -99,7 +99,9 @@ describe("Module 06 / Step 2: compliance API", () => {
       ["upload for the clinician",     "patch",  () => `${docs(own)}/new`,                            { docName: "NDA" }, ["super_admin", "compliance_training", "clinician"]],
       ["approve",                      "post",   (d) => `${docs(own)}/${d._id}/approve`,              {},        ["super_admin", "compliance_training"]],
       ["reject",                       "post",   (d) => `${docs(own)}/${d._id}/reject`,               { reason: "Blurred" }, ["super_admin", "compliance_training"]],
-      ["bulk upload",                  "post",   () => `${V1}/bulk-upload`,                           { documents: [{ clinicianId: "x", docName: "DBS" }] }, ["super_admin", "compliance_training"]],
+      ["bulk upload",                  "post",   () => `${V1}/bulk-upload`,                           { documents: [{ clinicianId: "x", catalogueId: "x" }] }, ["super_admin", "compliance_training"]],
+      ["preview a bulk upload",        "post",   () => `${V1}/bulk-upload/preview`,                   { documents: [] }, ["super_admin", "compliance_training"]],
+      ["see the chase list",           "get",    () => `${V1}/chase-list`,                            undefined, ["super_admin", "compliance_training"]],
       ["assign document groups",       "put",    () => `${V1}/clinicians/${own}/groups`,              { groupIds: [] }, ["super_admin", "compliance_training"]],
       ["ask for a file link",          "post",   (d) => `${docs(own)}/${d._id}/file-link`,            {},        ["super_admin", "compliance_training", "clinician"]],
       ["add a certificate",            "post",   (d) => `${docs(own)}/${d._id}/certificates`,         { name: "Fire" }, ["super_admin", "compliance_training", "clinician"]],
@@ -269,8 +271,11 @@ describe("Module 06 / Step 2: compliance API", () => {
       const attempt = (role: string) => as(role, "patch", `${docs(own)}/new`).send({ docName: "DBS", fileUrl: theirs.fileUrl });
       expect((await attempt("clinician")).status).toBe(400);
       expect((await attempt("compliance_training")).body.message).toMatch(/another clinician/);
-      const bulk = await as("compliance_training", "post", `${V1}/bulk-upload`).send({ documents: [{ clinicianId: own, docName: "DBS", fileUrl: theirs.fileUrl }] });
-      expect(bulk.body.results[0]).toMatchObject({ ok: false, reason: expect.stringMatching(/another clinician/) });
+      const passport = (await as("super_admin", "get", `${V1}/catalogue`)).body.docs.find((d: any) => d.name === "Passport");
+      const bulk = await as("compliance_training", "post", `${V1}/bulk-upload`)
+        .send({ documents: [{ clinicianId: own, catalogueId: passport._id, fileName: "passport.pdf", fileUrl: theirs.fileUrl }] });
+      expect(bulk.status).toBe(400);
+      expect(bulk.body.rows[0].problem).toMatch(/another clinician/);
     });
   });
 

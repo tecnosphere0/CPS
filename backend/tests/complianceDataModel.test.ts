@@ -152,14 +152,6 @@ describe("Module 06 / Step 1 — compliance data model", () => {
       expect(res.status).toBe(400);
     });
 
-    it("bulk upload reports a bad date for that item and saves the rest", async () => {
-      const c = await newClinician();
-      const res = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(training)).send({
-        documents: [{ clinicianId: c, docName: "DBS", expiryDate: "soon" }, { clinicianId: c, docName: "NDA" }] });
-      expect(res.status).toBe(201);
-      expect(res.body.results.map((r: any) => r.ok)).toEqual([false, true]);
-    });
-
     it("is linked again when its name changes", async () => {
       const c = await newClinician();
       const doc = await addDoc(c);

@@ -13,7 +13,7 @@ import {
 
 /**
  * Module 03 / Step 4 — compliance tracking (CLN 04): %-formula (expired = missing,
- * empty = full), live recalc, bulk upload linkage, scheduled expiry + reminders, RBAC.
+ * empty = full), live recalc, scheduled expiry + reminders, RBAC.
  * cps_test only.
  */
 
@@ -101,21 +101,6 @@ describe("Module 03 / Step 4 — compliance", () => {
     expect(Number(clinRec.compliancePercentage)).toBeLessThan(100); // self-upload can't reach 100%
   });
 
-  it("CLN 04: compliance_training bulk upload links each doc to the correct clinician", async () => {
-    const a = idOf(await (Clinician as any).create({ fullName: "Bulk A", clinicianType: "ip" }));
-    const b = idOf(await (Clinician as any).create({ fullName: "Bulk B", clinicianType: "pharmacist" }));
-    const res = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(comp)).send({
-      documents: [
-        { clinicianId: a, docName: "DBS", fileUrl: "http://localhost:5000/uploads/a-dbs.pdf", expiryDate: daysFromNow(365) },
-        { clinicianId: b, docName: "Indemnity", fileUrl: "http://localhost:5000/uploads/b-ind.pdf" },
-      ],
-    });
-    expect(res.status).toBe(201);
-    expect(res.body.saved).toBe(2);
-    expect((await (ClinicianComplianceDoc as any).find({ clinician: a }).lean())[0].docName).toBe("DBS");
-    expect((await (ClinicianComplianceDoc as any).find({ clinician: b }).lean())[0].docName).toBe("Indemnity");
-  });
-
   it("review (F2): renaming an APPROVED doc resets its approval (re-review required)", async () => {
     const doc: any = await (ClinicianComplianceDoc as any).create({
       clinician: clinOwnId, docName: "DBS", docKey: "dbs", status: "approved",
@@ -147,16 +132,6 @@ describe("Module 03 / Step 4 — compliance", () => {
       .set("Authorization", bearer(clin))
       .send({ docName: "Passport", fileUrl: "https://evil.example.com/steal.pdf" });
     expect(res.status).toBe(400);
-  });
-
-  it("review (F3): bulk upload skips an item whose fileUrl is external", async () => {
-    const c = idOf(await (Clinician as any).create({ fullName: "Ext Bulk", clinicianType: "ip" }));
-    const res = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(comp)).send({
-      documents: [{ clinicianId: c, docName: "DBS", fileUrl: "https://evil.example.com/x.pdf" }],
-    });
-    expect(res.status).toBe(201);
-    expect(res.body.saved).toBe(0);
-    expect(res.body.results[0].ok).toBe(false);
   });
 
   it("CLN 04: scheduled expiry cron marks expired, recalcs %, and raises reminders at an agreed point", async () => {
@@ -197,7 +172,7 @@ describe("Module 03 / Step 4 — compliance", () => {
   it("RBAC: a clinician cannot read another clinician's compliance (403); bulk upload is refused to a clinician (403)", async () => {
     expect((await request(app).get(`/api/v1/compliance/clinicians/${clinOtherId}/documents`).set("Authorization", bearer(clin))).status).toBe(403);
     const bulk = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(clin))
-      .send({ documents: [{ clinicianId: clinOtherId, docName: "DBS" }] });
+      .send({ documents: [{ clinicianId: clinOtherId, catalogueId: clinOtherId, fileName: "dbs.pdf" }] });
     expect(bulk.status).toBe(403);
   });
 

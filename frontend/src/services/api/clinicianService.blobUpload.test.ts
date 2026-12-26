@@ -98,3 +98,38 @@ describe("uploadComplianceDocument — blob vs multipart branch", () => {
     expect(body.fileUrl).toBe("https://x.public.blob.vercel-storage.com/real.pdf");
   });
 });
+
+describe("saveBulkUpload (CMP 03)", () => {
+  const draft = (name: string, clinicianId: string) =>
+    ({ key: name, file: new File([name], name, { type: "application/pdf" }), clinicianId, catalogueId: "dbs", certificateName: "", expiryDate: "" });
+  const saves = () => post.mock.calls.filter(([url]) => url === "/v1/compliance/bulk-upload").map(([, body]) => body);
+
+  beforeEach(() => { post.mockReset(); setBlobUploader(null); });
+
+  it("sends the files in the order of the rows, in one request", async () => {
+    post.mockImplementation(async (url: string) => { if (url.endsWith("blob-upload-token")) throw new Error("409"); return { data: {} }; });
+    await clinicianService.saveBulkUpload([draft("a.pdf", "c1"), draft("b.pdf", "c2")]);
+    expect(saves()).toHaveLength(1);
+    const body = saves()[0] as FormData;
+    expect(body.getAll("files").map((f) => (f as File).name)).toEqual(["a.pdf", "b.pdf"]);
+    expect(JSON.parse(body.get("documents") as string)).toMatchObject([{ clinicianId: "c1", fileName: "a.pdf", expiryDate: null }, { clinicianId: "c2", fileName: "b.pdf" }]);
+  });
+
+  it("with an object store sends addresses, and does not send a file again after a correction", async () => {
+    post.mockResolvedValue({ data: { mode: "blob" } });
+    const upload = vi.fn(async (name: string) => ({ url: `https://store.test/${name}` }));
+    setBlobUploader(upload);
+    const drafts = [draft("a.pdf", "c1"), draft("b.pdf", "c2")];
+    await clinicianService.saveBulkUpload(drafts);
+    await clinicianService.saveBulkUpload(drafts.map((d) => ({ ...d, expiryDate: "2027-01-01" })));
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect((saves()[1] as any).documents.map((d: any) => [d.fileUrl, d.expiryDate])).toEqual([["https://store.test/a.pdf", "2027-01-01"], ["https://store.test/b.pdf", "2027-01-01"]]);
+  });
+
+  it("sends all files in the request when one does not reach the object store", async () => {
+    post.mockResolvedValue({ data: { mode: "blob" } });
+    setBlobUploader(vi.fn().mockResolvedValueOnce({ url: "https://store.test/a.pdf" }).mockRejectedValue(new Error("network")));
+    await clinicianService.saveBulkUpload([draft("a.pdf", "c1"), draft("b.pdf", "c2")]);
+    expect((saves()[0] as FormData).getAll("files")).toHaveLength(2);
+  });
+});
