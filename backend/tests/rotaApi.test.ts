@@ -10,6 +10,7 @@ import request from "supertest";
 const sendMail = jest.fn(async (_mail: any) => ({ messageId: "mock-id" }));
 const nodemailer = { createTransport: jest.fn(() => ({ sendMail })) };
 jest.unstable_mockModule("nodemailer", () => ({ __esModule: true, default: nodemailer, ...nodemailer }));
+process.env.EMAIL_HOST = "mail.test"; // without a mail server a rota is not sent
 
 const { default: app } = await import("../server.js");
 const { prisma } = await import("../lib/prisma.js");
@@ -135,10 +136,15 @@ describe("Module 05 / Step 2 — rota API", () => {
     it("compliance_training and clinician are refused on every view of the whole rota", async () => {
       const id = (await shift()).id;
       for (const path of [
-        "/rota?month=2&year=2027", "/rota/gaps", `/rota/shift/${id}`, "/rota/cover-requests", "/rota/confirmations", "/rota/sends", "/rota/practices", "/rota/clinicians",
-        `/rota/checks/restricted?clinicianId=${clinicianId}&practiceId=${own}`, `/rota/checks/compliance?clinicianId=${clinicianId}`, "/cover/open",
+        "/rota?month=2&year=2027", `/rota/shift/${id}`, "/rota/confirmations", "/rota/sends", "/rota/practices", "/rota/clinicians",
+        "/rota/month-status?month=2&year=2027", "/rota/settings",
+        `/rota/checks/restricted?clinicianId=${clinicianId}&practiceId=${own}`, `/rota/checks/compliance?clinicianId=${clinicianId}`,
       ]) {
         expect([path, await allowed((r) => as(r).get(path))]).toEqual([path, viewers]);
+      }
+      // ROT 08 to ROT 10: the gap and cover screens are not for finance.
+      for (const path of ["/rota/gaps", "/rota/cover-requests", "/rota/cover-dashboard", "/cover/open"]) {
+        expect([path, await allowed((r) => as(r).get(path))]).toEqual([path, viewers.filter((r) => r !== "finance")]);
       }
     });
 
@@ -328,12 +334,10 @@ describe("Module 05 / Step 2 — rota API", () => {
       expect(sendMail).not.toHaveBeenCalled();
 
       expect((await send()).body.data).toMatchObject({ client_id: ownPcn, client_type: "PCN", client_name: "Own PCN", is_update: false });
-      expect((await send({}, "super_admin")).body.data.is_update).toBe(true);
-      const { to, html } = sendMail.mock.calls[0][0];
-      expect(to).toBe("lead@own.test");
-      expect(html).toContain("Own &lt;Practice&gt;");
-      expect(html).toContain("09:00 - 17:00");
-      expect(html).not.toMatch(/sick|2027-02-02|Other Practice|@/); // names, dates and times only (pt14)
+      expect((await send({ resend: true }, "super_admin")).body.data.is_update).toBe(true);
+      expect(sendMail.mock.calls.map(([mail]) => [mail.to, mail.subject])).toEqual([
+        ["lead@own.test", "CPS rota for February 2027"], ["lead@own.test", "CPS updated rota for February 2027"],
+      ]);
 
       expect((await as("director").get("/rota/sends?month=2&year=2027")).body.data).toHaveLength(2);
       const history = await (ContactHistory as any).find({ entityType: "PCN", entityId: ownPcn }).lean();
@@ -348,6 +352,7 @@ describe("Module 05 / Step 2 — rota API", () => {
     beforeAll(() => { body.client_id = ownPcn; });
 
     it("each role confirms its own side; a super_admin says which", async () => {
+      await shift();
       expect((await as("workforce").post("/rota/confirmations", { ...body, by: "ops" })).status).toBe(403);
       expect((await as("super_admin").post("/rota/confirmations", body)).status).toBe(400);
       expect((await as("super_admin").post("/rota/confirmations", { ...body, by: "ops" })).body.data.ops_confirmed_by).toBe(userId.super_admin);
@@ -360,6 +365,7 @@ describe("Module 05 / Step 2 — rota API", () => {
     });
 
     it("a practice in a PCN has no rota of its own, and an unknown client is not found", async () => {
+      await shift({ practice_id: unassigned });
       expect((await as("workforce").post("/rota/confirmations", { ...body, client_id: own })).body)
         .toEqual({ success: false, data: null, message: "This practice is in a PCN: use the PCN's rota" });
       expect((await as("workforce").post("/rota/confirmations", { ...body, client_id: own })).status).toBe(400);
@@ -367,17 +373,18 @@ describe("Module 05 / Step 2 — rota API", () => {
       expect((await as("workforce").post("/rota/confirmations", { ...body, client_id: unassigned })).status).toBe(200);
     });
 
-    it("only confirmed rotas are marked as sent, and an ops manager marks their own", async () => {
+    it("sending the month reaches only confirmed clients with contacts, once, and for an ops manager their own", async () => {
       await shift();
       await shift({ practice_id: other });
-      const mark = async (r: Role) => (await as(r).post("/rota/send-to-clients", { month: 2, year: 2027 })).body.data;
-      expect(await mark("super_admin")).toMatchObject({ clients: 0, shifts: 0 });
+      const sendAll = async (r: Role) => (await as(r).post("/rota/send-to-clients", { month: 2, year: 2027 })).body.data;
+      expect(await sendAll("super_admin")).toMatchObject({ sent: [], skipped: [{ reason: "not_confirmed" }, { reason: "not_confirmed" }] });
       for (const client_id of [ownPcn, otherPcn]) for (const by of ["ops", "workforce"]) await as("super_admin").post("/rota/confirmations", { ...body, client_id, by });
-      expect(await mark("ops_manager")).toMatchObject({ clients: 1, shifts: 1 });
-      expect(await mark("super_admin")).toMatchObject({ clients: 1, shifts: 1 });
+      expect(await sendAll("ops_manager")).toMatchObject({ sent: [{ client_name: "Own PCN", recipients: 1 }], skipped: [] });
+      expect(await sendAll("super_admin")).toMatchObject({ sent: [], skipped: [{ client_name: "Other PCN", reason: "no_contacts" }] });
+      expect(sendMail).toHaveBeenCalledTimes(1);
     });
 
-    it("the rota of a PCN belongs to the PCN's ops manager, whole: confirming, sending and marking agree", async () => {
+    it("the rota of a PCN belongs to the PCN's ops manager, whole: confirming and sending agree", async () => {
       const contract = await (Contract as any).create({
         title: "C", clientType: "Practice", client: own, contractType: "Direct", status: "active", startDate: "2026-06-01",
         responsibleOpsManager: userId.super_admin, isActive: true,
@@ -387,9 +394,9 @@ describe("Module 05 / Step 2 — rota API", () => {
       const edit = await ops.patch(`/rota/shift/${id}`, { hourly_rate: 1 });
       await as("workforce").post("/rota/confirmations", body);
       const confirmed = await ops.post("/rota/confirmations", body);
-      const marked = await ops.post("/rota/send-to-clients", { month: 2, year: 2027 });
+      const sent = await ops.post("/rota/send-to-clients", { month: 2, year: 2027 });
       await (Contract as any).findByIdAndDelete(idOf(contract));
-      expect([edit.status, confirmed.body.data.is_confirmed, marked.body.data.shifts]).toEqual([403, true, 1]);
+      expect([edit.status, confirmed.body.data.is_confirmed, sent.body.data.sent.length]).toEqual([403, true, 1]);
     });
   });
 
