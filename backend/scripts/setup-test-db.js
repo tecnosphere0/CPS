@@ -1,6 +1,7 @@
 import { hashEmail, encryptEmail } from "../lib/crypto.js";
 import dotenv from "dotenv";
 import path from "path";
+import fs from "fs";
 import { fileURLToPath } from "url";
 import pkg from "pg";
 import bcrypt from "bcryptjs";
@@ -25,9 +26,21 @@ export async function setupTestDb() {
   // Truncate tables for fresh test run
   await client.query(`
     SET session_replication_role = 'replica';
-    TRUNCATE TABLE users, clinicians, audit_logs, app_records, auth_rate_limits CASCADE;
+    TRUNCATE TABLE users, clinicians, audit_logs, app_records, auth_rate_limits,
+      compliance_catalogue, clinician_compliance_docs, compliance_certificates,
+      compliance_reminders_sent, compliance_file_access_log, compliance_app_records_legacy CASCADE;
     SET session_replication_role = 'origin';
   `);
+
+  // The catalogue starts as it does in a new database: the 10 required documents (CMP 01).
+  const catalogue = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../seed-data/compliance-docs.json"), "utf8"));
+  for (const d of catalogue.filter((doc) => doc.requiredFor.length)) {
+    await client.query(
+      `INSERT INTO compliance_catalogue (name, aliases, category, required_for, pre_start_required, expires, display_order)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [d.name, d.aliases, d.category, d.requiredFor, d.preStartRequired, d.expirable, d.displayOrder]
+    );
+  }
 
   const testPassword = process.env.TEST_PASSWORD;
   if (!testPassword) {
