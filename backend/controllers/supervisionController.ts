@@ -42,7 +42,9 @@ export const getLogs = async (req: Request, res: Response, next: NextFunction) =
       }
     }
 
-    logs.sort((a, b) => new Date(b.sessionDate || 0).getTime() - new Date(a.sessionDate || 0).getTime());
+    // Two sessions on one day: the one entered last comes first.
+    logs.sort((a, b) =>
+      new Date(b.sessionDate || 0).getTime() - new Date(a.sessionDate || 0).getTime() || String(b.createdAt).localeCompare(String(a.createdAt)));
 
     // Latest RAG colour for header chip on detail page
     const latestRag = logs[0]?.ragStatus || null;
@@ -121,6 +123,7 @@ export const updateLog = async (req: Request, res: Response, next: NextFunction)
         after: { ragStatus: body.ragStatus },
         req: req as any,
       });
+      body.ragManual = true; // the calendar and the date rule leave it alone from now on (TRN 02)
     }
 
     const updated = await ClinicianSupervisionLog.findByIdAndUpdate(logId, body, { new: true });
@@ -159,7 +162,8 @@ export const deleteLog = async (req: Request, res: Response, next: NextFunction)
     });
 
     res.json({ ok: true });
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === "23503") return res.status(409).json({ message: "This session has a locked original document and cannot be deleted" });
     next(err);
   }
 };

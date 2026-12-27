@@ -2,7 +2,7 @@
  * controllers/cppeController.ts — Module 3
  *
  * CPPE (Centre for Pharmacy Postgraduate Education) training tracker.
- * Status lives directly on the Clinician record (cppeStatus field).
+ * Read and saved as cppeStatus of the Clinician model, which stores it in cppe_records.
  *
  * Endpoints under /api/clinicians/:id/cppe
  *   GET   → returns clinician.cppeStatus

@@ -303,7 +303,7 @@ export interface ModelStore {
   remove(id: string): Promise<void>;
 }
 
-function appRecordsStore(modelName: string): ModelStore {
+export function appRecordsStore(modelName: string): ModelStore {
   return {
     rows: () => fetchModelRows(modelName),
     record: (id) => fetchModelRecord(modelName, id),

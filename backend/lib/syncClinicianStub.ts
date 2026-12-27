@@ -1,5 +1,6 @@
-import { query } from "../config/db.js";
+import { query, findAppRecordById } from "../config/db.js";
 import { calcAllBalances } from "./leaveCalc.js";
+import { isUuid } from "./tableStore.js";
 import ClinicianLeaveEntry from "../models/ClinicianLeaveEntry.js";
 
 export interface ClinicianData {
@@ -84,4 +85,17 @@ export async function syncClinicianStub(clinician: ClinicianData = {}): Promise<
       JSON.stringify(leaveBalances),
     ]
   );
+}
+
+/**
+ * Documents, supervision sessions and CPPE records hang off `clinicians`: a clinician that is only in
+ * app_records gets their row first.
+ */
+export async function ensureClinicianRow(clinicianId: string): Promise<void> {
+  if (!isUuid(clinicianId)) throw Object.assign(new Error("clinician is required"), { statusCode: 400, code: "INVALID_VALUE" });
+  const found = await query(`SELECT 1 FROM clinicians WHERE id = $1`, [clinicianId]);
+  if (found.rows.length) return;
+  const clinician = await findAppRecordById("Clinician", clinicianId);
+  if (!clinician) throw Object.assign(new Error("Clinician not found"), { statusCode: 404, code: "CLINICIAN_NOT_FOUND" });
+  await syncClinicianStub(clinician);
 }
