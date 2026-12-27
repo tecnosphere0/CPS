@@ -28,7 +28,9 @@ export async function setupTestDb() {
     SET session_replication_role = 'replica';
     TRUNCATE TABLE users, clinicians, audit_logs, app_records, auth_rate_limits,
       compliance_catalogue, clinician_compliance_docs, compliance_certificates,
-      compliance_reminders_sent, compliance_file_access_log, compliance_app_records_legacy CASCADE;
+      compliance_reminders_sent, compliance_file_access_log, compliance_app_records_legacy,
+      supervisions, cppe_records, competencies, competency_framework_requests, mhra_alerts, resources,
+      training_notices_sent, training_app_records_legacy CASCADE;
     SET session_replication_role = 'origin';
   `);
 

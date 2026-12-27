@@ -43,6 +43,32 @@ Both have a `vercel.json` committed in their root directory.
   - **First run after the tracker import:** every clinician with a document that has expired or is about to gets an email for each. Import with `EMAIL_*` pointing at a test mail server first, and check the dates before the real one is set.
 - **Background jobs:** `crons` in `backend/vercel.json` call the existing `CRON_SECRET`-guarded endpoints — `/api/clinicians/cron/compliance-expiry` (05:00 and 06:00), `/api/clinicians/cron/basic-info-reminders` (06:00), and `/api/auth/cron/anonymise-leavers` (03:00). All three accept **both GET and POST** with `Authorization: Bearer <CRON_SECRET>` via `safeEqualSecret`; Vercel Cron issues **GET** and sends that bearer automatically when `CRON_SECRET` is set. The in-memory `setInterval` sweeps (rate-limiter cleanup, rota-gap) are **no-ops on Vercel**; correctness is preserved by the DB-backed `auth_rate_limits` table.
 
+### Releasing the Module 07 data model (`20261227000000_module07_training_data_model`)
+
+This migration moves supervision sessions and CPPE out of `app_records`. A version from before it no longer finds them, and what it saves after the move is not moved.
+
+1. Stop the old version, or stop people from saving in it.
+2. Run `npm run db:deploy`.
+3. Run the four counts below. Prisma does not print the warnings of the migration.
+4. Start the new version.
+
+```sql
+-- Supervision records that could not be moved (no such clinician, or a bad id). Expected: 0.
+SELECT count(*) FROM app_records WHERE model = 'ClinicianSupervisionLog';
+-- CPPE that could not be moved, or that an old version saved after the move. Expected: 0.
+SELECT count(*) FROM app_records WHERE model = 'Clinician' AND data ? 'cppeStatus';
+-- Reflections that were submitted but whose text was never stored. A list for CPS.
+SELECT count(*) FROM supervisions WHERE reflection_status <> 'completed' AND (reflection_submitted_at IS NOT NULL OR legacy_fields ? 'reflectionSubmittedAt');
+-- Clinicians who are exempt from CPPE and also enrolled or completed. A list for CPS.
+SELECT count(*) FROM cppe_records WHERE exempt AND (enrolled OR completed);
+```
+
+If an old version did save a session after the move, run the file once more. It is safe to repeat, and moves only what is new:
+`npx prisma db execute --schema prisma/schema.prisma --file prisma/migrations/20261227000000_module07_training_data_model/migration.sql`.
+A CPPE status saved that way stays in `app_records` and has to be entered again by a person.
+
+`training_app_records_legacy` keeps every record as it was before the move. It holds clinical notes: drop it once CPS has checked the move.
+
 ### Env vars to set in the BACKEND Vercel project
 **Required (a missing one is the likely cause of the current 500 `FUNCTION_INVOCATION_FAILED`):**
 - `DATABASE_URL` — Postgres (pooled endpoint recommended)

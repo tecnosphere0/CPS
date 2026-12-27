@@ -246,23 +246,36 @@ async function ensureProjectMappingsTable() {
   );
 }
 
-// ─── Module 06 compliance tables ──────────────────────────────────────────────
-// The Prisma migration is the one definition of the catalogue, the clinicians' documents (as
-// extended), certificates, reminders sent and the file access log. A database that has not had it
-// runs the same file here.
-const COMPLIANCE_MIGRATION = path.join("prisma", "migrations", "20261226000000_module06_compliance_data_model", "migration.sql");
+// ─── Module data models ───────────────────────────────────────────────────────
+// The Prisma migration is the one definition of these tables, and of the move of the old records into
+// them. A database that does not have the table yet runs the same file here, in this order.
+const DATA_MODELS = [
+  { module: "Module 06 compliance", table: "compliance_file_access_log", migration: "20261226000000_module06_compliance_data_model" },
+  { module: "Module 07 training",   table: "supervisions",               migration: "20261227000000_module07_training_data_model" },
+];
 
-async function ensureComplianceDataModel() {
-  if (await tableExists("compliance_file_access_log")) return;
-
+async function ensureDataModels() {
   // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
-    .map((dir) => path.join(dir, COMPLIANCE_MIGRATION))
-    .find((p) => fs.existsSync(p));
-  if (!file) throw new Error(`Compliance migration file not found: ${COMPLIANCE_MIGRATION}`);
-  await rawQuery(fs.readFileSync(file, "utf8"));
-  console.log("[DB MIGRATE] Module 06 compliance data model applied");
+  for (const { module, table, migration } of DATA_MODELS) {
+    if (await tableExists(table)) continue;
+    const relative = path.join("prisma", "migrations", migration, "migration.sql");
+    const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
+      .map((dir) => path.join(dir, relative))
+      .find((p) => fs.existsSync(p));
+    if (!file) throw new Error(`${module} migration file not found: ${relative}`);
+    // The pool drops notices, and a WARNING is how the file reports records it could not move.
+    const client = await pool.connect();
+    const report = (notice: any) => { if (notice.severity === "WARNING") console.warn(`[DB MIGRATE] ${notice.message}`); };
+    client.on("notice", report);
+    try {
+      await client.query(fs.readFileSync(file, "utf8"));
+    } finally {
+      client.off("notice", report);
+      client.release();
+    }
+    console.log(`[DB MIGRATE] ${module} data model applied`);
+  }
 }
 
 // ─── Main schema setup ────────────────────────────────────────────────────────
@@ -508,7 +521,7 @@ export async function ensureSchema() {
     await createIndexSafe("idx_revoked_tokens_expires_at", `CREATE INDEX idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);`);
 
     await ensureProjectMappingsTable();
-    await ensureComplianceDataModel();
+    await ensureDataModels();
 
     console.log("[DB] Schema ensured — all tables ready");
   } catch (err: any) {

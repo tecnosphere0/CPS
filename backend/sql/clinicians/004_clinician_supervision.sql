@@ -1,5 +1,5 @@
 -- 004_clinician_supervision.sql                         Module 3
--- Reference SQL — runtime uses ClinicianSupervisionLog model in app_records.
+-- Reference SQL — not used since Module 07: see the table `supervisions` in prisma/migrations.
 
 CREATE TABLE IF NOT EXISTS clinician_supervision_logs (
   id            UUID         PRIMARY KEY DEFAULT gen_random_uuid(),

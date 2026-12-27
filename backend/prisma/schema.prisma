@@ -193,6 +193,260 @@ model compliance_app_records_legacy {
   @@id([model, id])
 }
 
+/// Module 07 (TRN 01, TRN 05): one supervision session. status NULL = an entry of the old Module 03 log.
+/// The CHECKs, the triggers (missed log, locked reflection) and the partial indexes are only in the migration.
+model supervisions {
+  id                                      String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id                            String                   @db.Uuid
+  supervisor_id                           String?                  @db.Uuid
+  scheduled_date                          DateTime?                @db.Date
+  type                                    String?
+  status                                  String?
+  status_reason                           String?
+  rag_status                              String?
+  rag_manual                              Boolean                  @default(false)
+  notes                                   String                   @default("")
+  reflection_status                       String?
+  reflection_shared_on                    DateTime?                @db.Date
+  reflection_text                         String?
+  reflection_submitted_at                 DateTime?                @db.Timestamptz(3)
+  reflection_doc_url                      String?
+  reflection_doc_name                     String?
+  reflection_storage_path                 String?
+  reflection_bucket                       String?
+  legacy_fields                           Json                     @default("{}")
+  created_by                              String?                  @db.Uuid
+  created_at                              DateTime                 @default(now()) @db.Timestamptz(6)
+  updated_at                              DateTime                 @default(now()) @db.Timestamptz(6)
+  clinician_competencies                  clinician_competencies[]
+  supervision_access_log                  supervision_access_log[]
+  supervision_documents                   supervision_documents[]
+  supervision_forms                       supervision_forms?
+  supervision_missed_log_rebooked         supervision_missed_log[] @relation("supervision_missed_log_rebooked")
+  supervision_missed_log                  supervision_missed_log?  @relation("supervision_missed_log_session")
+  clinicians                              clinicians               @relation(fields: [clinician_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_supervisions_created_byTousers    User?                    @relation("supervisions_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_supervisions_supervisor_idTousers User?                    @relation("supervisions_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([clinician_id, scheduled_date], map: "idx_supervisions_clinician_date")
+  @@index([supervisor_id, scheduled_date], map: "idx_supervisions_supervisor_date")
+}
+
+/// Module 07 (TRN 05, TRN 16): the original of a session, by version. Triggers refuse a change and a delete.
+model supervision_documents {
+  id                                             String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  supervision_id                                 String                   @db.Uuid
+  version                                        Int                      @default(1)
+  file_url                                       String
+  file_name                                      String
+  storage_path                                   String?
+  bucket                                         String?
+  uploaded_by                                    String?                  @db.Uuid
+  uploaded_at                                    DateTime                 @default(now()) @db.Timestamptz(6)
+  archived_by                                    String?                  @db.Uuid
+  archived_at                                    DateTime?                @db.Timestamptz(6)
+  supervision_access_log                         supervision_access_log[]
+  users_supervision_documents_archived_byTousers User?                    @relation("supervision_documents_archived_byTousers", fields: [archived_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  supervisions                                   supervisions             @relation(fields: [supervision_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_supervision_documents_uploaded_byTousers User?                    @relation("supervision_documents_uploaded_byTousers", fields: [uploaded_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([supervision_id, version], map: "supervision_documents_version_key")
+}
+
+/// Module 07 (TRN 03): the monthly form. clinical_cases is sensitive.
+model supervision_forms {
+  supervision_id String       @id @db.Uuid
+  content        Json         @default("{}")
+  clinical_cases String       @default("")
+  created_by     String?      @db.Uuid
+  created_at     DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at     DateTime     @default(now()) @db.Timestamptz(6)
+  users          User?        @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  supervisions   supervisions @relation(fields: [supervision_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// Module 07 (TRN 08): missed and cancelled sessions, written by a trigger. No rebooked session = needs rebooking.
+model supervision_missed_log {
+  supervision_id          String        @id @db.Uuid
+  rebooked_supervision_id String?       @db.Uuid
+  created_at              DateTime      @default(now()) @db.Timestamptz(6)
+  rebooked_supervisions   supervisions? @relation("supervision_missed_log_rebooked", fields: [rebooked_supervision_id], references: [id], onUpdate: NoAction)
+  supervisions            supervisions  @relation("supervision_missed_log_session", fields: [supervision_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// Module 07 (TRN 04): the master list. The unique index on lower(group_name), lower(name) is only in the migration.
+model competencies {
+  id                     String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                   String
+  group_name             String                   @default("")
+  active                 Boolean                  @default(true)
+  created_at             DateTime                 @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime                 @default(now()) @db.Timestamptz(6)
+  clinician_competencies clinician_competencies[]
+}
+
+/// Module 07 (TRN 04): one status for each clinician and competency.
+model clinician_competencies {
+  clinician_id      String        @db.Uuid
+  competency_id     String        @db.Uuid
+  status            String        @default("not_yet")
+  date_demonstrated DateTime?     @db.Date
+  supervision_id    String?       @db.Uuid
+  self_assessment   String?
+  created_at        DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime      @default(now()) @db.Timestamptz(6)
+  clinicians        clinicians    @relation(fields: [clinician_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  competencies      competencies  @relation(fields: [competency_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  supervisions      supervisions? @relation(fields: [supervision_id], references: [id], onUpdate: NoAction)
+
+  @@id([clinician_id, competency_id])
+}
+
+/// Module 07 (TRN 04): a new starter's framework. One open request at a time (partial index in the migration).
+model competency_framework_requests {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clinician_id String     @db.Uuid
+  requested_on DateTime   @db.Date
+  submitted_at DateTime?  @db.Timestamptz(6)
+  reviewed_by  String?    @db.Uuid
+  reviewed_at  DateTime?  @db.Timestamptz(6)
+  clinicians   clinicians @relation(fields: [clinician_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users        User?      @relation(fields: [reviewed_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+/// Module 07 (TRN 09): the CPPE limits, one row.
+model cppe_settings {
+  id            Boolean  @id @default(true)
+  max_days      Int      @default(28)
+  course_months Int      @default(18)
+  updated_at    DateTime @default(now()) @db.Timestamptz(6)
+}
+
+/// Module 07 (TRN 09, TRN 10): one clinician's CPPE.
+model cppe_records {
+  clinician_id     String     @id @db.Uuid
+  enrolled         Boolean    @default(false)
+  exempt           Boolean    @default(false)
+  completed        Boolean    @default(false)
+  exempt_reason    String?
+  start_date       DateTime?  @db.Date
+  max_days         Int?
+  course_months    Int?
+  days_used_before Decimal?   @db.Decimal(5, 2)
+  legacy_fields    Json       @default("{}")
+  created_at       DateTime   @default(now()) @db.Timestamptz(6)
+  updated_at       DateTime   @default(now()) @db.Timestamptz(6)
+  clinicians       clinicians @relation(fields: [clinician_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+}
+
+/// Module 07 (TRN 06): an MHRA alert.
+model mhra_alerts {
+  id                    String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title                 String
+  alert_date            DateTime                @db.Date
+  file_url              String?
+  file_name             String?
+  storage_path          String?
+  bucket                String?
+  created_by            String?                 @db.Uuid
+  created_at            DateTime                @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime                @default(now()) @db.Timestamptz(6)
+  mhra_acknowledgements mhra_acknowledgements[]
+  users                 User?                   @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([alert_date], map: "idx_mhra_alerts_date")
+}
+
+/// Module 07 (TRN 06): one row for each clinician an alert was circulated to.
+model mhra_acknowledgements {
+  alert_id        String      @db.Uuid
+  clinician_id    String      @db.Uuid
+  circulated_at   DateTime    @default(now()) @db.Timestamptz(6)
+  acknowledged_at DateTime?   @db.Timestamptz(6)
+  mhra_alerts     mhra_alerts @relation(fields: [alert_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  clinicians      clinicians  @relation(fields: [clinician_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([alert_id, clinician_id])
+}
+
+/// Module 07 (TRN 07): the resources library.
+model resources {
+  id                String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title             String
+  category          String
+  created_at        DateTime            @default(now()) @db.Timestamptz(6)
+  updated_at        DateTime            @default(now()) @db.Timestamptz(6)
+  resource_versions resource_versions[]
+}
+
+/// Module 07 (TRN 07): the files of a resource. The highest version is the current one.
+model resource_versions {
+  resource_id  String    @db.Uuid
+  version      Int       @default(1)
+  file_url     String
+  file_name    String
+  storage_path String?
+  bucket       String?
+  uploaded_by  String?   @db.Uuid
+  uploaded_at  DateTime  @default(now()) @db.Timestamptz(6)
+  resources    resources @relation(fields: [resource_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  users        User?     @relation(fields: [uploaded_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([resource_id, version])
+}
+
+/// Module 07 (TRN 02): the last calendar sync of each supervisor.
+model supervisor_calendar_sync {
+  supervisor_id   String    @id @db.Uuid
+  status          String
+  last_attempt_at DateTime  @db.Timestamptz(6)
+  last_success_at DateTime? @db.Timestamptz(6)
+  last_error      String?
+  users           User      @relation(fields: [supervisor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+/// Module 07 (TRN 12): who opened which supervision notes or document, and when.
+model supervision_access_log {
+  id                    String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id               String                 @db.Uuid
+  clinician_id          String                 @db.Uuid
+  supervision_id        String?                @db.Uuid
+  document_id           String?                @db.Uuid
+  item                  String
+  action                String                 @default("open")
+  accessed_at           DateTime               @default(now()) @db.Timestamptz(6)
+  clinicians            clinicians             @relation(fields: [clinician_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  supervision_documents supervision_documents? @relation(fields: [document_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  supervisions          supervisions?          @relation(fields: [supervision_id], references: [id], onUpdate: NoAction)
+  users                 User                   @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([supervision_id], map: "idx_supervision_access_supervision")
+  @@index([user_id, accessed_at], map: "idx_supervision_access_user")
+}
+
+/// Module 07 (TRN 14): reminders and alerts sent, so none is sent twice.
+model training_notices_sent {
+  event        String
+  subject_id   String   @db.Uuid
+  recipient_id String   @db.Uuid
+  due_on       DateTime @db.Date
+  sent_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([event, subject_id, recipient_id, due_on])
+}
+
+/// Module 07: the app_records rows as they were before the move. Not read by any code. Holds clinical notes.
+model training_app_records_legacy {
+  model      String
+  id         String
+  data       Json
+  created_at DateTime? @db.Timestamptz(6)
+  updated_at DateTime? @db.Timestamptz(6)
+  moved_at   DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@id([model, id])
+}
+
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model clinician_leave_entries {
   id                                               String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -235,6 +489,7 @@ model clinician_scope_of_practice {
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+/// Not used since Module 07: its rows moved to `supervisions`. Drop it together with training_app_records_legacy.
 model clinician_supervision_logs {
   id                                                    String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   clinician_id                                          String?     @db.Uuid
@@ -256,8 +511,8 @@ model clinician_supervision_logs {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model clinicians {
-  id                                    String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  user_id                               String?                      @db.Uuid
+  id                                    String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id                               String?                         @db.Uuid
   full_name                             String?
   clinician_type                        String?
   gphc_number                           String?
@@ -268,40 +523,47 @@ model clinicians {
   address_line2                         String?
   city                                  String?
   postcode                              String?
-  emergency_contacts                    Json?                        @default("[]")
+  emergency_contacts                    Json?                           @default("[]")
   contract_type                         String?
   notice_period                         String?
-  working_hours                         Decimal?                     @default(0) @db.Decimal(5, 2)
-  start_date                            DateTime?                    @db.Date
-  end_date                              DateTime?                    @db.Date
-  ops_lead_id                           String?                      @db.Uuid
-  supervisor_id                         String?                      @db.Uuid
-  specialisms                           String[]                     @default([])
+  working_hours                         Decimal?                        @default(0) @db.Decimal(5, 2)
+  start_date                            DateTime?                       @db.Date
+  end_date                              DateTime?                       @db.Date
+  ops_lead_id                           String?                         @db.Uuid
+  supervisor_id                         String?                         @db.Uuid
+  specialisms                           String[]                        @default([])
   future_potential                      String?
-  scope_workstreams                     String[]                     @default([])
-  shadowing_available                   Boolean?                     @default(false)
-  systems_in_use                        String[]                     @default([])
-  onboarding                            Json?                        @default("{}")
-  cppe_status                           Json?                        @default("{}")
-  is_restricted                         Boolean?                     @default(false)
+  scope_workstreams                     String[]                        @default([])
+  shadowing_available                   Boolean?                        @default(false)
+  systems_in_use                        String[]                        @default([])
+  onboarding                            Json?                           @default("{}")
+  /// Not used since Module 07: moved to cppe_records.
+  cppe_status                           Json?                           @default("{}")
+  is_restricted                         Boolean?                        @default(false)
   restrict_reason                       String?
-  is_active                             Boolean?                     @default(true)
+  is_active                             Boolean?                        @default(true)
   notes                                 String?
-  created_by                            String?                      @db.Uuid
-  created_at                            DateTime?                    @default(now()) @db.Timestamptz(6)
-  updated_at                            DateTime?                    @default(now()) @db.Timestamptz(6)
+  created_by                            String?                         @db.Uuid
+  created_at                            DateTime?                       @default(now()) @db.Timestamptz(6)
+  updated_at                            DateTime?                       @default(now()) @db.Timestamptz(6)
   smartcard                             String?
-  leave_balances                        Json?                        @default("[]")
+  leave_balances                        Json?                           @default("[]")
   xero_contact_id                       String?
   clinician_compliance_docs             clinician_compliance_docs[]
   compliance_file_access_log            compliance_file_access_log[]
+  supervisions                          supervisions[]
+  clinician_competencies                clinician_competencies[]
+  competency_framework_requests         competency_framework_requests[]
+  cppe_records                          cppe_records?
+  mhra_acknowledgements                 mhra_acknowledgements[]
+  supervision_access_log                supervision_access_log[]
   clinician_leave_entries               clinician_leave_entries[]
   clinician_scope_of_practice           clinician_scope_of_practice?
   clinician_supervision_logs            clinician_supervision_logs[]
-  users_clinicians_created_byTousers    User?                        @relation("clinicians_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users_clinicians_ops_lead_idTousers   User?                        @relation("clinicians_ops_lead_idTousers", fields: [ops_lead_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users_clinicians_supervisor_idTousers User?                        @relation("clinicians_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  users_clinicians_user_idTousers       User?                        @relation("clinicians_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_created_byTousers    User?                           @relation("clinicians_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_ops_lead_idTousers   User?                           @relation("clinicians_ops_lead_idTousers", fields: [ops_lead_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_supervisor_idTousers User?                           @relation("clinicians_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_clinicians_user_idTousers       User?                           @relation("clinicians_user_idTousers", fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   restricted_clinicians                 restricted_clinicians[]
 
   @@index([is_active], map: "idx_clinicians_active")
@@ -629,24 +891,34 @@ model User {
   createdAt                   DateTime   @default(now()) @map("created_at")
   auditLogs                   AuditLog[]
 
-  clinician_compliance_docs_clinician_compliance_docs_approved_byTousers     clinician_compliance_docs[]   @relation("clinician_compliance_docs_approved_byTousers")
-  clinician_compliance_docs_clinician_compliance_docs_rejected_byTousers     clinician_compliance_docs[]   @relation("clinician_compliance_docs_rejected_byTousers")
-  compliance_catalogue_created_by                                            compliance_catalogue[]        @relation("compliance_catalogue_created_byTousers")
-  compliance_catalogue_updated_by                                            compliance_catalogue[]        @relation("compliance_catalogue_updated_byTousers")
-  compliance_certificates_approved                                           compliance_certificates[]     @relation("compliance_certificates_approved_byTousers")
-  compliance_certificates_rejected                                           compliance_certificates[]     @relation("compliance_certificates_rejected_byTousers")
-  compliance_file_access_log                                                 compliance_file_access_log[]  @relation("compliance_file_access_log_userTousers")
-  clinician_leave_entries_clinician_leave_entries_approved_byTousers         clinician_leave_entries[]     @relation("clinician_leave_entries_approved_byTousers")
-  clinician_leave_entries_clinician_leave_entries_created_byTousers          clinician_leave_entries[]     @relation("clinician_leave_entries_created_byTousers")
+  clinician_compliance_docs_clinician_compliance_docs_approved_byTousers     clinician_compliance_docs[]     @relation("clinician_compliance_docs_approved_byTousers")
+  clinician_compliance_docs_clinician_compliance_docs_rejected_byTousers     clinician_compliance_docs[]     @relation("clinician_compliance_docs_rejected_byTousers")
+  compliance_catalogue_created_by                                            compliance_catalogue[]          @relation("compliance_catalogue_created_byTousers")
+  compliance_catalogue_updated_by                                            compliance_catalogue[]          @relation("compliance_catalogue_updated_byTousers")
+  compliance_certificates_approved                                           compliance_certificates[]       @relation("compliance_certificates_approved_byTousers")
+  compliance_certificates_rejected                                           compliance_certificates[]       @relation("compliance_certificates_rejected_byTousers")
+  compliance_file_access_log                                                 compliance_file_access_log[]    @relation("compliance_file_access_log_userTousers")
+  supervisions_created_by                                                    supervisions[]                  @relation("supervisions_created_byTousers")
+  supervisions_supervisor                                                    supervisions[]                  @relation("supervisions_supervisor_idTousers")
+  supervision_documents_archived_by                                          supervision_documents[]         @relation("supervision_documents_archived_byTousers")
+  supervision_documents_uploaded_by                                          supervision_documents[]         @relation("supervision_documents_uploaded_byTousers")
+  supervision_forms                                                          supervision_forms[]
+  competency_framework_requests                                              competency_framework_requests[]
+  mhra_alerts                                                                mhra_alerts[]
+  resource_versions                                                          resource_versions[]
+  supervisor_calendar_sync                                                   supervisor_calendar_sync?
+  supervision_access_log                                                     supervision_access_log[]
+  clinician_leave_entries_clinician_leave_entries_approved_byTousers         clinician_leave_entries[]       @relation("clinician_leave_entries_approved_byTousers")
+  clinician_leave_entries_clinician_leave_entries_created_byTousers          clinician_leave_entries[]       @relation("clinician_leave_entries_created_byTousers")
   clinician_scope_of_practice                                                clinician_scope_of_practice[]
-  clinician_supervision_logs_clinician_supervision_logs_created_byTousers    clinician_supervision_logs[]  @relation("clinician_supervision_logs_created_byTousers")
-  clinician_supervision_logs_clinician_supervision_logs_supervisor_idTousers clinician_supervision_logs[]  @relation("clinician_supervision_logs_supervisor_idTousers")
-  clinicians_clinicians_created_byTousers                                    clinicians[]                  @relation("clinicians_created_byTousers")
-  clinicians_clinicians_ops_lead_idTousers                                   clinicians[]                  @relation("clinicians_ops_lead_idTousers")
-  clinicians_clinicians_supervisor_idTousers                                 clinicians[]                  @relation("clinicians_supervisor_idTousers")
-  clinicians_clinicians_user_idTousers                                       clinicians[]                  @relation("clinicians_user_idTousers")
-  restricted_clinicians_restricted_clinicians_added_byTousers                restricted_clinicians[]       @relation("restricted_clinicians_added_byTousers")
-  restricted_clinicians_restricted_clinicians_removed_byTousers              restricted_clinicians[]       @relation("restricted_clinicians_removed_byTousers")
+  clinician_supervision_logs_clinician_supervision_logs_created_byTousers    clinician_supervision_logs[]    @relation("clinician_supervision_logs_created_byTousers")
+  clinician_supervision_logs_clinician_supervision_logs_supervisor_idTousers clinician_supervision_logs[]    @relation("clinician_supervision_logs_supervisor_idTousers")
+  clinicians_clinicians_created_byTousers                                    clinicians[]                    @relation("clinicians_created_byTousers")
+  clinicians_clinicians_ops_lead_idTousers                                   clinicians[]                    @relation("clinicians_ops_lead_idTousers")
+  clinicians_clinicians_supervisor_idTousers                                 clinicians[]                    @relation("clinicians_supervisor_idTousers")
+  clinicians_clinicians_user_idTousers                                       clinicians[]                    @relation("clinicians_user_idTousers")
+  restricted_clinicians_restricted_clinicians_added_byTousers                restricted_clinicians[]         @relation("restricted_clinicians_added_byTousers")
+  restricted_clinicians_restricted_clinicians_removed_byTousers              restricted_clinicians[]         @relation("restricted_clinicians_removed_byTousers")
   timesheets                                                                 timesheets[]
   xero_audit_log                                                             xero_audit_log[]
   xero_connections                                                           xero_connections[]
