@@ -20,7 +20,7 @@ const Practice = createModel({
     icb:                  { model: "ICB" },   // §10.1: set when a "Direct" surgery attaches straight to an ICB
     complianceGroup:      { model: "DocumentGroup" },
     linkedClinicians:     { model: "User" },
-    restrictedClinicians: { model: "User" },
+    restrictedClinicians: { model: "Clinician" }, // shown through lib/clientRestrictions.ts
     createdBy:            { model: "User" },
   },
   defaults: {

@@ -14,7 +14,6 @@ import {
   Check,
   X,
   Phone,
-  AlertTriangle,
   Plus,
   Edit2,
   Trash2,
@@ -29,13 +28,13 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { usePractice, useUpdatePractice, useUpdateRestrictedPractice } from "../../../hooks/usePractice";
-import { useClinicians } from "../../../hooks/useClinicians";
 import { useDocumentGroups } from "../../../hooks/useCompliance";
 import { ModalShell } from "../../../components/ui/ModalShell";
 import ContactHistoryPanel from "./ContactHistoryPanel";
 import MassEmailModal from "./MassEmailModal";
 import EntityDocumentsTab from "./EntityDocumentsTab";
 import ReportingArchivePanel from "./ReportingArchivePanel";
+import RestrictedCliniciansPanel from "./RestrictedCliniciansPanel";
 import OverviewPanel from "./practice-tabs/OverviewPanel/OverviewPanel";
 import ContactsPanel from "./practice-tabs/ContactsPanel/ContactsPanel";
 import { useConfirm } from "../../../contexts/ConfirmContext";
@@ -370,80 +369,6 @@ const AccessModal: React.FC<AccessModalProps> = ({ existing, onClose, onSave }) 
 };
 
 /* ══════════════════════════════════════════════════════════
-   RESTRICTED ADD MODAL
-══════════════════════════════════════════════════════════ */
-interface RestrictedClinicianOption { userId: string; name: string; type: string; }
-interface RestrictedAddModalProps {
-  onClose: () => void;
-  onSave: (userId: string) => Promise<void>;
-  options: RestrictedClinicianOption[];
-  existingIds: string[];
-}
-
-// CLN 12: pick an EXISTING clinician. The restriction endpoint stores the clinician's linked
-// USER id and syncs the flag to Module 03 — the old free-text entry never reached that sync.
-const RestrictedAddModal: React.FC<RestrictedAddModalProps> = ({ onClose, onSave, options, existingIds }) => {
-  const [picked, setPicked] = useState("");
-  const [saving, setSaving] = useState(false);
-  const selectable = options.filter((o) => !existingIds.includes(o.userId));
-
-  const handle = async () => {
-    if (!picked) return;
-    setSaving(true);
-    try {
-      await onSave(picked);
-      onClose();
-    } catch (e: any) {
-      toast.error(e.message);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <ModalShell
-      title="Add Restricted Clinician"
-      onClose={onClose}
-      footer={
-        <>
-          <Btn variant="ghost" cls="flex-1" onClick={onClose}>
-            Cancel
-          </Btn>
-          <Btn
-            variant="danger"
-            cls="flex-1"
-            onClick={handle}
-            disabled={saving || !picked}
-          >
-            {saving ? <Spinner /> : <UserX size={14} />} Flag as Restricted
-          </Btn>
-        </>
-      }
-    >
-      <div>
-        <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Clinician *</label>
-        <select
-          value={picked}
-          onChange={(e) => setPicked(e.target.value)}
-          className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 transition-all"
-        >
-          <option value="">Select a clinician…</option>
-          {selectable.map((o) => (
-            <option key={o.userId} value={o.userId}>{o.name}{o.type ? ` · ${o.type}` : ""}</option>
-          ))}
-        </select>
-        <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-          Restricting a clinician flags them as unsuitable for this surgery, blocks their bookings, and syncs the flag to their clinician record.
-        </p>
-        {selectable.length === 0 && (
-          <p className="text-xs text-amber-600 mt-1.5">No linked clinicians available to restrict.</p>
-        )}
-      </div>
-    </ModalShell>
-  );
-};
-
-/* ══════════════════════════════════════════════════════════
    ACCESS PANEL
 ══════════════════════════════════════════════════════════ */
 interface AccessPanelProps {
@@ -529,115 +454,6 @@ const AccessPanel: React.FC<AccessPanelProps> = ({ practice, onAddAccess, onEdit
 };
 
 /* ══════════════════════════════════════════════════════════
-   RESTRICTED PANEL
-══════════════════════════════════════════════════════════ */
-interface RestrictedPanelProps {
-  practice: any;
-  patch: (body: any) => Promise<void>;
-}
-
-const RestrictedPanel: React.FC<RestrictedPanelProps> = ({ practice }) => {
-    const confirm = useConfirm();
-  const restricted = practice.restrictedClinicians || [];
-  const updateRestricted = useUpdateRestrictedPractice();
-  const { data: cliniciansRes } = useClinicians({ active: true });
-  const [addModal, setAddModal] = useState(false);
-
-  const idOf = (c: any): string => String(typeof c === "object" ? (c?._id || c?.id || c?.user) : c);
-  const currentIds = restricted.map((c: any) => idOf(c));
-  const clinicianOptions: RestrictedClinicianOption[] = (((cliniciansRes as any)?.clinicians as any[]) || [])
-    .filter((c) => c?.user)
-    .map((c) => ({
-      userId: String(typeof c.user === "object" ? (c.user._id || c.user.id) : c.user),
-      name: c.fullName || c.name || "Unnamed clinician",
-      type: c.clinicianType || "",
-    }));
-
-  const handleAdd = async (userId: string) => {
-    if (!userId || currentIds.includes(userId)) return;
-    await updateRestricted.mutateAsync({ id: practice._id, clinicianIds: [...currentIds, userId] });
-  };
-
-  const handleRemove = async (cid: string) => {
-    if (!await confirm({ title: "Remove this restriction?" })) return;
-    await updateRestricted.mutateAsync({ id: practice._id, clinicianIds: currentIds.filter((x: string) => x !== String(cid)) });
-  };
-
-  return (
-    <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3 flex-1 min-w-[260px]">
-          <AlertTriangle size={16} className="text-red-500 shrink-0 mt-0.5" />
-          <div>
-            <p className="text-sm font-bold text-red-700">
-              Restricted / Unsuitable Clinicians
-            </p>
-            <p className="text-xs text-red-600 mt-0.5 leading-relaxed">
-              These clinicians will not be scheduled at this practice.
-            </p>
-          </div>
-        </div>
-        <Btn variant="danger" size="sm" onClick={() => setAddModal(true)}>
-          <Plus size={13} /> Add Restriction
-        </Btn>
-      </div>
-
-      {restricted.length === 0 ? (
-        <div className="bg-slate-50 rounded-2xl border border-dashed border-slate-200 py-14 flex flex-col items-center text-slate-400 gap-3">
-          <UserX size={32} className="opacity-40" />
-          <p className="font-semibold">No restricted clinicians</p>
-        </div>
-      ) : (
-        <div className="grid gap-2.5">
-          {restricted.map((c: any, idx: number) => {
-            const cId = typeof c === "object" ? c._id || c.id : c;
-            const cName = typeof c === "object" ? c.name : "Unknown";
-            const cEmail = typeof c === "object" ? c.email : "";
-            const cRole = typeof c === "object" ? c.role : "";
-            const cReason = typeof c === "object" ? c.reason : "";
-            return (
-              <div
-                key={String(cId) || `restricted-${idx}`}
-                className="bg-white rounded-2xl border border-red-100 p-5 flex items-center gap-4 group"
-              >
-                <div className="w-10 h-10 rounded-xl bg-red-50 flex items-center justify-center shrink-0">
-                  <UserX size={17} className="text-red-500" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[15px] font-bold text-slate-800">{cName}</p>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {cEmail}
-                    {cRole ? ` · ${cRole}` : ""}
-                  </p>
-                  {cReason && (
-                    <p className="text-xs text-red-500 mt-1">Reason: {cReason}</p>
-                  )}
-                </div>
-                <button
-                  onClick={() => handleRemove(cId)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-red-500 hover:bg-red-50 border border-red-200 shrink-0"
-                >
-                  <Trash2 size={11} /> Remove
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {addModal && (
-        <RestrictedAddModal
-          onClose={() => setAddModal(false)}
-          onSave={handleAdd}
-          options={clinicianOptions}
-          existingIds={currentIds}
-        />
-      )}
-    </div>
-  );
-};
-
-/* ══════════════════════════════════════════════════════════
    TABS CONFIG
 ══════════════════════════════════════════════════════════ */
 const TABS = [
@@ -660,6 +476,7 @@ export default function PracticeDetailPage() {
 
   const { data, isLoading, refetch } = usePractice(id || "");
   const updatePracticeMutation = useUpdatePractice();
+  const updateRestricted = useUpdateRestrictedPractice();
   const { data: groupsData, isLoading: groupsLoading } = useDocumentGroups({ active: true });
 
   const practice = data?.practice ?? null;
@@ -942,7 +759,12 @@ export default function PracticeDetailPage() {
           <ReportingArchivePanel entityType="Practice" entityId={practice._id} />
         )}
         {tab === "restricted" && (
-          <RestrictedPanel practice={practice} patch={patch} />
+          <RestrictedCliniciansPanel
+            restricted={practice.restrictedClinicians || []}
+            client="surgery"
+            intro="These clinicians will not be scheduled at this practice."
+            onSave={(clinicianIds, reason) => updateRestricted.mutateAsync({ id: practice._id, clinicianIds, reason })}
+          />
         )}
       </div>
 

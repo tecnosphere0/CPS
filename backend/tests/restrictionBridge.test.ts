@@ -61,7 +61,7 @@ describe("CLN 12 (review F4): M02 restricted-tab changes reach M03 isRestricted"
 
   it("adding the user to the PCN Restricted tab makes the clinician isRestricted=true in M03", async () => {
     const res = await request(app).patch(`/api/clients/pcn/${pcnId}/restricted`)
-      .set("Authorization", bearer(token)).send({ clinicianIds: [userId] });
+      .set("Authorization", bearer(token)).send({ clinicianIds: [userId], reason: "Complaint" });
     expect(res.status).toBe(200);
     expect(res.body.restrictionSync.linked).toContain(clinicianId);
     // The crux of F4: previously false (two disjoint stores), now true.
@@ -91,7 +91,7 @@ describe("CLN 12 (review F4): M02 restricted-tab changes reach M03 isRestricted"
   it("an unlinked user id (no clinician profile) is reported as unlinked, not silently dropped", async () => {
     const res = await request(app).patch(`/api/clients/pcn/${pcnId}/restricted`)
       .set("Authorization", bearer(token))
-      .send({ clinicianIds: ["99999999-9999-9999-9999-999999999999"] });
+      .send({ clinicianIds: ["99999999-9999-9999-9999-999999999999"], reason: "Complaint" });
     expect(res.status).toBe(200);
     expect(res.body.restrictionSync.unlinked).toContain("99999999-9999-9999-9999-999999999999");
     expect(res.body.restrictionSync.linked).not.toContain("99999999-9999-9999-9999-999999999999");

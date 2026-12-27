@@ -3,12 +3,11 @@ import { useParams, useNavigate } from "react-router-dom";
 import {
   Network, Building2, Layers, ChevronRight, ArrowLeft, RefreshCw,
   Users, FileCheck, Calendar, Stethoscope, MessageSquare,
-  UserX, Mail, Check, X, Phone, AlertTriangle, Plus, Edit2, Trash2,
+  UserX, Mail, Check, X, Phone, Plus, Edit2, Trash2,
   Save, FileText, CheckCircle2, XCircle, Hash, DollarSign, Clock,
   Archive, Eye
 } from "lucide-react";
 import { usePCN, useUpdatePCN, useUpsertMeeting, useUpdateRestrictedClinicians } from "../../../hooks/usePCN";
-import { useClinicians } from "../../../hooks/useClinicians";
 import { useICBs } from "../../../hooks/useICB";
 import { useFederations } from "../../../hooks/useFederation";
 import { useDocumentGroups } from "../../../hooks/useCompliance";
@@ -19,6 +18,7 @@ import ContactHistoryPanel from "./ContactHistoryPanel";
 import MassEmailModal from "./MassEmailModal";
 import EntityDocumentsTab from "./EntityDocumentsTab";
 import ReportingArchivePanel from "./ReportingArchivePanel";
+import RestrictedCliniciansPanel from "./RestrictedCliniciansPanel";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import {
   AlertDialog,
@@ -365,6 +365,7 @@ export default function PCNDetailPage() {
 
   const { data, isLoading, refetch } = usePCN(id || "");
   const updatePCNMutation     = useUpdatePCN();
+  const updateRestricted      = useUpdateRestrictedClinicians();
   const upsertMeetingMutation = useUpsertMeeting(id || "");
   const { data: groupsData }  = useDocumentGroups({ active: true });
   const { data: icbData }     = useICBs();
@@ -894,109 +895,6 @@ export default function PCNDetailPage() {
     );
   };
 
-  const RestrictedPanel = () => {
-    const restricted = pcn.restrictedClinicians || [];
-    const updateRestricted = useUpdateRestrictedClinicians();
-    const { data: cliniciansRes } = useClinicians({ active: true });
-
-    // Pick from EXISTING clinicians (CLN 12): the restriction endpoint stores the clinician's
-    // linked USER id and syncs the flag to Module 03, so only clinicians with a linked user are
-    // offered. The free-text entry path is gone — it never reached the sync (isRestricted stayed false).
-    const clinicianOptions = (((cliniciansRes as any)?.clinicians as any[]) || [])
-      .filter((c) => c?.user)
-      .map((c) => ({ userId: String(getId(c.user)), name: c.fullName || c.name || "Unnamed clinician", type: c.clinicianType || "" }));
-
-    const currentIds = restricted.map((c: any) => String(typeof c === "object" ? (c._id || c.id) : c));
-
-    const [addModal, setAddModal] = useState(false);
-    const [picked,   setPicked]   = useState("");
-    const [saving,   setSaving]   = useState(false);
-    const resetForm = () => setPicked("");
-
-    const handleAdd = async () => {
-      if (!picked || currentIds.includes(picked)) return;
-      setSaving(true);
-      try {
-        await updateRestricted.mutateAsync({ id: pcn._id, clinicianIds: [...currentIds, picked] });
-        await refetch();
-        setAddModal(false); resetForm();
-        toast.success("Clinician restricted for this Client.");
-      } catch (e: any) { toast.error(e.message); }
-      finally { setSaving(false); }
-    };
-
-    const handleRemove = async (cid: string, name: string) => {
-      if (!await confirm({ title: "Remove Restriction", description: `Remove restriction for "${name}"? They will no longer be blocked from bookings at this Client.` })) return;
-      try {
-        await updateRestricted.mutateAsync({ id: pcn._id, clinicianIds: currentIds.filter((x: string) => x !== String(cid)) });
-        await refetch();
-      } catch (e: any) { toast.error(e.message); }
-    };
-
-    return (
-      <div className="space-y-4">
-        <div className="flex items-start justify-between gap-3 flex-wrap">
-          <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex items-start gap-3 flex-1">
-            <AlertTriangle size={16} className="text-red-500 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm font-bold text-red-700">Restricted / Unsuitable Clinicians</p>
-              <p className="text-xs text-red-600 mt-0.5 leading-relaxed">These clinicians are flagged as unsuitable for this Client and will be blocked from bookings.</p>
-            </div>
-          </div>
-          <Btn variant="danger" size="sm" onClick={() => { resetForm(); setAddModal(true); }}><Plus size={13} /> Add Restriction</Btn>
-        </div>
-        {restricted.length === 0 ? (
-          <div className="bg-slate-50 rounded-2xl border border-dashed border-slate-200 py-14 flex flex-col items-center text-slate-400 gap-3">
-            <UserX size={32} className="opacity-40" /><p className="font-semibold">No restricted clinicians</p>
-          </div>
-        ) : (
-          <div className="grid gap-2.5">
-            {restricted.map((c: any) => {
-              const cId     = typeof c==="object"?(c._id||c.id):c;
-              const cName   = typeof c==="object"?c.name:"Unknown";
-              const cEmail  = typeof c==="object"?c.email:"";
-              const cRole   = typeof c==="object"?c.role:"";
-              const cReason = typeof c==="object"?c.reason:"";
-              return (
-                <div key={String(cId)} className="bg-white rounded-2xl border border-red-100 p-4 flex items-center gap-4 group">
-                  <div className="w-10 h-10 rounded-xl bg-red-50 flex items-center justify-center shrink-0"><UserX size={17} className="text-red-500" /></div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[15px] font-bold text-slate-800">{cName}</p>
-                    <p className="text-xs text-slate-400 mt-0.5">{cEmail}{cRole?` · ${cRole}`:""}</p>
-                    {cReason && <p className="text-xs text-red-500 mt-1">Reason: {cReason}</p>}
-                  </div>
-                  <button
-                    onClick={() => handleRemove(cId, cName)}
-                    className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold text-red-500 hover:bg-red-50 border border-red-200 shrink-0">
-                    <Trash2 size={11} /> Remove
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {addModal && (
-          <ModalShell title="Add Restricted Clinician" onClose={() => { setAddModal(false); resetForm(); }}
-            footer={<><Btn variant="ghost" cls="flex-1" onClick={() => { setAddModal(false); resetForm(); }}>Cancel</Btn><Btn variant="danger" cls="flex-1" onClick={handleAdd} disabled={saving||!picked}>{saving?<Spinner/>:<UserX size={14}/>} Flag as Restricted</Btn></>}>
-            <div>
-              <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Clinician *</label>
-              <select value={picked} onChange={e=>setPicked(e.target.value)} className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-red-400 transition-all">
-                <option value="">Select a clinician…</option>
-                {clinicianOptions.filter((o) => !currentIds.includes(o.userId)).map((o) => (
-                  <option key={o.userId} value={o.userId}>{o.name}{o.type ? ` · ${o.type}` : ""}</option>
-                ))}
-              </select>
-              <p className="text-xs text-slate-400 mt-2 leading-relaxed">Restricting a clinician flags them as unsuitable for this Client, blocks their bookings, and syncs the flag to their clinician record.</p>
-              {clinicianOptions.length === 0 && (
-                <p className="text-xs text-amber-600 mt-1.5">No linked clinicians available to restrict.</p>
-              )}
-            </div>
-          </ModalShell>
-        )}
-      </div>
-    );
-  };
-
   const PANELS: Record<string, React.ReactElement> = {
     overview:   <OverviewPanel />,
     contacts:   <ContactsPanel />,
@@ -1006,7 +904,14 @@ export default function PCNDetailPage() {
     templates:  <TemplatesPanel />,
     history:    <ContactHistoryPanel entityType="PCN" entityId={pcn._id} />,
     archive:    <ReportingArchivePanel entityType="PCN" entityId={pcn._id} />,
-    restricted: <RestrictedPanel />,
+    restricted: (
+      <RestrictedCliniciansPanel
+        restricted={pcn.restrictedClinicians || []}
+        client="Client"
+        intro="These clinicians are flagged as unsuitable for this Client and will be blocked from bookings."
+        onSave={(clinicianIds, reason) => updateRestricted.mutateAsync({ id: pcn._id, clinicianIds, reason })}
+      />
+    ),
   };
 
   return (
