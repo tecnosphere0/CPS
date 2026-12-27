@@ -34,6 +34,8 @@ import { createId } from "./lib/ids.js";
 import { prisma } from "./lib/prisma.js";
 import ComplianceDocument from "./models/ComplianceDocument.js";
 import ClinicianComplianceDoc from "./models/ClinicianComplianceDoc.js";
+import Clinician from "./models/Clinician.js";
+import ClinicianSupervisionLog from "./models/ClinicianSupervisionLog.js";
 
 const require = createRequire(import.meta.url);
 
@@ -263,6 +265,62 @@ const makeSeedGroupRecord = ({ groupId, documentId, documentName, expirable, upl
 
 /*   RUN SEED   */
 
+/**
+ * Module 07: a session in each status, a remote session in each reflection status, a form, a competency
+ * in each status, an MHRA alert and two resources. Test data only: no real clinical cases or clinicians
+ * (Master SDA clause 16). Runs once.
+ */
+async function seedTraining(clinicianIds: string[]) {
+  if ((await query(`SELECT 1 FROM mhra_alerts LIMIT 1`)).rows.length) { log.info("Training data already exists - skipped"); return; }
+  const [first] = clinicianIds;
+  const today = daysAgo(0).slice(0, 10);
+
+  await query(
+    `INSERT INTO supervisions (clinician_id, scheduled_date, type, status, status_reason, rag_status) VALUES
+       ($1, $2::date + 7,  'monthly', 'booked',    NULL,                    'amber'),
+       ($1, $2::date - 28, 'monthly', 'attended',  NULL,                    'green'),
+       ($1, $2::date - 58, 'monthly', 'missed',    'Test: did not join',    'red'),
+       ($1, $2::date - 88, 'monthly', 'cancelled', 'Test: supervisor away', NULL)`, [first, today]);
+  // The missed session is rebooked; the cancelled one still needs it.
+  await query(
+    `UPDATE supervision_missed_log m SET rebooked_supervision_id = b.id
+       FROM supervisions s, supervisions b
+      WHERE s.id = m.supervision_id AND s.status = 'missed' AND b.status = 'booked' AND s.clinician_id = $1 AND b.clinician_id = $1`, [first]);
+  await query(
+    `WITH remote AS (
+       INSERT INTO supervisions (clinician_id, scheduled_date, type, status, rag_status, reflection_shared_on, reflection_status, reflection_text, reflection_submitted_at)
+       SELECT $1::uuid, $2::date - ago, 'remote', 'attended', 'green', $2::date - ago, state, words, CASE WHEN state = 'completed' THEN now() END
+         FROM (VALUES (0, 'pending', NULL), (3, 'in_progress', 'Test draft'), (20, 'completed', 'Test reflection'), (9, 'overdue', NULL)) v(ago, state, words)
+       RETURNING id)
+     INSERT INTO supervision_documents (supervision_id, file_url, file_name)
+     SELECT id, 'https://files.cps.local/test/original.pdf', 'original.pdf' FROM remote`, [first, today]);
+  await query(
+    `INSERT INTO supervision_forms (supervision_id, clinical_cases)
+     SELECT id, 'Test case, not a patient' FROM supervisions
+      WHERE clinician_id = $1 AND type = 'monthly' AND status = 'attended' LIMIT 1`, [first]);
+  await query(
+    `WITH c AS (
+       INSERT INTO competencies (name, group_name)
+       VALUES ('Test competency 1', 'Test group'), ('Test competency 2', 'Test group'), ('Test competency 3', 'Test group')
+       RETURNING id, name)
+     INSERT INTO clinician_competencies (clinician_id, competency_id, status, date_demonstrated)
+     SELECT $1::uuid, c.id, v.status, CASE WHEN v.status <> 'not_yet' THEN $2::date END
+       FROM c JOIN (VALUES ('Test competency 1', 'not_yet'), ('Test competency 2', 'achieved_this_session'), ('Test competency 3', 'reviewed_previously')) v(name, status)
+         ON v.name = c.name`, [first, today]);
+  // One of the three has acknowledged it.
+  await query(
+    `WITH a AS (INSERT INTO mhra_alerts (title, alert_date) VALUES ('Test MHRA alert', $1::date - 3) RETURNING id)
+     INSERT INTO mhra_acknowledgements (alert_id, clinician_id, circulated_at, acknowledged_at)
+     SELECT a.id, u.c, now() - interval '3 days', CASE WHEN u.n = 1 THEN now() END
+       FROM a, unnest($2::uuid[]) WITH ORDINALITY u(c, n)`, [today, clinicianIds]);
+  await query(
+    `WITH r AS (INSERT INTO resources (title, category) VALUES ('Test SOP', 'SOPs'), ('Test clinical guide', 'Clinical guides') RETURNING id, title)
+     INSERT INTO resource_versions (resource_id, version, file_url, file_name)
+     SELECT r.id, v, 'https://files.cps.local/test/v' || v || '.pdf', 'v' || v || '.pdf'
+       FROM r, generate_series(1, 2) v WHERE v = 1 OR r.title = 'Test SOP'`);
+  log.ok("Training & supervision test data created");
+}
+
 export async function runSeed() {
   await initDB();
   log.ok("PostgreSQL connected");
@@ -279,7 +337,8 @@ export async function runSeed() {
       await deleteAllByModel("document_group");
       await deleteAllByModel("user");
       await deleteAllByModel("ClinicianClientHistory");
-      await deleteAllByModel("ClinicianSupervisionLog");
+      // TRUNCATE, because the database refuses to DELETE a locked original (TRN 16).
+      await query(`TRUNCATE supervisions, cppe_records, competencies, competency_framework_requests, mhra_alerts, resources, training_notices_sent CASCADE`);
       await deleteAllByModel("ClinicianLeaveEntry");
       await ClinicianComplianceDoc.deleteMany({});
       await ComplianceDocument.deleteMany({});
@@ -525,6 +584,7 @@ export async function runSeed() {
         cppeStatus: {
           ...data.cppeStatus,
           enrolledAt:   data.cppeStatus.enrolled ? daysAgo(data.clinicianType === "Pharmacist" ? 120 : 90) : null,
+          startDate:    data.cppeStatus.enrolled ? daysAgo(data.clinicianType === "Pharmacist" ? 120 : 90).slice(0, 10) : null,
           completedAt:  null,
         },
         user:       userRecord?.id || null,
@@ -538,7 +598,8 @@ export async function runSeed() {
     for (const data of CLINICIAN_SEED) {
       const existing = await findRecord("Clinician", "email", data.email);
       if (existing) { log.info(`Clinician ${data.fullName} already exists - skipped`); clinicianMap[data.fullName] = existing; continue; }
-      clinicianMap[data.fullName] = await insertRecord("Clinician", data);
+      const created = await (Clinician as any).create(data); // the model puts the CPPE status in cppe_records
+      clinicianMap[data.fullName] = { ...created, id: created._id };
       log.ok(`Clinician created: ${data.fullName} [${data.clinicianType} / ${data.contractType}]`);
     }
 
@@ -610,11 +671,15 @@ export async function runSeed() {
 
     for (const entry of SUPERVISION_SEED) {
       if (!entry.clinician) { log.warn("Skipping supervision log - clinician not found"); continue; }
-      const existing = await findRecordByFields("ClinicianSupervisionLog", { clinician: entry.clinician, sessionDate: entry.sessionDate });
+      // By its notes: the seeded date moves with the day the seed runs.
+      const existing = await ClinicianSupervisionLog.findOne({ clinician: entry.clinician, notes: entry.notes }).lean();
       if (existing) { log.info(`Supervision log already exists - skipped`); continue; }
-      await insertRecord("ClinicianSupervisionLog", entry);
+      await ClinicianSupervisionLog.create(entry);
       log.ok(`Supervision log: ${entry.ragStatus.toUpperCase()} — ${entry.sessionDate}`);
     }
+
+    /* ── Training & Supervision (Module 07) ───────────────── */
+    if (clin1 && clin2 && clin3) await seedTraining([clin1.id, clin2.id, clin3.id]);
 
     /* ── Client History ───────────────────────────────────── */
     log.info("\nSeeding Clinician Client History...");
