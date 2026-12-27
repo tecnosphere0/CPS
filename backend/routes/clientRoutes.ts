@@ -1627,7 +1627,15 @@ router.put("/history/:logId", ...admin, validateParams(logIdParamSchema), valida
  *         application/json:
  *           schema:
  *             type: object
- *             description: Restricted clinicians payload
+ *             required: [clinicianIds]
+ *             properties:
+ *               clinicianIds:
+ *                 type: array
+ *                 items: { type: string }
+ *                 description: The whole list of restricted clinicians, by clinician id
+ *               reason:
+ *                 type: string
+ *                 description: Why; required when a clinician is added, and saved with the date
  *     responses:
  *       200:
  *         description: Restricted clinicians updated successfully
@@ -1663,7 +1671,15 @@ router.patch("/pcn/:id/restricted", ...admin, requireClientManage("pcn", "id"), 
  *         application/json:
  *           schema:
  *             type: object
- *             description: Restricted flag payload
+ *             required: [clinicianIds]
+ *             properties:
+ *               clinicianIds:
+ *                 type: array
+ *                 items: { type: string }
+ *                 description: The whole list of restricted clinicians, by clinician id
+ *               reason:
+ *                 type: string
+ *                 description: Why; required when a clinician is added, and saved with the date
  *     responses:
  *       200:
  *         description: Practice restricted flag updated successfully

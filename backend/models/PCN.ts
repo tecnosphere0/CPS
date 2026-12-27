@@ -28,7 +28,7 @@ const PCN = createModel({
     complianceGroup:      { model: "DocumentGroup" },
     complianceGroups:     { model: "DocumentGroup" },
     activeClinicians:     { model: "User" },
-    restrictedClinicians: { model: "User" },
+    restrictedClinicians: { model: "Clinician" }, // shown through lib/clientRestrictions.ts
     createdBy:            { model: "User" },
   },
   defaults: {

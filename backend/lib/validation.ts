@@ -1020,6 +1020,7 @@ export const updateClientFacingDataSchema = z.object({
 
 export const updateEntityRestrictedCliniciansSchema = z.object({
   clinicianIds: z.array(z.string().trim().max(100)),
+  reason: z.string().trim().max(500).optional(), // required by the controller when a clinician is added
 });
 
 export const reportingArchiveSchema = z.object({

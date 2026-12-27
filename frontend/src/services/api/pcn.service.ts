@@ -8,8 +8,8 @@ export const pcnService = {
   create: (data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post("/clients/pcn", data),
   update: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`/clients/pcn/${id}`, data),
   delete: (id: string | number): Promise<AxiosResponse> => apiClient.delete(`/clients/pcn/${id}`),
-  updateRestricted: (id: string | number, clinicianIds: string[] | number[]): Promise<AxiosResponse> =>
-    apiClient.patch(`/clients/pcn/${id}/restricted`, { clinicianIds }),
+  updateRestricted: (id: string | number, clinicianIds: string[], reason?: string): Promise<AxiosResponse> =>
+    apiClient.patch(`/clients/pcn/${id}/restricted`, { clinicianIds, reason }),
   getMeetings: (id: string | number): Promise<AxiosResponse> => apiClient.get(`/clients/pcn/${id}/meetings`),
   upsertMeeting: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post(`/clients/pcn/${id}/meetings`, data),
 

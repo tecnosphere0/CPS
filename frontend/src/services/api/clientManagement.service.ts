@@ -36,8 +36,8 @@ export const pcnService = {
   getClientFacing:    (id: string | number): Promise<AxiosResponse> => apiClient.get(`/clients/pcn/${id}/client-facing`),
   updateClientFacing: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`/clients/pcn/${id}/client-facing`, data),
 
-  updateRestricted: (id: string | number, clinicianIds: string[] | number[]): Promise<AxiosResponse> =>
-    apiClient.patch(`/clients/pcn/${id}/restricted`, { clinicianIds }),
+  updateRestricted: (id: string | number, clinicianIds: string[], reason?: string): Promise<AxiosResponse> =>
+    apiClient.patch(`/clients/pcn/${id}/restricted`, { clinicianIds, reason }),
 };
 
 /* ══════════════════════════════════════════════════════════════════
@@ -50,8 +50,8 @@ export const practiceService = {
   update:  (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`/clients/practice/${id}`, data),
   delete:  (id: string | number): Promise<AxiosResponse> => apiClient.delete(`/clients/practice/${id}`),
 
-  updateRestricted: (id: string | number, clinicianIds: string[] | number[]): Promise<AxiosResponse> =>
-    apiClient.patch(`/clients/practice/${id}/restricted`, { clinicianIds }),
+  updateRestricted: (id: string | number, clinicianIds: string[], reason?: string): Promise<AxiosResponse> =>
+    apiClient.patch(`/clients/practice/${id}/restricted`, { clinicianIds, reason }),
 };
 
 /* ══════════════════════════════════════════════════════════════════

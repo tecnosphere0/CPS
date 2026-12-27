@@ -29,4 +29,12 @@ describe("Review F2: Restricted-tab service calls the PATCH restricted endpoint 
     expect(patch).toHaveBeenCalledWith("/clients/practice/pr1/restricted", { clinicianIds: ["u3"] });
     expect(put).not.toHaveBeenCalled();
   });
+
+  it("both send the reason when someone is added", async () => {
+    await pcnService.updateRestricted("pcn1", ["c1"], "Complaint");
+    await practiceService.updateRestricted("pr1", ["c1"], "Complaint");
+    expect(patch.mock.calls.map((call) => call[1])).toEqual([
+      { clinicianIds: ["c1"], reason: "Complaint" }, { clinicianIds: ["c1"], reason: "Complaint" },
+    ]);
+  });
 });

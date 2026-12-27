@@ -68,7 +68,7 @@ export const practiceAPI = {
   create:              (data: Record<string, unknown>): Promise<AxiosResponse>                         => api.post("/clients/practice", data),
   update:              (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse>                     => api.put(`/clients/practice/${id}`, data),
   delete:              (id: string | number): Promise<AxiosResponse>                           => api.delete(`/clients/practice/${id}`),
-  updateRestricted:    (id: string | number, clinicianIds: string[] | number[]): Promise<AxiosResponse>             => api.patch(`/clients/practice/${id}/restricted`, { clinicianIds }),
+  updateRestricted:    (id: string | number, clinicianIds: string[], reason?: string): Promise<AxiosResponse>             => api.patch(`/clients/practice/${id}/restricted`, { clinicianIds, reason }),
   requestSystemAccess: (entityType: string, entityId: string | number, data: Record<string, unknown>): Promise<AxiosResponse>  => api.post(`/clients/${entityType}/${entityId}/system-access-request`, data),
 };
 

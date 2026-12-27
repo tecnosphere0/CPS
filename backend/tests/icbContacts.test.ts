@@ -204,7 +204,7 @@ describe("Module 02 / §10.2: ICB contacts, decision makers, finance contacts", 
 
     const fakeClinicianId = "60a000000000000000000001";
     const res = await request(app).patch(`/api/clients/pcn/${pcnId}/restricted`)
-      .set("Authorization", bearer(tok.super_admin)).send({ clinicianIds: [fakeClinicianId] });
+      .set("Authorization", bearer(tok.super_admin)).send({ clinicianIds: [fakeClinicianId], reason: "Complaint" });
     expect(res.status).toBe(200);
 
     const row = await latestAudit("UPDATE_RESTRICTED_CLINICIANS", pcnId);

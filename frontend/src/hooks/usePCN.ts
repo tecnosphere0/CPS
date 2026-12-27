@@ -111,12 +111,12 @@ export const useDeletePCN = (): UseMutationResult<void, Error, string | number> 
   });
 };
 
-export const useUpdateRestrictedClinicians = (): UseMutationResult<any, Error, { id: string | number; clinicianIds: (string | number)[] }> => {
+export const useUpdateRestrictedClinicians = (): UseMutationResult<any, Error, { id: string | number; clinicianIds: string[]; reason?: string }> => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, clinicianIds }: { id: string | number; clinicianIds: (string | number)[] }) =>
+    mutationFn: ({ id, clinicianIds, reason }: { id: string | number; clinicianIds: string[]; reason?: string }) =>
       // @ts-ignore
-      pcnService.updateRestricted(id, clinicianIds).then((response: { data: any }) => response.data),
+      pcnService.updateRestricted(id, clinicianIds, reason).then((response: { data: any }) => response.data),
     onSuccess: (_, { id }) => queryClient.invalidateQueries({ queryKey: QK.PCN(id) }),
   });
 };

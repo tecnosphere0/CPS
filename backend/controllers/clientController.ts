@@ -9,12 +9,11 @@ import PCN from '../models/PCN.js';
 import Practice from '../models/Practice.js';
 import ContactHistory from '../models/ContactHistory.js';
 import User from '../models/User.js';
-import RestrictedClinician from '../models/RestrictedClinician.js';
+import { describeRestricted, planRestricted, syncRestrictedRows, type RestrictedAt } from '../lib/clientRestrictions.js';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
 import { normalizeId } from '../lib/ids.js';
-import { query } from '../config/db.js';
 import { renderMergeFields, stripKnownMergeTokens } from '../lib/mergeFields.js';
 import { pcnSpendRollup, parentSpendRollup } from '../lib/spendRollup.js';
 import { uploadBufferToStorage } from '../services/storageService.js';
@@ -1103,9 +1102,9 @@ export const getPCNById = async (req: Request, res: Response) => {
         populate: { path: "documents", select: "name mandatory expirable displayOrder defaultExpiryDays defaultReminderDays active" },
       })
       .populate("activeClinicians",    "name role")
-      .populate("restrictedClinicians","name email role")
       .lean();
     if (!pcn) return res.status(404).json({ message: "PCN not found" });
+    pcn.restrictedClinicians = await describeRestricted("pcn", String(pcn._id), pcn.restrictedClinicians);
 
     if (Array.isArray(pcn.reportingArchive)) {
       pcn.reportingArchive = [...pcn.reportingArchive]
@@ -1276,6 +1275,7 @@ export const updatePCN = async (req: Request, res: Response) => {
       after:  safeJson(pcn),
     });
     triggerHubSpotSync(pcn._id, PCN, "pcn");
+    pcn.restrictedClinicians = await describeRestricted("pcn", String(pcn._id), pcn.restrictedClinicians);
     res.json({ pcn, message: "PCN updated" });
   } catch (err) {
     // @ts-ignore
@@ -1307,122 +1307,42 @@ export const deletePCN = async (req: Request, res: Response) => {
 };
 
 /**
- * CLN 12 (review F4): bridge the M02 "Restricted" tab to Module 03.
- *
- * The tab stores a JSON array of USER ids on the PCN/Practice document, but M03 derives
- * `isRestricted` from RestrictedClinician child rows keyed by CLINICIAN id. Without this
- * sync the two stores never intersect and an M02 restriction never reaches M03.
- *
- * This reconciles RestrictedClinician rows marked source="client-management" for the given
- * entity: it upserts an active row for each listed user that resolves to a linked clinician,
- * and deactivates rows for clinicians dropped from the list. It only touches rows it owns
- * (source="client-management"), so a manual M03 restriction is never lifted here.
- *
- * Returns the list of USER ids that could NOT be mapped to a clinician profile (unlinked
- * users), so the caller can surface that edge — such users cannot be represented in M03.
+ * PATCH /pcn/:id/restricted and /practice/:id/restricted: who is restricted at this client (CLN 12).
+ * `clinicianIds` is the whole list; `reason` is for the clinicians who are new on it, and is then required.
  */
-const resolveClinicianIdForUserId = async (userOrClinicianId: string): Promise<string | null> => {
-  const uid = String(userOrClinicianId || "").trim();
-  if (!uid) return null;
-  // 1. A Clinician whose profile is linked to this User id.
+const saveRestricted = (Model: any, entityType: RestrictedAt, label: string) => async (req: Request, res: Response) => {
   try {
-    const r = await query(
-      `SELECT id FROM app_records
-         WHERE model = 'Clinician'
-           AND (data->>'user' = $1 OR data->>'userId' = $1)
-         LIMIT 1`,
-      [uid]
-    );
-    if (r.rows[0]?.id) return String(r.rows[0].id);
-  } catch (_) { /* best-effort */ }
-  // 2. The id may already BE a clinician record id (some callers pass clinician ids directly).
-  try {
-    const c = await query(
-      `SELECT id FROM app_records WHERE model = 'Clinician' AND id = $1 LIMIT 1`,
-      [uid]
-    );
-    if (c.rows[0]?.id) return String(c.rows[0].id);
-  } catch (_) { /* best-effort */ }
-  return null;
-};
-
-const syncEntityRestrictionsToM03 = async (
-  req: Request,
-  entityType: "pcn" | "practice",
-  entityId: string,
-  listedIds: string[]
-): Promise<{ linked: string[]; unlinked: string[] }> => {
-  const linked = new Set<string>();
-  const unlinked: string[] = [];
-  for (const raw of listedIds) {
-    const cid = await resolveClinicianIdForUserId(String(raw));
-    if (cid) linked.add(cid);
-    else if (String(raw || "").trim()) unlinked.push(String(raw));
-  }
-
-  // Only rows this sync owns for THIS entity — never the manual M03 restrictions.
-  const ownedRows: any[] = await (RestrictedClinician as any)
-    .find({ entityType, entityId, isActive: true, source: "client-management" })
-    .lean();
-  const ownedByClinician = new Map<string, any>();
-  for (const row of ownedRows) ownedByClinician.set(String(row.clinician), row);
-
-  // Upsert: ensure each listed, resolvable clinician has an active client-management row.
-  for (const cid of linked) {
-    if (ownedByClinician.has(cid)) continue;
-    await (RestrictedClinician as any).create({
-      clinician:  cid,
-      entityType,
-      entityId,
-      reason:     "Restricted via client management",
-      source:     "client-management",
-      addedBy:    (req as any).user?._id || null,
-      addedAt:    new Date().toISOString(),
-      isActive:   true,
-    });
-  }
-
-  // Deactivate: client-management rows for clinicians no longer in the list (lifting reaches M03).
-  for (const [cid, row] of ownedByClinician) {
-    if (linked.has(cid)) continue;
-    await (RestrictedClinician as any).findByIdAndUpdate(
-      row._id,
-      {
-        isActive:     false,
-        removedAt:    new Date().toISOString(),
-        removedBy:    (req as any).user?._id || null,
-        removeReason: "Lifted via client management",
-      },
-      { new: true }
-    );
-  }
-
-  return { linked: [...linked], unlinked };
-};
-
-export const updateRestrictedClinicians = async (req: Request, res: Response) => {
-  try {
-    const { clinicianIds } = req.body;
+    const { clinicianIds, reason = "" } = req.body;
     if (!Array.isArray(clinicianIds)) return res.status(400).json({ message: "clinicianIds must be an array" });
-    // AUTH 09 (review F6): capture the restricted list before the change for before/after auditing.
-    const beforePcn = await PCN.findById(req.params.id).select("restrictedClinicians").lean();
-    if (!beforePcn) return res.status(404).json({ message: "PCN not found" });
-    const pcn = await PCN.findByIdAndUpdate(req.params.id, { restrictedClinicians: clinicianIds }, { new: true })
-      .populate("restrictedClinicians", "name email role");
-    if (!pcn) return res.status(404).json({ message: "PCN not found" });
-    // CLN 12 (review F4): propagate the restriction to Module 03.
-    const sync = await syncEntityRestrictionsToM03(req, "pcn", String(req.params.id), clinicianIds.map((x: any) => String(x)));
-    await logAudit(req, "UPDATE_RESTRICTED_CLINICIANS", "PCN", {
-      resourceId: String(req.params.id),
-      detail:     `PCN restricted-clinician list updated (${clinicianIds.length} entries)`,
-      before:     { restrictedClinicians: (beforePcn.restrictedClinicians || []).map((x: any) => String(x)) },
-      after:      { restrictedClinicians: clinicianIds.map((x: any) => String(x)) },
+    const id = String(req.params.id);
+    const before = await Model.findById(id).select("restrictedClinicians").lean();
+    if (!before) return res.status(404).json({ message: `${label} not found` });
+    const change = await planRestricted(before.restrictedClinicians, clinicianIds);
+    if (change.added.length && !reason) return res.status(400).json({ message: "A reason is required to restrict a clinician" });
+
+    const shownBefore = await describeRestricted(entityType, id, before.restrictedClinicians);
+    const client = await Model.findByIdAndUpdate(id, { restrictedClinicians: change.list }, { new: true }).lean();
+    await syncRestrictedRows(req, entityType, id, change, reason, before.restrictedClinicians);
+    client.restrictedClinicians = await describeRestricted(entityType, id, change.list);
+
+    // AUTH 09 (review F6): the list before and after, with the reason and date of each entry.
+    const forAudit = (entries: any[]) => ({
+      restrictedClinicians: entries.map((e) => e._id),
+      restrictions: entries.map((e) => ({ clinician: e._id, reason: e.reason, restrictedOn: e.restrictedOn })),
     });
-    res.json({ pcn, message: "Restricted clinicians updated", restrictionSync: sync });
-  } catch (err) {
+    await logAudit(req, "UPDATE_RESTRICTED_CLINICIANS", label, {
+      resourceId: id,
+      detail:     `${label} restricted-clinician list updated (${change.list.length} entries)`,
+      before:     forAudit(shownBefore),
+      after:      forAudit(client.restrictedClinicians),
+    });
+    res.json({ [entityType]: client, message: "Restricted clinicians updated", restrictionSync: { linked: change.linked, unlinked: change.unlinked } });
+  } catch (err: any) {
+    console.error(`saveRestricted ${entityType} ERROR:`, err?.message);
     res.status(500).json({ message: "Failed to update restricted clinicians" });
   }
 };
+export const updateRestrictedClinicians = saveRestricted(PCN, "pcn", "PCN");
 
 /* ── Monthly Meetings + Rollup ───────────────────────────────────── */
 export const getMonthlyMeetings = async (req: Request, res: Response) => {
@@ -1678,9 +1598,9 @@ export const getPracticeById = async (req: Request, res: Response) => {
         },
       })
       .populate("linkedClinicians",     "name email role")
-      .populate("restrictedClinicians", "name email role")
       .lean();
     if (!practice) return res.status(404).json({ message: "Practice not found" });
+    practice.restrictedClinicians = await describeRestricted("practice", String(practice._id), practice.restrictedClinicians);
 
     if (Array.isArray(practice.reportingArchive)) {
       practice.reportingArchive = [...practice.reportingArchive]
@@ -1755,7 +1675,7 @@ export const updatePractice = async (req: Request, res: Response) => {
     validateObjectIdOr400(req.params.id, "Practice id");
     const existing = await Practice.findById(req.params.id)
       .populate("pcn","name").populate("complianceGroup","name")
-      .populate("linkedClinicians","name email role").populate("restrictedClinicians","name email role").lean();
+      .populate("linkedClinicians","name email role").lean();
     if (!existing) return res.status(404).json({ message: "Practice not found" });
 
     delete req.body.hubspotSyncEnabled;
@@ -1786,7 +1706,6 @@ export const updatePractice = async (req: Request, res: Response) => {
   })
   .populate("complianceGroup","name")
   .populate("linkedClinicians","name email role")
-  .populate("restrictedClinicians","name email role")
   .lean();
 
     const existingCgForAudit = Array.isArray(existing.complianceGroup) ? existing.complianceGroup : (existing.complianceGroup ? [existing.complianceGroup] : []);
@@ -1803,6 +1722,7 @@ export const updatePractice = async (req: Request, res: Response) => {
       before: safeJson(existing), after: safeJson(practice),
     });
     triggerHubSpotSync(practice._id, Practice, "practice");
+    practice.restrictedClinicians = await describeRestricted("practice", String(practice._id), practice.restrictedClinicians);
     res.json({ practice, message: "Practice updated" });
   } catch (err) {
     // @ts-ignore
@@ -1828,29 +1748,7 @@ export const deletePractice = async (req: Request, res: Response) => {
   }
 };
 
-export const updatePracticeRestricted = async (req: Request, res: Response) => {
-  try {
-    const { clinicianIds } = req.body;
-    if (!Array.isArray(clinicianIds)) return res.status(400).json({ message: "clinicianIds must be an array" });
-    // AUTH 09 (review F6): capture the restricted list before the change for before/after auditing.
-    const beforePractice = await Practice.findById(req.params.id).select("restrictedClinicians").lean();
-    if (!beforePractice) return res.status(404).json({ message: "Practice not found" });
-    const practice = await Practice.findByIdAndUpdate(req.params.id, { restrictedClinicians: clinicianIds }, { new: true })
-      .populate("restrictedClinicians", "name email role");
-    if (!practice) return res.status(404).json({ message: "Practice not found" });
-    // CLN 12 (review F4): propagate the restriction to Module 03.
-    const sync = await syncEntityRestrictionsToM03(req, "practice", String(req.params.id), clinicianIds.map((x: any) => String(x)));
-    await logAudit(req, "UPDATE_RESTRICTED_CLINICIANS", "Practice", {
-      resourceId: String(req.params.id),
-      detail:     `Practice restricted-clinician list updated (${clinicianIds.length} entries)`,
-      before:     { restrictedClinicians: (beforePractice.restrictedClinicians || []).map((x: any) => String(x)) },
-      after:      { restrictedClinicians: clinicianIds.map((x: any) => String(x)) },
-    });
-    res.json({ practice, message: "Restricted clinicians updated", restrictionSync: sync });
-  } catch (err) {
-    res.status(500).json({ message: "Failed to update restricted clinicians" });
-  }
-};
+export const updatePracticeRestricted = saveRestricted(Practice, "practice", "Practice");
 
 /* ══════════════════════════════════════════════════════════════════
    CONTACT HISTORY  
