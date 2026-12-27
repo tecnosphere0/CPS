@@ -69,12 +69,12 @@ export const useDeletePractice = (): UseMutationResult<void, Error, string | num
 };
 
 // ── MUTATION: update restricted clinicians (practice level)
-export const useUpdateRestrictedPractice = (): UseMutationResult<any, Error, { id: string | number; clinicianIds: (string | number)[] }> => {
+export const useUpdateRestrictedPractice = (): UseMutationResult<any, Error, { id: string | number; clinicianIds: string[]; reason?: string }> => {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, clinicianIds }: { id: string | number; clinicianIds: (string | number)[] }) =>
+    mutationFn: ({ id, clinicianIds, reason }: { id: string | number; clinicianIds: string[]; reason?: string }) =>
       // @ts-ignore
-      practiceAPI.updateRestricted(id, clinicianIds).then((r: { data: any }) => r.data),
+      practiceAPI.updateRestricted(id, clinicianIds, reason).then((r: { data: any }) => r.data),
     onSuccess: (_, { id }) => qc.invalidateQueries({ queryKey: QK.PRACTICE(id) }),
   });
 };

@@ -286,7 +286,13 @@ function ProfessionalListView({ shifts, canManage, isLoading, monthLabel, stats,
 
             {/* Shift rows */}
             {!isCol && (
-              <div className="border-t border-slate-100">
+              <div className="border-t border-slate-100 relative">
+                {/* Mobile scroll hint — the table scrolls horizontally below sm */}
+                <p className="sm:hidden px-5 pt-2 text-[10px] font-semibold text-slate-400">
+                  Scroll sideways to see Time, Hours, Rate &amp; Total →
+                </p>
+                <div className="overflow-x-auto [scrollbar-width:thin] [scrollbar-color:#cbd5e1_transparent]">
+                <div className="min-w-[540px]">
                 {/* Table header */}
                 <div className="grid grid-cols-[1fr_auto_auto_auto_auto] gap-4 px-5 py-2 bg-slate-50/60 border-b border-slate-100">
                   <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Date / Period</p>
@@ -370,6 +376,10 @@ function ProfessionalListView({ shifts, canManage, isLoading, monthLabel, stats,
                     </div>
                   );
                 })}
+                </div>
+                </div>
+                {/* Right-edge fade affordance (mobile) signalling more columns off-screen */}
+                <div aria-hidden className="sm:hidden pointer-events-none absolute top-0 right-0 h-full w-10 bg-gradient-to-l from-white via-white/70 to-transparent" />
               </div>
             )}
           </div>

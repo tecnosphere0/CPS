@@ -9,6 +9,7 @@ import PCN from '../models/PCN.js';
 import Practice from '../models/Practice.js';
 import ContactHistory from '../models/ContactHistory.js';
 import User from '../models/User.js';
+import { describeRestricted, planRestricted, syncRestrictedRows, type RestrictedAt } from '../lib/clientRestrictions.js';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { logAudit } from '../middleware/auditLogger.js';
@@ -964,8 +965,17 @@ export const updateICB = async (req: Request, res: Response) => {
     for (const f of ["name", "region", "code", "notes", "isActive", "website", "status", "contacts", "decisionMakers", "financeContacts"]) {
       if (Object.prototype.hasOwnProperty.call(req.body, f)) update[f] = (req.body as any)[f];
     }
+    // AUTH 09 (review F6): capture the pre-edit state so the audit row carries before/after.
+    const beforeIcb = await ICB.findById(req.params.id).lean();
+    if (!beforeIcb) return res.status(404).json({ message: "ICB not found" });
     const icb = await ICB.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
     if (!icb) return res.status(404).json({ message: "ICB not found" });
+    await logAudit(req, "UPDATE_ICB", "ICB", {
+      resourceId: String(req.params.id),
+      detail:     `ICB updated (${Object.keys(update).join(", ") || "no fields"})`,
+      before:     safeJson(beforeIcb),
+      after:      safeJson(icb),
+    });
     res.json({ icb, message: "ICB updated" });
   } catch (err) {
     res.status(500).json({ message: "Failed to update ICB" });
@@ -1044,8 +1054,17 @@ export const createFederation = async (req: Request, res: Response) => {
 
 export const updateFederation = async (req: Request, res: Response) => {
   try {
+    // AUTH 09 (review F6): capture the pre-edit state so the audit row carries before/after.
+    const beforeFed = await Federation.findById(req.params.id).lean();
+    if (!beforeFed) return res.status(404).json({ message: "Federation not found" });
     const fed = await Federation.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true }).populate("icb", "name");
     if (!fed) return res.status(404).json({ message: "Federation not found" });
+    await logAudit(req, "UPDATE_FEDERATION", "Federation", {
+      resourceId: String(req.params.id),
+      detail:     `Federation updated (${Object.keys(req.body || {}).join(", ") || "no fields"})`,
+      before:     safeJson(beforeFed),
+      after:      safeJson(fed),
+    });
     res.json({ federation: fed, message: "Federation updated" });
   } catch (err) {
     res.status(500).json({ message: "Failed to update federation" });
@@ -1083,9 +1102,9 @@ export const getPCNById = async (req: Request, res: Response) => {
         populate: { path: "documents", select: "name mandatory expirable displayOrder defaultExpiryDays defaultReminderDays active" },
       })
       .populate("activeClinicians",    "name role")
-      .populate("restrictedClinicians","name email role")
       .lean();
     if (!pcn) return res.status(404).json({ message: "PCN not found" });
+    pcn.restrictedClinicians = await describeRestricted("pcn", String(pcn._id), pcn.restrictedClinicians);
 
     if (Array.isArray(pcn.reportingArchive)) {
       pcn.reportingArchive = [...pcn.reportingArchive]
@@ -1118,8 +1137,25 @@ export const createPCN = async (req: Request, res: Response) => {
   try {
     delete req.body.hubspotSyncEnabled;
       delete req.body.approvalStatus;
-      const { name, icb, decisionMakers, financeContacts, tags, priority, clientFacingData } = req.body;
+      const { name, icb, federation, decisionMakers, financeContacts, tags, priority, clientFacingData } = req.body;
     if (!name?.trim()) return res.status(400).json({ message: "PCN name is required" });
+
+    // CLI 01 (review F7): a PCN may only reference an ICB / Federation that actually exists.
+    // Reject an unknown parent id with 400 instead of silently creating a dangling reference.
+    const refExists = async (Model: any, id: string): Promise<boolean> => {
+      try {
+        const doc = await Model.findById(id).lean();
+        return !!doc;
+      } catch {
+        return false;
+      }
+    };
+    if (federation && !(await refExists(Federation, String(federation)))) {
+      return res.status(400).json({ message: "Referenced federation does not exist" });
+    }
+    if (icb && !(await refExists(ICB, String(icb)))) {
+      return res.status(400).json({ message: "Referenced ICB does not exist" });
+    }
 
     const payload = normalizeComplianceGroup({
       ...req.body,
@@ -1239,6 +1275,7 @@ export const updatePCN = async (req: Request, res: Response) => {
       after:  safeJson(pcn),
     });
     triggerHubSpotSync(pcn._id, PCN, "pcn");
+    pcn.restrictedClinicians = await describeRestricted("pcn", String(pcn._id), pcn.restrictedClinicians);
     res.json({ pcn, message: "PCN updated" });
   } catch (err) {
     // @ts-ignore
@@ -1269,18 +1306,43 @@ export const deletePCN = async (req: Request, res: Response) => {
   }
 };
 
-export const updateRestrictedClinicians = async (req: Request, res: Response) => {
+/**
+ * PATCH /pcn/:id/restricted and /practice/:id/restricted: who is restricted at this client (CLN 12).
+ * `clinicianIds` is the whole list; `reason` is for the clinicians who are new on it, and is then required.
+ */
+const saveRestricted = (Model: any, entityType: RestrictedAt, label: string) => async (req: Request, res: Response) => {
   try {
-    const { clinicianIds } = req.body;
+    const { clinicianIds, reason = "" } = req.body;
     if (!Array.isArray(clinicianIds)) return res.status(400).json({ message: "clinicianIds must be an array" });
-    const pcn = await PCN.findByIdAndUpdate(req.params.id, { restrictedClinicians: clinicianIds }, { new: true })
-      .populate("restrictedClinicians", "name email role");
-    if (!pcn) return res.status(404).json({ message: "PCN not found" });
-    res.json({ pcn, message: "Restricted clinicians updated" });
-  } catch (err) {
+    const id = String(req.params.id);
+    const before = await Model.findById(id).select("restrictedClinicians").lean();
+    if (!before) return res.status(404).json({ message: `${label} not found` });
+    const change = await planRestricted(before.restrictedClinicians, clinicianIds);
+    if (change.added.length && !reason) return res.status(400).json({ message: "A reason is required to restrict a clinician" });
+
+    const shownBefore = await describeRestricted(entityType, id, before.restrictedClinicians);
+    const client = await Model.findByIdAndUpdate(id, { restrictedClinicians: change.list }, { new: true }).lean();
+    await syncRestrictedRows(req, entityType, id, change, reason, before.restrictedClinicians);
+    client.restrictedClinicians = await describeRestricted(entityType, id, change.list);
+
+    // AUTH 09 (review F6): the list before and after, with the reason and date of each entry.
+    const forAudit = (entries: any[]) => ({
+      restrictedClinicians: entries.map((e) => e._id),
+      restrictions: entries.map((e) => ({ clinician: e._id, reason: e.reason, restrictedOn: e.restrictedOn })),
+    });
+    await logAudit(req, "UPDATE_RESTRICTED_CLINICIANS", label, {
+      resourceId: id,
+      detail:     `${label} restricted-clinician list updated (${change.list.length} entries)`,
+      before:     forAudit(shownBefore),
+      after:      forAudit(client.restrictedClinicians),
+    });
+    res.json({ [entityType]: client, message: "Restricted clinicians updated", restrictionSync: { linked: change.linked, unlinked: change.unlinked } });
+  } catch (err: any) {
+    console.error(`saveRestricted ${entityType} ERROR:`, err?.message);
     res.status(500).json({ message: "Failed to update restricted clinicians" });
   }
 };
+export const updateRestrictedClinicians = saveRestricted(PCN, "pcn", "PCN");
 
 /* ── Monthly Meetings + Rollup ───────────────────────────────────── */
 export const getMonthlyMeetings = async (req: Request, res: Response) => {
@@ -1536,9 +1598,9 @@ export const getPracticeById = async (req: Request, res: Response) => {
         },
       })
       .populate("linkedClinicians",     "name email role")
-      .populate("restrictedClinicians", "name email role")
       .lean();
     if (!practice) return res.status(404).json({ message: "Practice not found" });
+    practice.restrictedClinicians = await describeRestricted("practice", String(practice._id), practice.restrictedClinicians);
 
     if (Array.isArray(practice.reportingArchive)) {
       practice.reportingArchive = [...practice.reportingArchive]
@@ -1613,7 +1675,7 @@ export const updatePractice = async (req: Request, res: Response) => {
     validateObjectIdOr400(req.params.id, "Practice id");
     const existing = await Practice.findById(req.params.id)
       .populate("pcn","name").populate("complianceGroup","name")
-      .populate("linkedClinicians","name email role").populate("restrictedClinicians","name email role").lean();
+      .populate("linkedClinicians","name email role").lean();
     if (!existing) return res.status(404).json({ message: "Practice not found" });
 
     delete req.body.hubspotSyncEnabled;
@@ -1644,7 +1706,6 @@ export const updatePractice = async (req: Request, res: Response) => {
   })
   .populate("complianceGroup","name")
   .populate("linkedClinicians","name email role")
-  .populate("restrictedClinicians","name email role")
   .lean();
 
     const existingCgForAudit = Array.isArray(existing.complianceGroup) ? existing.complianceGroup : (existing.complianceGroup ? [existing.complianceGroup] : []);
@@ -1661,6 +1722,7 @@ export const updatePractice = async (req: Request, res: Response) => {
       before: safeJson(existing), after: safeJson(practice),
     });
     triggerHubSpotSync(practice._id, Practice, "practice");
+    practice.restrictedClinicians = await describeRestricted("practice", String(practice._id), practice.restrictedClinicians);
     res.json({ practice, message: "Practice updated" });
   } catch (err) {
     // @ts-ignore
@@ -1686,18 +1748,7 @@ export const deletePractice = async (req: Request, res: Response) => {
   }
 };
 
-export const updatePracticeRestricted = async (req: Request, res: Response) => {
-  try {
-    const { clinicianIds } = req.body;
-    if (!Array.isArray(clinicianIds)) return res.status(400).json({ message: "clinicianIds must be an array" });
-    const practice = await Practice.findByIdAndUpdate(req.params.id, { restrictedClinicians: clinicianIds }, { new: true })
-      .populate("restrictedClinicians", "name email role");
-    if (!practice) return res.status(404).json({ message: "Practice not found" });
-    res.json({ practice, message: "Restricted clinicians updated" });
-  } catch (err) {
-    res.status(500).json({ message: "Failed to update restricted clinicians" });
-  }
-};
+export const updatePracticeRestricted = saveRestricted(Practice, "practice", "Practice");
 
 /* ══════════════════════════════════════════════════════════════════
    CONTACT HISTORY  
@@ -2016,6 +2067,8 @@ export const sendMassEmail = async (req: Request, res: Response) => {
     const pixel      = `<img src="${apiBase}/api/clients/track/${trackingId}" width="1" height="1" style="display:none;"/>`;
 
     const recipientResults = [];
+    let sentCount = 0;
+    let failedCount = 0;
     for (const r of valid) {
       // Per-recipient personalization: resolve {{contactName}} with this recipient's
       // name. Other merge fields are already resolved at compose/render time; a
@@ -2033,9 +2086,13 @@ export const sendMassEmail = async (req: Request, res: Response) => {
           subject: safeSubject,
           html:    safeBody + pixel,
         });
-        recipientResults.push({ email: r.email, name: r.name || "", opened: false });
+        // Review F8: record the TRUE per-recipient send status (previously a failure
+        // was indistinguishable from a success).
+        recipientResults.push({ email: r.email, name: r.name || "", status: "sent", opened: false });
+        sentCount++;
       } catch (_) {
-        recipientResults.push({ email: r.email, name: r.name || "", opened: false });
+        recipientResults.push({ email: r.email, name: r.name || "", status: "failed", opened: false });
+        failedCount++;
       }
     }
 
@@ -2049,12 +2106,25 @@ export const sendMassEmail = async (req: Request, res: Response) => {
       time:         new Date().toTimeString().slice(0, 5),
       isMassEmail:  true,
       recipients:   recipientResults,
-      emailTracking: { sent: true, sentAt: new Date(), trackingId },
+      // Review F8: the aggregate must reflect reality — `sent` is true only if at least
+      // one recipient actually received it, and per-recipient granularity is kept via
+      // `recipients[].status` plus explicit sent/failed counts.
+      emailTracking: {
+        sent:           sentCount > 0,
+        sentAt:         sentCount > 0 ? new Date() : null,
+        sentCount,
+        failedCount,
+        recipientCount: recipientResults.length,
+        trackingId,
+      },
       // @ts-ignore
       createdBy:    req.user._id,
     });
 
-    return res.json({ message: `Email sent to ${recipientResults.length} recipient(s)` });
+    const message = failedCount
+      ? `Email sent to ${sentCount} recipient(s), ${failedCount} failed`
+      : `Email sent to ${sentCount} recipient(s)`;
+    return res.json({ message, sentCount, failedCount, recipientCount: recipientResults.length });
   } catch (err) {
     return res.status(500).json({ message: "Failed to send email" });
   }

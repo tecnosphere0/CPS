@@ -34,6 +34,7 @@ jobs:
 
     env:
       NODE_ENV: test
+      TZ: UTC
       DATABASE_URL: postgresql://cps:cps@localhost:5432/cps_test?schema=public
       TEST_DATABASE_URL: postgresql://cps:cps@localhost:5432/cps_test?schema=public
       PGSSLMODE: disable
@@ -59,6 +60,10 @@ jobs:
 
       - name: Type-check backend
         run: npx tsc --noEmit
+        working-directory: backend
+
+      - name: Apply database migrations
+        run: npx prisma migrate deploy
         working-directory: backend
 
       - name: Prepare test database schema

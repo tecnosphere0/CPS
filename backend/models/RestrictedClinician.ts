@@ -30,6 +30,11 @@ const RestrictedClinician = createModel({
     reason:       "",
     notes:        "",
 
+    // Provenance: "manual" = added via the M03 per-clinician endpoint;
+    // "client-management" = synced from an M02 PCN/Practice "Restricted" tab (CLN 12).
+    // The M02 sync only reconciles rows it owns, so it never lifts a manual M03 restriction.
+    source:       "manual",
+
     // Who added it + when (createdAt handled by createModel)
     addedBy:      null,
     addedAt:      null,

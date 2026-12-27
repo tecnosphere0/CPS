@@ -25,7 +25,7 @@ import { logAudit }              from "../middleware/auditLogger.js";
 import { recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
 import { normalizeId }           from "../lib/ids.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
-import { uploadBufferToStorage } from "../services/storageService.js";
+import { uploadBufferToStorage, isInternallyStoredUrl } from "../services/storageService.js";
 
 /* ─── helpers */
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
@@ -154,11 +154,17 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
 
     // Direct-to-Blob metadata-record path (CLN 04 large-file flow): the client uploaded the file
     // straight to object storage (above the ~4.5MB serverless body limit) and now records the
-    // returned URL here. Only accept an absolute http(s) URL and only when there is no multipart
-    // file — so the local/dev multipart path is completely unchanged (body.fileUrl is never sent there).
+    // returned URL here. Review (F3): only accept a fileUrl that points at a file WE stored
+    // (the object-store host under the blob driver, or our own /uploads mount) — an arbitrary
+    // external URL is rejected, so a document reference can never point off our storage. The
+    // local/dev multipart path is unchanged (body.fileUrl is never sent there).
     let blobMeta: { fileUrl: string; fileName: string } | null = null;
-    if (!fileMeta && typeof body.fileUrl === "string" && /^https?:\/\//i.test(body.fileUrl.trim())) {
-      blobMeta = { fileUrl: body.fileUrl.trim(), fileName: String(body.fileName || "").trim() || "document" };
+    if (!fileMeta && typeof body.fileUrl === "string" && body.fileUrl.trim()) {
+      const candidate = body.fileUrl.trim();
+      if (!isInternallyStoredUrl(candidate)) {
+        return res.status(400).json({ message: "fileUrl must reference an internally-stored file" });
+      }
+      blobMeta = { fileUrl: candidate, fileName: String(body.fileName || "").trim() || "document" };
     }
 
     // Review #1: a clinician may set only docName/docKey/notes on their own doc; the
@@ -203,9 +209,23 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
       docData.fileName    = existing.fileName;
       docData.storagePath = existing.storagePath;
       docData.bucket      = existing.bucket;
-      // Preserve the existing status (which may be "approved" via the approve endpoint);
-      // never accept an approval/rejection from the upsert body.
-      docData.status      = existing.status || "missing";
+      // Review (F2): changing the document's identity (docName/docKey) on an ALREADY-APPROVED
+      // record must reset the approval — otherwise a clinician could self-approve by renaming an
+      // approved doc into another required type. Re-review is required: status → "uploaded" (file
+      // still present) and approvedBy/approvedAt are cleared. Rejections are left intact (a rename
+      // must not silently clear a rejection).
+      const renamed =
+        (typeof body.docName !== "undefined" && String(body.docName) !== String(existing.docName || "")) ||
+        (typeof body.docKey  !== "undefined" && String(body.docKey)  !== String(existing.docKey  || ""));
+      if (renamed && existing.status === "approved") {
+        docData.status     = existing.fileUrl ? "uploaded" : "missing";
+        docData.approvedBy = null;
+        docData.approvedAt = null;
+      } else {
+        // Preserve the existing status (which may be "approved" via the approve endpoint);
+        // never accept an approval/rejection from the upsert body.
+        docData.status     = existing.status || "missing";
+      }
     } else {
       docData.status = "missing";
     }

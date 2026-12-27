@@ -223,4 +223,59 @@ export async function uploadBufferToStorage(
   };
 }
 
+/**
+ * F3/F4 (review) — guard against an arbitrary external fileUrl being recorded as an
+ * uploaded document. A recorded fileUrl is internal ONLY when it resolves under a base
+ * we control:
+ *  - local disk driver: our own /uploads mount (STORAGE_BASE_URL or http://localhost:PORT/uploads);
+ *  - object-store driver: the explicitly CONFIGURED store base (BLOB_PUBLIC_BASE_URL / STORAGE_BASE_URL).
+ *
+ * F4 hardening:
+ *  - Object store accepts ONLY the configured base. A bare host-suffix check
+ *    (…amazonaws.com / …blob.vercel-storage.com) would accept an ATTACKER-controlled
+ *    bucket, so with no configured base we cannot verify provenance and reject.
+ *  - URLs are normalised with the WHATWG URL parser before the prefix check so a path
+ *    traversal (…/uploads/../../etc/passwd) collapses and is rejected; any residual
+ *    encoded ".." is rejected too.
+ * Any other (arbitrary/external/traversal) URL returns false and must be rejected by callers.
+ */
+export function isInternallyStoredUrl(fileUrl: unknown): boolean {
+  if (typeof fileUrl !== "string" || !fileUrl.trim()) return false;
+  const url = fileUrl.trim();
+  const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
+
+  // True only when `candidate` resolves under `base` (origin + normalised path), with no traversal.
+  const isUnderBase = (candidate: string, base: string): boolean => {
+    const normBase = String(base || "").trim().replace(/\/+$/, "");
+    if (!normBase) return false; // no configured base → provenance cannot be verified
+    let parsed: URL;
+    try {
+      parsed = new URL(candidate);
+    } catch {
+      return false;
+    }
+    // origin + pathname drops query/hash and collapses ".." path segments (WHATWG normalisation).
+    const canonical = parsed.origin + parsed.pathname;
+    if (!canonical.startsWith(normBase + "/")) return false;
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(parsed.pathname);
+    } catch {
+      return false;
+    }
+    if (decodedPath.includes("..")) return false; // defuse percent-encoded traversal
+    return true;
+  };
+
+  if (driver === "blob" || driver === "vercel-blob" || driver === "s3") {
+    const base = String(process.env.BLOB_PUBLIC_BASE_URL || process.env.STORAGE_BASE_URL || "");
+    return isUnderBase(url, base);
+  }
+
+  // Local disk driver: accept ONLY our own uploads base, normalised (rejects path traversal).
+  const port = process.env.PORT || 5000;
+  const localBase = String(process.env.STORAGE_BASE_URL || `http://localhost:${port}/uploads`);
+  return isUnderBase(url, localBase);
+}
+
 export default storageService;

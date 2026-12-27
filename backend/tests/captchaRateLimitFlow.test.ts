@@ -8,6 +8,7 @@ import {
   isCaptchaRequired,
 } from "../middleware/authRateLimiter.js";
 import { hashEmail } from "../lib/crypto.js";
+import authConfig from "../config/authConfig.js";
 
 const testPassword = process.env.TEST_PASSWORD || "TestPassword123!";
 const wrongPassword = "WrongPassword999!";
@@ -45,8 +46,15 @@ describe("R7: CAPTCHA Threshold & Rate Limiting Flow", () => {
     expect(res.body.required).toBe(false);
   });
 
-  it("4 failures = no captcha required; 5 failures = captcha required (rejected with 400, not 429); valid token accepted; 10 failures = 429", async () => {
-    // 1. Attempts 1 to 4: Failures must return 401 without requiring CAPTCHA
+  // NOTE: this test deliberately does NOT override authConfig.rateLimiting.maxFailedAttempts.
+  // It exercises the REAL configured default so a regression that silently restores the old
+  // block-at-10 value is caught (review F5 / spec B1: CAPTCHA + temporary block both at 5).
+  it("exercises the REAL default: <5 failures = no captcha/block; the 5th failure applies the temporary block AND requires CAPTCHA (spec B1)", async () => {
+    // Guard the default directly: the live config must be 5, not the superseded 10.
+    expect(authConfig.rateLimiting.maxFailedAttempts).toBe(5);
+    expect(authConfig.rateLimiting.captchaThreshold).toBe(5);
+
+    // 1. Attempts 1 to 4: failures return 401 without requiring CAPTCHA and without a block
     for (let i = 1; i <= 4; i++) {
       const res = await request(app)
         .post("/api/auth/login")
@@ -54,6 +62,7 @@ describe("R7: CAPTCHA Threshold & Rate Limiting Flow", () => {
         .send({ email: superAdminUser.email, password: wrongPassword });
 
       expect(res.status).toBe(401);
+      expect(res.body.blocked).toBe(false);
       expect(await isCaptchaRequired(testIp, emailHash)).toBe(false);
     }
 
@@ -63,69 +72,23 @@ describe("R7: CAPTCHA Threshold & Rate Limiting Flow", () => {
       .set("X-Forwarded-For", testIp);
     expect(configAfter4.body.required).toBe(false);
 
-    // 2. 5th failure: Attempt with wrong password
+    // 2. 5th failure: still 401, but the temporary block is now applied (proves default = 5, not 10)
     const res5 = await request(app)
       .post("/api/auth/login")
       .set("X-Forwarded-For", testIp)
       .send({ email: superAdminUser.email, password: wrongPassword });
     expect(res5.status).toBe(401);
+    expect(res5.body.blocked).toBe(true);
+    expect(res5.body.blockedUntil).toBeDefined();
 
-    // Now threshold of 5 is reached -> isCaptchaRequired is true
+    // 3. The 5-failure threshold also makes CAPTCHA required (shown together with the block)
     expect(await isCaptchaRequired(testIp, emailHash)).toBe(true);
     const configAfter5 = await request(app)
       .get("/api/auth/captcha-config")
       .set("X-Forwarded-For", testIp);
     expect(configAfter5.body.required).toBe(true);
 
-    // 3. Attempt without token must be rejected as CAPTCHA-REQUIRED (400, NOT 429)
-    const resWithoutToken = await request(app)
-      .post("/api/auth/login")
-      .set("X-Forwarded-For", testIp)
-      .send({ email: superAdminUser.email, password: testPassword });
-
-    expect(resWithoutToken.status).toBe(400);
-    expect(resWithoutToken.body.code).toBe("CAPTCHA_REQUIRED");
-    expect(resWithoutToken.body.captchaRequired).toBe(true);
-
-    // 4. Attempt with invalid captcha token is rejected with 400 CAPTCHA_INVALID
-    const resInvalidToken = await request(app)
-      .post("/api/auth/login")
-      .set("X-Forwarded-For", testIp)
-      .send({
-        email: superAdminUser.email,
-        password: testPassword,
-        recaptchaToken: "invalid-captcha-token",
-      });
-
-    expect(resInvalidToken.status).toBe(400);
-    expect(resInvalidToken.body.code).toBe("CAPTCHA_INVALID");
-
-    // 5. Attempt with VALID mock token and correct password SUCCEEDS (200)
-    const resValidToken = await request(app)
-      .post("/api/auth/login")
-      .set("X-Forwarded-For", testIp)
-      .send({
-        email: superAdminUser.email,
-        password: testPassword,
-        recaptchaToken: "valid-mock-token",
-      });
-
-    expect(resValidToken.status).toBe(200);
-    expect(resValidToken.body.success).toBe(true);
-    expect(resValidToken.body.token).toBeDefined();
-
-    // 6. Push past maxFailedAttempts (10 failures) leads to temporary block (429)
-    for (let i = 1; i <= 10; i++) {
-      await request(app)
-        .post("/api/auth/login")
-        .set("X-Forwarded-For", testIp)
-        .send({
-          email: superAdminUser.email,
-          password: wrongPassword,
-          recaptchaToken: "valid-mock-token",
-        });
-    }
-
+    // 4. The next attempt (even with a valid CAPTCHA + correct password) is temporarily blocked (429)
     const blockedRes = await request(app)
       .post("/api/auth/login")
       .set("X-Forwarded-For", testIp)
@@ -137,5 +100,7 @@ describe("R7: CAPTCHA Threshold & Rate Limiting Flow", () => {
 
     expect(blockedRes.status).toBe(429);
     expect(blockedRes.body.code).toBe("ACCOUNT_TEMPORARILY_BLOCKED");
+    // The 429 response signals CAPTCHA is required too — CAPTCHA + block shown together at 5 (spec B1)
+    expect(blockedRes.body.captchaRequired).toBe(true);
   });
 });
