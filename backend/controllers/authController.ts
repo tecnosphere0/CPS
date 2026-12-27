@@ -841,6 +841,8 @@ export const exportUserData = async (req: Request, res: Response) => {
     let timesheets: any[] = [];
     let leaves: any[] = [];
     let complianceDocs: any[] = [];
+    let supervisions: any[] = [];
+    let cppe: any = null;
 
     // 1. Clinician Profile with explicit DSAR allowlist (AUTH 12 / Review #14)
     try {
@@ -908,6 +910,31 @@ export const exportUserData = async (req: Request, res: Response) => {
         );
         complianceDocs = compRes.rows || [];
       } catch (_) {}
+
+      // 6. Supervision and CPPE (TRN 01, 05, 09). Left out: clinical cases, which describe patients, the
+      //    ids of other users, and internal storage paths.
+      try {
+        const supRes = await query(
+          `SELECT id, scheduled_date::text AS scheduled_date, type, status, status_reason, rag_status, notes,
+                  legacy_fields->'actionItems' AS action_items, reflection_status,
+                  reflection_shared_on::text AS reflection_shared_on, reflection_text, reflection_submitted_at,
+                  reflection_doc_name, created_at
+           FROM supervisions WHERE clinician_id = $1::uuid ORDER BY scheduled_date LIMIT 500`,
+          [clinicianId]
+        );
+        supervisions = supRes.rows || [];
+      } catch (_) {}
+      try {
+        const cppeRes = await query(
+          `SELECT enrolled, exempt, completed, exempt_reason, start_date::text AS start_date, max_days,
+                  course_months, days_used_before, legacy_fields->>'enrolledAt' AS enrolled_at,
+                  legacy_fields->>'completedAt' AS completed_at, legacy_fields->'progressPct' AS progress_pct,
+                  legacy_fields->'modules' AS modules, legacy_fields->>'notes' AS notes
+           FROM cppe_records WHERE clinician_id = $1::uuid`,
+          [clinicianId]
+        );
+        cppe = cppeRes.rows[0] || null;
+      } catch (_) {}
     }
 
     // Also gather audit logs from app_records where they were actor or target
@@ -941,6 +968,8 @@ export const exportUserData = async (req: Request, res: Response) => {
       timesheets,
       leaves,
       complianceDocuments: complianceDocs,
+      supervisions,
+      cppe,
       auditHistory: existing.auditLogs,
       activityTrail: activityLogs,
     };
