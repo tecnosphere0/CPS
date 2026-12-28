@@ -4,6 +4,8 @@
  */
 import { Request } from "express";
 import { query } from "../config/db.js";
+import { REFLECTION_DAYS } from "../config/trainingConfig.js";
+import { ukDay } from "./clinicianCompliance.js";
 import { clinicianFor, maySeeContent, pick, roleOf, userIdOf } from "./trainingAccess.js";
 import { auditChange, refusal, toApi } from "./trainingStore.js";
 
@@ -14,7 +16,7 @@ export const REFLECTION_TYPES = ["remote", "reflection_incident"];
 export const RAG_OF_STATUS: Record<string, string | null> = { booked: "amber", attended: "green", missed: "red", cancelled: null };
 
 export interface SessionFilter {
-  clinician?: string; supervisor?: string; type?: string; status?: string; rag?: string; from?: string; to?: string;
+  clinician?: string; supervisor?: string; type?: string; status?: string; rag?: string; reflection?: string; from?: string; to?: string;
   limit?: number; offset?: number;
 }
 
@@ -35,6 +37,17 @@ export function mustBeSession(row: any): void {
   if (row.empty_month) throw refusal(409, "There was no session in this month. If there was one, add it with its date");
 }
 
+/**
+ * TRN 05: a reflection that is asked for, not submitted, and shared this many days before `today` or earlier. A session
+ * that was missed or cancelled has no deadline, and neither has one whose original was never shared.
+ */
+export const REFLECTION_OPEN = (today: string, days: number) => `(
+  s.reflection_status IN ('pending','in_progress','overdue') AND s.reflection_shared_on <= ${today} - ${days} AND COALESCE(s.status, '') NOT IN ('missed','cancelled'))`;
+/** The status today: overdue from the 7th day, also before the daily job has stored it. */
+const REFLECTION_STATUS = (today: string) => `CASE WHEN ${REFLECTION_OPEN(today, REFLECTION_DAYS)} THEN 'overdue'
+  WHEN s.reflection_status = 'overdue' AND s.status IN ('missed','cancelled') THEN CASE WHEN s.reflection_text ~ '\\S' THEN 'in_progress' ELSE 'pending' END
+  ELSE s.reflection_status END`;
+
 /** What a list must not load: it can hold clinical cases, and opening it is logged. */
 const CONTENT_COLUMNS = `'{notes,reflection_text,legacy_fields}'::text[]`;
 
@@ -43,7 +56,9 @@ const FROM = `
   JOIN clinicians c ON c.id = s.clinician_id
   LEFT JOIN app_records a ON a.model = 'Clinician' AND a.id = s.clinician_id::text
   LEFT JOIN users u ON u.id = s.supervisor_id`;
-const ROW = `jsonb_build_object(
+const ROW = (today: string) => `jsonb_build_object(
+    'reflection_status', ${REFLECTION_STATUS(today)},
+    'reflection_overdue_on', s.reflection_shared_on + ${REFLECTION_DAYS},
     'clinician_name', COALESCE(a.data->>'fullName', c.full_name),
     'supervisor_name', COALESCE(u.full_name, CASE WHEN jsonb_typeof(s.legacy_fields->'supervisor') = 'string' THEN s.legacy_fields->>'supervisor' END),
     'empty_month', to_char(s.empty_month, 'YYYY-MM'),
@@ -56,38 +71,42 @@ export const OPS_LEAD = `COALESCE(a.data#>>'{opsLead,_id}', a.data->>'opsLead')`
 
 /** Sessions, the latest first. An ops_manager gets those of their own staff. */
 export async function listSessions(filter: SessionFilter, user: any): Promise<{ sessions: any[]; total: number }> {
-  const params: any[] = [];
+  const params: any[] = [ukDay()];
   const where: string[] = [STANDS];
+  // workforce does not see the reflections, so it cannot search on them either.
+  if (filter.reflection && roleOf(user) === "workforce") throw refusal(403, "Access denied");
   const add = (condition: string, value: any) => { if (value) where.push(condition.replace("?", () => `$${params.push(value)}`)); };
   add("s.clinician_id = ?", filter.clinician);
   add("s.supervisor_id = ?", filter.supervisor);
   add("s.type = ?", filter.type);
   add("s.status = ?", filter.status);
   add("s.rag_status = ?", filter.rag);
+  add(`${REFLECTION_STATUS("$1::date")} = ?`, filter.reflection);
   add(`${DAY} >= ?`, filter.from);
   add(`${DAY} <= ?`, filter.to);
   if (roleOf(user) === "ops_manager") add(`${OPS_LEAD} = ?`, userIdOf(user));
   const matching = `${FROM} WHERE ${where.join(" AND ")}`;
   const [rows, count] = await Promise.all([
     query(
-      `SELECT to_jsonb(s) - ${CONTENT_COLUMNS} || ${ROW} AS row ${matching}
+      `SELECT to_jsonb(s) - ${CONTENT_COLUMNS} || ${ROW("$1::date")} AS row ${matching}
         ORDER BY ${DAY} DESC NULLS LAST, s.created_at DESC, s.id
         LIMIT ${filter.limit ?? "NULL"} OFFSET ${filter.offset ?? 0}`, params),
-    query(`SELECT count(*)::int AS n ${matching}`, params),
+    // $1 is named here because not every condition uses it, and a parameter without a type is refused.
+    query(`SELECT count(*)::int AS n ${matching} AND $1::date IS NOT NULL`, params),
   ]);
   return { sessions: rows.rows.map((r: any) => sessionView(r.row, user)), total: count.rows[0].n };
 }
 
 /** The session, if this user may see it, with its content. What goes out is decided by sessionView and sessionContent. */
 export async function sessionFor(req: Request, sessionId: string): Promise<any> {
-  const { rows } = await query(`SELECT to_jsonb(s) || ${ROW} AS row ${FROM} WHERE s.id = $1`, [sessionId]);
+  const { rows } = await query(`SELECT to_jsonb(s) || ${ROW("$2::date")} AS row ${FROM} WHERE s.id = $1`, [sessionId, ukDay()]);
   if (!rows[0]) throw refusal(404, "Session not found");
   await clinicianFor(req, rows[0].row.clinician_id);
   return rows[0].row;
 }
 
 const WORKFORCE_FIELDS = ["_id", "clinicianId", "clinicianName", "supervisorId", "supervisorName", "scheduledDate", "emptyMonth", "type", "status", "ragStatus", "ragManual"];
-const OPS_FIELDS = [...WORKFORCE_FIELDS, "statusReason", "reflectionStatus", "reflectionSharedOn"];
+const OPS_FIELDS = [...WORKFORCE_FIELDS, "statusReason", "reflectionStatus", "reflectionSharedOn", "reflectionOverdueOn"];
 const FULL_FIELDS = [...OPS_FIELDS, "reflectionSubmittedAt", "hasNotes", "hasForm", "formCompletedAt", "hasOriginal", "createdAt", "updatedAt"];
 
 /** A session without its content: no notes, no action items and no reflection for anyone. */

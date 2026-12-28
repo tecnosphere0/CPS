@@ -1,6 +1,6 @@
 /**
- * lib/supervisionStatus.ts: a clinician's supervision status (TRN 01), and the months that ended without a session
- * (TRN 01, TRN 08).
+ * lib/supervisionStatus.ts: a clinician's supervision status (TRN 01), the months that ended without a session
+ * (TRN 01, TRN 08), and the reflections that are overdue (TRN 05).
  *
  * A clinician's colour comes from what a person recorded, never from a date alone (TRN 02):
  *   attended   green
@@ -15,11 +15,12 @@
  */
 import { Request } from "express";
 import { query } from "../config/db.js";
+import { REFLECTION_DAYS } from "../config/trainingConfig.js";
 import Clinician from "../models/Clinician.js";
 import { isCurrentClinician, ukDay } from "./clinicianCompliance.js";
 import { isOwnStaff } from "./complianceAccess.js";
 import { leaveModule } from "./leaveModule.js";
-import { DAY, IN_SERVICE, NO_SESSION, RAG_OF_STATUS, STANDS } from "./supervisions.js";
+import { DAY, IN_SERVICE, NO_SESSION, RAG_OF_STATUS, REFLECTION_OPEN, STANDS } from "./supervisions.js";
 import { ensureClinicianRow } from "./syncClinicianStub.js";
 import { isUuid } from "./tableStore.js";
 import { roleOf } from "./trainingAccess.js";
@@ -68,7 +69,7 @@ export function lastEndedMonth(today: string): { from: string; to: string } {
 
 /**
  * Marks the month that ended last as missed for each clinician who had no session in it. The daily job calls this;
- * a second call finds nothing left to mark. Nobody is told here: the alert is TRN 14.
+ * a second call finds nothing left to mark. Nobody is told here: lib/trainingNotices.ts sends the alert (TRN 14).
  *
  * PROVISIONAL, because the documents do not say it (all of it leans away from a red that is not deserved):
  *   - only a clinician who was in service for the whole month; without a start date they are taken to have been, except
@@ -105,4 +106,19 @@ export async function recordEmptyMonths(req: Request, today: string = ukDay()): 
     });
   }
   return { month: from.slice(0, 7), marked, leaveChecked: onLeave !== null };
+}
+
+/** TRN 05: stores "overdue" from day 7. The screens already show it without this; here it gets its audit entry. */
+export async function markOverdueReflections(req: Request, today: string = ukDay()): Promise<number> {
+  const { rows } = await query(
+    `WITH late AS (SELECT s.id, s.reflection_status FROM supervisions s WHERE s.reflection_status <> 'overdue' AND ${REFLECTION_OPEN("$1::date", REFLECTION_DAYS)} FOR UPDATE)
+     UPDATE supervisions t SET reflection_status = 'overdue', updated_at = now() FROM late WHERE t.id = late.id
+     RETURNING t.id, t.clinician_id, late.reflection_status AS earlier, t.reflection_shared_on::text AS shared_on`, [today]);
+  for (const row of rows) {
+    await auditChange(req, "MARK_REFLECTION_OVERDUE", "Supervision", {
+      id: row.id, clinicianId: row.clinician_id, detail: `System: reflection not submitted within ${REFLECTION_DAYS} days`,
+      before: { reflection_status: row.earlier }, after: { reflection_status: "overdue", reflection_shared_on: row.shared_on },
+    });
+  }
+  return rows.length;
 }

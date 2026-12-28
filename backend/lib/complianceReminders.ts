@@ -89,26 +89,26 @@ export async function dueReminders(audience: Audience, now = Date.now()): Promis
 
 /** What happened to the emails of one kind. `noRecipient`: there is nobody with an email address to send it to. */
 export interface SendCount { sent: number; failed: number; noRecipient: number }
-const newCount = (): SendCount => ({ sent: 0, failed: 0, noRecipient: 0 });
+export const newCount = (): SendCount => ({ sent: 0, failed: 0, noRecipient: 0 });
 
 /**
  * Sends one email at most once. It is recorded before it is sent, so two runs at the same time do not both send it,
- * and the record is taken away again when sending fails, so the next run tries again.
+ * and the record is taken away again when sending fails, so the next run tries again. `failures` can be shared by
+ * several kinds of email.
  */
-function sender(count: SendCount) {
-  let failuresInARow = 0;
+export function sender(count: SendCount, failures = { inARow: 0 }) {
   return async (record: () => Promise<boolean>, undo: () => Promise<any>, send: () => Promise<any>): Promise<void> => {
-    if (failuresInARow >= MAX_FAILURES_IN_A_ROW) { count.failed++; return; }
+    if (failures.inARow >= MAX_FAILURES_IN_A_ROW) { count.failed++; return; }
     if (!(await record())) return;
     try {
       await send();
       count.sent++;
-      failuresInARow = 0;
+      failures.inARow = 0;
     } catch (err: any) {
       await undo();
       count.failed++;
-      failuresInARow++;
-      console.error("[compliance] an email of the daily job could not be sent:", err.message);
+      failures.inARow++;
+      console.error("[notices] an email could not be sent:", err.message);
     }
   };
 }

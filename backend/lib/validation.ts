@@ -695,6 +695,7 @@ export const sessionRagSchema = z.strictObject({ ragStatus, reason: filled("A re
 export const reflectionSchema = z.strictObject({ text: longText.optional(), submit: flag.default(false) });
 export const sessionListQuerySchema = z.object({
   clinician: uuidParam.optional(), supervisor: uuidParam.optional(), type: sessionType.optional(), status: sessionStatus.optional(), rag: ragStatus.optional(),
+  reflection: z.enum(["pending", "in_progress", "completed", "overdue"]).optional(),
   from: day.optional(), to: day.optional(),
   limit: z.coerce.number().int().min(1).max(500).default(200), offset: z.coerce.number().int().min(0).default(0),
 });

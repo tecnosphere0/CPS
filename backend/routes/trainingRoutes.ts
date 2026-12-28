@@ -57,13 +57,15 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *       403: { description: Role not allowed }
  * /api/v1/training/cron/daily:
  *   post:
- *     summary: The daily job (CRON_SECRET), also as GET for the scheduler
+ *     summary: The daily job (CRON_SECRET), also as GET for the scheduler, which does nothing before 06:00 UK time
  *     description: >
  *       The month that ended last becomes red, with an entry in the missed log, for each clinician who was in service all
- *       month and had no session in it. Running it again adds nothing.
+ *       month and had no session in it. A reflection becomes overdue on day 7. Then the reminders to clinicians and the
+ *       alerts of TRN 14 go out by email. Running it again on the same day changes and sends nothing.
+ *       `leaveChecked: false` means that nobody was left out for leave, because Module 08 is not there yet.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ success, emptyMonths: { month, marked, leaveChecked } }" }
+ *       200: { description: "{ success, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, left } } } }, or { success, skipped }" }
  *       401: { description: The secret is missing or wrong }
  */
 router.get("/supervision-tracker", ...status, getTracker);
@@ -86,6 +88,7 @@ router.post("/cron/daily", dailyTrainingJob);
  *       - { in: query, name: type, schema: { type: string, enum: [monthly, remote, reflection_incident] } }
  *       - { in: query, name: status, schema: { type: string, enum: [booked, attended, missed, cancelled] } }
  *       - { in: query, name: rag, schema: { type: string, enum: [red, amber, green] } }
+ *       - { in: query, name: reflection, description: Not for workforce, schema: { type: string, enum: [pending, in_progress, completed, overdue] } }
  *       - { in: query, name: from, schema: { type: string, format: date } }
  *       - { in: query, name: to, schema: { type: string, format: date } }
  *       - { in: query, name: limit, schema: { type: integer, default: 200, maximum: 500 } }
@@ -398,10 +401,12 @@ router.put("/clinicians/:id/cppe", ...managers, ids("id"), validateBody(updateCp
  *       200: { description: "{ alerts }" }
  *   post:
  *     summary: Create an alert for every current clinician (super_admin, compliance_training)
- *     description: multipart/form-data with `title`, `alertDate` and the document in `file`.
+ *     description: >
+ *       multipart/form-data with `title`, `alertDate` and the document in `file`. Each clinician gets an email; what could
+ *       not be sent goes with the daily job. `emailed` is null when the emails could not be prepared.
  *     tags: [Training]
  *     responses:
- *       201: { description: "{ alert }" }
+ *       201: { description: "{ alert, emailed: { sent, failed, noRecipient, left } }" }
  * /api/v1/training/mhra-alerts/{alertId}:
  *   put:
  *     summary: Correct the title or the date (super_admin, compliance_training)
@@ -453,10 +458,10 @@ router.post("/mhra-alerts/:alertId/file-link", ...contentOrOwn, ids("alertId"), 
  *       200: { description: "{ resources }" }
  *   post:
  *     summary: Add a resource (super_admin, compliance_training)
- *     description: multipart/form-data with `title`, `category` and `file`.
+ *     description: multipart/form-data with `title`, `category` and `file`. Each clinician gets an email, as for an MHRA alert.
  *     tags: [Training]
  *     responses:
- *       201: { description: "{ resource }" }
+ *       201: { description: "{ resource, emailed: { sent, failed, noRecipient, left } }" }
  * /api/v1/training/resources/{resourceId}:
  *   put:
  *     summary: Change the title or the category (super_admin, compliance_training)

@@ -4,7 +4,7 @@
  */
 import { Request } from "express";
 import { query } from "../config/db.js";
-import { ukDay } from "../lib/clinicianCompliance.js";
+import { ukDay, ukHour } from "../lib/clinicianCompliance.js";
 import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
 import { clinicianFor, maySeeContent, roleOf, userIdOf } from "../lib/trainingAccess.js";
 import { REFERRED_TO, changeOne, deleteOne, handle, insertOne, now, readOne, refusal, toApi, unless } from "../lib/trainingStore.js";
@@ -12,7 +12,9 @@ import {
   DAY, OPS_LEAD, RAG_OF_STATUS, REFLECTION_TYPES, STANDS, auditSession, listSessions, logOpening, mustBeSession, reflectionOf, sessionContent,
   sessionFor, sessionView,
 } from "../lib/supervisions.js";
-import { recordEmptyMonths, supervisionTracker } from "../lib/supervisionStatus.js";
+import { markOverdueReflections, recordEmptyMonths, supervisionTracker } from "../lib/supervisionStatus.js";
+import { sendTrainingNotices } from "../lib/trainingNotices.js";
+import { TRAINING_JOB_HOUR } from "../config/trainingConfig.js";
 import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 import { removeFile, withStoredFile } from "../lib/trainingFiles.js";
 import { auditChange } from "../lib/trainingStore.js";
@@ -53,11 +55,22 @@ export const getTracker = handle(async (req, res) => {
   res.json({ clinicians, total: clinicians.length });
 });
 
-/** The daily job (CRON_SECRET): the month that ended last is red for a clinician who had no session in it. Safe to run again. */
+/**
+ * The daily job (CRON_SECRET), at 06:00 UK time: the month that ended last is red for a clinician who had no session in
+ * it (TRN 01), a reflection is overdue on day 7 (TRN 05), and the reminders and alerts go out (TRN 14). Running it again
+ * on the same day changes and sends nothing.
+ *
+ * The scheduler (GET) counts in UTC and calls at 05:00 and at 06:00, as for the job of Module 06; a call before 06:00 UK
+ * time does nothing. A POST, by hand, runs at any time.
+ */
 export const dailyTrainingJob = handle(async (req, res) => {
   const expected = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
   if (!safeEqualSecret(req.headers.authorization, expected)) throw refusal(401, "Unauthorized");
-  res.json({ success: true, emptyMonths: await recordEmptyMonths(req) });
+  const now = Date.now();
+  if (req.method === "GET" && ukHour(now) < TRAINING_JOB_HOUR) return res.json({ success: true, skipped: `Runs from 0${TRAINING_JOB_HOUR}:00 UK time` });
+  const emptyMonths = await recordEmptyMonths(req, ukDay(now));
+  const reflectionsOverdue = await markOverdueReflections(req, ukDay(now));
+  res.json({ success: true, emptyMonths, reflectionsOverdue, notices: await sendTrainingNotices(now) });
 });
 
 /** GET /supervisions */
@@ -107,7 +120,9 @@ export const updateSession = handle(async (req, res) => {
   if (supervisorId) await checkSupervisor(supervisorId);
   if (type && type !== "monthly" && session.has_form) throw refusal(409, "This session has a monthly form, so its type stays monthly");
   const asksForReflection = REFLECTION_TYPES.includes(type);
-  const unasked = type && !asksForReflection && session.reflection_status === "pending" && !session.reflection_submitted_at;
+  // Nothing is written yet, so the question can be taken back, also after its deadline.
+  const unasked = type && !asksForReflection && ["pending", "overdue"].includes(session.reflection_status)
+    && !session.reflection_submitted_at && !session.reflection_text && !session.reflection_doc_name;
   const changed = await changeOne({
     table: "supervisions", where: "t.id = $1", params: [sessionId],
     set: {
@@ -115,7 +130,8 @@ export const updateSession = handle(async (req, res) => {
       ...(type !== undefined && { type }),
       ...(supervisorId !== undefined && { supervisor_id: supervisorId }),
       ...(notes !== undefined && { notes }),
-      ...(asksForReflection && !session.reflection_status && { reflection_status: "pending" }),
+      // The clinician can already open an original that is there, so their 7 days start now.
+      ...(asksForReflection && !session.reflection_status && { reflection_status: "pending", ...(session.has_original && { reflection_shared_on: ukDay() }) }),
       ...(unasked && { reflection_status: null, reflection_shared_on: null }),
       updated_at: now(),
     },

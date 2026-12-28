@@ -178,7 +178,7 @@ export default { welcomePackTemplate, mobilisationPlanTemplate };
 /** A compliance document was rejected (CMP 02): which one, why, and where to upload it again. */
 /* ── Compliance (Module 06) ── */
 
-const longDate = (day: string | null): string =>
+export const longDate = (day: string | null): string =>
   day ? new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : "";
 
 /** "expires in 14 days", "expired yesterday". */
@@ -269,6 +269,22 @@ export const complianceSummaryTemplate = (ctx: {
   `);
   const text = `Dear ${ctx.fullName || "colleague"},\n\n${figures.map(([label, value]) => `${label}: ${value}\n`).join("")}${lists.map(listText).join("")}\n${ctx.listUrl}\n`;
   return { subject: "Weekly compliance summary", html, text };
+};
+
+/** Training and supervision (Module 07): one or more records of the same kind. The subject has no name: it is kept in the audit log. */
+export const trainingNoticeTemplate = (ctx: { fullName?: string; subject: string; intro: string; lines: string[]; note?: string; url: string }): EmailResult => {
+  const { subject, intro, note = "" } = ctx;
+  const more = ctx.lines.length > SUMMARY_LINES ? `and ${ctx.lines.length - SUMMARY_LINES} more` : "";
+  const lines = [...ctx.lines.slice(0, SUMMARY_LINES), more].filter(Boolean);
+  const html = wrap(subject, `
+    <p>Dear ${escape(ctx.fullName) || "colleague"},</p>
+    <p>${escape(intro)}</p>
+    <ul style="padding-left:18px;margin:0 0 18px;">${lines.map((line) => `<li>${escape(line)}</li>`).join("")}</ul>
+    ${note && `<p>${escape(note)}</p>`}
+    <p><a href="${escape(ctx.url)}">Open the intranet</a>.</p>
+  `);
+  const text = `Dear ${ctx.fullName || "colleague"},\n\n${intro}\n${lines.map((line) => `- ${line}\n`).join("")}${note && `\n${note}\n`}\n${ctx.url}\n`;
+  return { subject, html, text };
 };
 
 export const complianceRejectedTemplate = (ctx: { fullName?: string; document: string; reason: string; portalUrl: string }): EmailResult => {

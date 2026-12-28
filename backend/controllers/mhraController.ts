@@ -1,6 +1,7 @@
 /**
- * controllers/mhraController.ts: MHRA alerts and who has acknowledged them (TRN 06). The e-mail to each clinician
- * and the message to surgeries belong to step 4 of the plan.
+ * controllers/mhraController.ts: MHRA alerts and who has acknowledged them (TRN 06). To act on an alert is to
+ * acknowledge it, and each clinician does that for themselves. The reminders are in lib/trainingNotices.ts. The message to
+ * surgeries is one of Module 02, which has no "MHRA alert" type yet.
  */
 import { query } from "../config/db.js";
 import Clinician from "../models/Clinician.js";
@@ -10,6 +11,7 @@ import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
 import { roleOf, userIdOf } from "../lib/trainingAccess.js";
 import { auditChange, changeOne, deleteOne, handle, now, readOne, refusal, toApi } from "../lib/trainingStore.js";
 import { removeFile, withStoredFile } from "../lib/trainingFiles.js";
+import { sendAtOnce } from "../lib/trainingNotices.js";
 
 /** GET /mhra-alerts: with the counts for staff; for a clinician the alerts that were sent to them. */
 export const listAlerts = handle(async (req, res) => {
@@ -29,7 +31,7 @@ export const listAlerts = handle(async (req, res) => {
   res.json({ alerts: rows.map((r: any) => toApi(r.row)) });
 });
 
-/** POST /mhra-alerts: the alert, its document, and one row for each current clinician. */
+/** POST /mhra-alerts: the alert, its document, one row for each current clinician, and the email to each of them. */
 export const createAlert = handle(async (req, res) => {
   const { title, alertDate } = req.body;
   const today = ukDay();
@@ -46,7 +48,7 @@ export const createAlert = handle(async (req, res) => {
     return rows[0].row;
   });
   await auditChange(req, "CREATE_MHRA_ALERT", "MhraAlert", { id: row.id, detail: `MHRA alert "${title}" created for ${row.sent_to} clinicians`, after: row });
-  res.status(201).json({ alert: toApi(row) });
+  res.status(201).json({ alert: toApi(row), emailed: await sendAtOnce("mhra_alert") });
 });
 
 /** PUT /mhra-alerts/:alertId: a correction of the title or the date. */

@@ -1,11 +1,12 @@
 /**
  * controllers/resourceController.ts: the resources library (TRN 07): SOPs, clinical guides and training materials
- * in categories. Replacing a file adds a version; the earlier ones stay. The notice to clinicians belongs to step 4.
+ * in categories. Replacing a file adds a version; the earlier ones stay. A new resource is emailed to every clinician.
  */
 import { query } from "../config/db.js";
 import { userIdOf } from "../lib/trainingAccess.js";
 import { auditChange, changeOne, deleteOne, handle, now, refusal, toApi } from "../lib/trainingStore.js";
 import { removeFile, withStoredFile, type StoredFile } from "../lib/trainingFiles.js";
+import { sendAtOnce } from "../lib/trainingNotices.js";
 
 /** The resource with its versions, the current one first. */
 const SELECT = `
@@ -33,7 +34,7 @@ export const createResource = handle(async (req, res) => {
      SELECT to_jsonb(resource) || jsonb_build_object('version', file.version, 'file_name', file.file_name) AS row FROM resource, file`,
     [title, category, ...fileValues(file, req)])).rows[0].row);
   await auditChange(req, "CREATE_RESOURCE", "Resource", { id: row.id, detail: `Resource "${title}" added`, after: row });
-  res.status(201).json({ resource: await resourceReply(row.id) });
+  res.status(201).json({ resource: await resourceReply(row.id), emailed: await sendAtOnce("new_resource") });
 });
 
 export const updateResource = handle(async (req, res) => {
