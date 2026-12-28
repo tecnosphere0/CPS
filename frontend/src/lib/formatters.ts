@@ -16,6 +16,10 @@ export const fmtDate = (d: string | Date | null | undefined): string => {
   }
 };
 
+/** The moment something happened, as the day and time in the UK. */
+export const fmtTimestamp = (at: string | null | undefined): string =>
+  at ? new Date(at).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }) : "—";
+
 export const fmtDateInput = (d: string | Date | null | undefined): string => {
   if (!d) return "";
   try {

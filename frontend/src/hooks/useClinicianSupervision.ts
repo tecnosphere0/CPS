@@ -23,7 +23,7 @@ export const useSupervisionSession = (clinicianId: string, sessionId: string | n
 
 export const useSupervisors = (enabled: boolean): UseQueryResult<{ _id: string; name: string }[], Error> =>
   useQuery({
-    queryKey: ["training", "supervisors"],
+    queryKey: QK.TRAINING("supervisors"),
     queryFn:  () => clinicianService.getSupervisors().then((r) => r.data.supervisors),
     enabled,
   });
@@ -33,7 +33,10 @@ function useSessionChange<T>(clinicianId: string, change: (input: T) => Promise<
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: T) => change(input).then((r) => r.data),
-    onSuccess:  () => qc.invalidateQueries({ queryKey: QK.CLINICIAN_SUPERVISION(clinicianId) }),
+    onSuccess:  () => {
+      qc.invalidateQueries({ queryKey: QK.TRAINING() });
+      return qc.invalidateQueries({ queryKey: QK.CLINICIAN_SUPERVISION(clinicianId) });
+    },
   });
 }
 
@@ -46,6 +49,6 @@ export const useSetSessionStatus = (clinicianId: string) =>
 export const useSetSessionRag = (clinicianId: string) =>
   useSessionChange<{ sessionId: string; data: Fields }>(clinicianId, ({ sessionId, data }) => clinicianService.setSupervisionRag(sessionId, data));
 export const useSaveReflection = (clinicianId: string) =>
-  useSessionChange<{ sessionId: string; text: string; submit: boolean }>(clinicianId, ({ sessionId, ...data }) => clinicianService.saveReflection(sessionId, data));
+  useSessionChange<{ sessionId: string; text: string; submit: boolean; file?: File | null }>(clinicianId, ({ sessionId, ...data }) => clinicianService.saveReflection(sessionId, data));
 export const useDeleteSession = (clinicianId: string) =>
   useSessionChange<string>(clinicianId, (sessionId) => clinicianService.deleteSupervision(sessionId));

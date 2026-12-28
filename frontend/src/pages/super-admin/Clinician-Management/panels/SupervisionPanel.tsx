@@ -1,22 +1,23 @@
 import React, { useState } from "react";
-import { Users, Plus, Trash2, Check } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Users, Plus, Trash2, Check, FileText } from "lucide-react";
 import { toast } from "sonner";
 import {
-  useAddSession, useClinicianSupervision, useDeleteSession, useSetSessionRag, useSetSessionStatus, useSupervisionSession, useSupervisors, useUpdateSession,
+  useAddSession, useClinicianSupervision, useDeleteSession, useSetSessionStatus, useSupervisionSession, useSupervisors, useUpdateSession,
 } from "../../../../hooks/useClinicianSupervision";
 import { clinicianService } from "../../../../services/api";
-import { Btn, FormField, Spinner, RagBadge } from "./shared";
+import { Btn, FormField, Spinner } from "./shared";
 import { ModalShell } from "../../../../components/ui/ModalShell";
 import SessionContent from "../../../../components/clinician/SessionContent";
+import SessionChoiceModal, { type SessionChoice } from "../../../../components/training/SessionChoiceModal";
+import { attempt, Flag, Rag } from "../../../../components/training/parts";
 import { useConfirm } from "../../../../contexts/ConfirmContext";
 import {
-  RAG_COLOURS, SESSION_TYPES, reflectionLabel, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel, statusesFor, trainingAccess,
+  SESSION_TYPES, calendarContradicts, calendarNote, reflectionLabel, refusalText, sessionPath, sessionStatusLabel, sessionTitle, sessionTypeLabel, trainingAccess,
 } from "../../../../config/training";
 
 interface ActionItem { text: string; dueDate?: string | null; done?: boolean }
 interface SessionForm { _id?: string; scheduledDate: string; type: string; supervisorId: string; notes: string; actionItems: ActionItem[] }
-/** "Mark as" and "Change RAG": one choice and a reason. */
-interface Choice { kind: "status" | "rag"; sessionId: string; value: string; reason: string }
 
 interface SupervisionPanelProps {
   clinicianId: string;
@@ -24,8 +25,6 @@ interface SupervisionPanelProps {
   /** The supervisor on Tab 1. */
   supervisorId?: string;
 }
-
-const needsReason = ({ kind, value }: Choice) => kind === "rag" || ["missed", "cancelled"].includes(value);
 
 export default function SupervisionPanel({ clinicianId, role, supervisorId = "" }: SupervisionPanelProps) {
   const access = trainingAccess(role);
@@ -37,12 +36,11 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
   const addM = useAddSession(clinicianId);
   const updM = useUpdateSession(clinicianId);
   const statusM = useSetSessionStatus(clinicianId);
-  const ragM = useSetSessionRag(clinicianId);
   const delM = useDeleteSession(clinicianId);
 
   const [form, setForm] = useState<SessionForm | null>(null);
-  const [choice, setChoice] = useState<Choice | null>(null);
-  const saving = addM.isPending || updM.isPending || statusM.isPending || ragM.isPending;
+  const [choice, setChoice] = useState<SessionChoice | null>(null);
+  const saving = addM.isPending || updM.isPending;
 
   const set = (patch: Partial<SessionForm>) => setForm((f) => f && { ...f, ...patch });
   const setItem = (index: number, patch: Partial<ActionItem>) =>
@@ -61,18 +59,7 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
     }
   };
 
-  const run = async (change: Promise<unknown>, done: string, failed: string) => {
-    try {
-      await change;
-      toast.success(done);
-      setForm(null);
-      setChoice(null);
-    } catch (err) {
-      toast.error(refusalText(err, failed));
-    }
-  };
-
-  const saveForm = () => {
+  const saveForm = async () => {
     if (!form) return;
     const { _id, actionItems, ...fields } = form;
     const payload = {
@@ -80,22 +67,14 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
       ...Object.fromEntries(Object.entries(fields).filter(([name, value]) => value || name === "notes")),
       actionItems: actionItems.filter((a) => a.text.trim() || a.dueDate),
     };
-    run(_id ? updM.mutateAsync({ sessionId: _id, data: payload }) : addM.mutateAsync(payload), "Supervision session saved", "The session was not saved");
+    if (await attempt(_id ? updM.mutateAsync({ sessionId: _id, data: payload }) : addM.mutateAsync(payload), "Supervision session saved", "The session was not saved")) setForm(null);
   };
 
-  const saveChoice = () => {
-    if (!choice) return;
-    const { kind, sessionId, value, reason } = choice;
-    const why = reason.trim() || undefined;
-    run(
-      kind === "rag"
-        ? ragM.mutateAsync({ sessionId, data: { ragStatus: value, reason: why } })
-        : statusM.mutateAsync({ sessionId, data: { status: value, statusReason: why } }),
-      kind === "rag" ? "RAG status changed" : "Session marked", "The change was not saved");
-  };
+  const confirmAttended = (sessionId: string) =>
+    attempt(statusM.mutateAsync({ sessionId, data: { status: "attended" } }), "Attendance confirmed", "The change was not saved");
 
   const remove = async (sessionId: string) => {
-    if (await confirm({ title: "Delete this supervision session?" })) run(delM.mutateAsync(sessionId), "Supervision session deleted", "The session was not deleted");
+    if (await confirm({ title: "Delete this supervision session?" })) attempt(delM.mutateAsync(sessionId), "Supervision session deleted", "The session was not deleted");
   };
 
   if (isLoading) {
@@ -144,12 +123,13 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
             <li key={s._id} className="p-3 rounded-xl border border-slate-100">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <RagBadge status={s.ragStatus || undefined} />
+                  <Rag status={s.ragStatus} autoConfirmed={s.autoConfirmed} />
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-800">{sessionTitle(s)}</p>
                     <p className="text-xs text-slate-500 mt-0.5 break-words">
-                      {[sessionTypeLabel(s.type), sessionStatusLabel(s.status), s.supervisorName && `Supervisor: ${s.supervisorName}`, s.ragManual && s.status && "RAG set by hand"].filter(Boolean).join(" · ")}
+                      {[sessionTypeLabel(s.type), sessionStatusLabel(s.status), s.supervisorName && `Supervisor: ${s.supervisorName}`, s.ragManual && s.status && "RAG set by hand", s.calendarStatus === "in_calendar" && calendarNote(s)].filter(Boolean).join(" · ")}
                     </p>
+                    {(s.calendarFailed || calendarContradicts(s)) && <Flag>{calendarNote(s)}</Flag>}
                     {(s.statusReason || reflectionLabel(s.reflectionStatus)) && (
                       <p className="text-xs text-slate-600 mt-0.5 break-words">{[s.statusReason && `Reason: ${s.statusReason}`, reflectionLabel(s.reflectionStatus)].filter(Boolean).join(" · ")}</p>
                     )}
@@ -159,12 +139,18 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
                   {access.readContent && (
                     <Btn variant="ghost" size="sm" onClick={() => setOpenId(openId === s._id ? null : s._id)}>{openId === s._id ? "Close" : "Open"}</Btn>
                   )}
+                  {access.readContent && !s.emptyMonth && (
+                    <Link to={sessionPath(clinicianId, s._id)} className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 sm:min-h-0">
+                      <FileText size={12} aria-hidden /> {s.type === "monthly" ? "Form and documents" : "Documents"}<span className="sr-only"> of {sessionTitle(s)}</span>
+                    </Link>
+                  )}
+                  {access.manage && s.autoConfirmed && <Btn variant="success" size="sm" disabled={statusM.isPending} onClick={() => confirmAttended(s._id)}>Confirm attended</Btn>}
                   {access.manage && !s.emptyMonth && <Btn variant="ghost" size="sm" onClick={() => startEdit(s._id)}>Edit</Btn>}
                   {access.manage && (s.scheduledDate || s.emptyMonth) && s.type && (
-                    <Btn variant="ghost" size="sm" onClick={() => setChoice({ kind: "status", sessionId: s._id, value: s.status || "", reason: "" })}>Mark as</Btn>
+                    <Btn variant="ghost" size="sm" onClick={() => setChoice({ kind: "status", session: s })}>Mark as</Btn>
                   )}
                   {access.changeRag && (
-                    <Btn variant="ghost" size="sm" onClick={() => setChoice({ kind: "rag", sessionId: s._id, value: s.ragStatus || "", reason: "" })}>Change RAG</Btn>
+                    <Btn variant="ghost" size="sm" onClick={() => setChoice({ kind: "rag", session: s })}>Change RAG</Btn>
                   )}
                   {/* A month without a session goes away when its session is entered. */}
                   {access.remove && !s.emptyMonth && (
@@ -173,37 +159,14 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
                 </div>
               </div>
               {openId === s._id && (opened.data
-                ? <SessionContent session={opened.data} />
+                ? <div className="mt-3 border-t border-slate-100 pt-3"><SessionContent session={opened.data} manage={access.manage} archive={access.remove} /></div>
                 : <p className="mt-3 text-sm text-slate-500">{opened.isError ? refusalText(opened.error, "The session could not be opened") : "Loading…"}</p>)}
             </li>
           ))}
         </ul>
       )}
 
-      {choice && (
-        <ModalShell
-          title={choice.kind === "rag" ? "Change the RAG status" : "Mark the session"}
-          onClose={() => setChoice(null)}
-          footer={
-            <>
-              <Btn variant="ghost" onClick={() => setChoice(null)} cls="flex-1">Cancel</Btn>
-              <Btn onClick={saveChoice} disabled={saving || !choice.value || (needsReason(choice) && !choice.reason.trim())} cls="flex-1">
-                {saving ? <Spinner /> : <Check size={14} />} Save
-              </Btn>
-            </>
-          }
-        >
-          <FormField
-            label={choice.kind === "rag" ? "RAG status" : "Status"}
-            value={choice.value}
-            onChange={(value) => setChoice({ ...choice, value })}
-            options={choice.kind === "rag" ? RAG_COLOURS : statusesFor(sessions.find((s) => s._id === choice.sessionId))}
-            required
-          />
-          <FormField label="Reason" value={choice.reason} onChange={(reason) => setChoice({ ...choice, reason })} textarea rows={3} required={needsReason(choice)} />
-          {choice.kind === "status" && <p className="text-xs text-slate-500">The RAG status follows: booked is amber, attended is green, missed is red.</p>}
-        </ModalShell>
-      )}
+      {choice && <SessionChoiceModal clinicianId={clinicianId} {...choice} onClose={() => setChoice(null)} />}
 
       {form && (
         <ModalShell

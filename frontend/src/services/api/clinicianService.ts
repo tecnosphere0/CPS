@@ -94,12 +94,12 @@ const bulkRows = (drafts: BulkDraft[]) => drafts.map(({ file, clinicianId, catal
   ({ clinicianId, catalogueId, certificateName, expiryDate: expiryDate || null, fileName: file.name, size: file.size }));
 
 /** Opens a file in a new tab, through a link that is made for this user and works for a short time. */
-async function openThroughLink(linkUrl: string): Promise<void> {
+export async function openThroughLink(linkUrl: string, which: object = {}): Promise<void> {
   // The tab is opened by the click itself; after the request a browser would block it as a pop-up.
   const tab = window.open("", "_blank");
   if (tab) tab.opener = null;
   try {
-    const { data } = await apiClient.post(linkUrl, {});
+    const { data } = await apiClient.post(linkUrl, which);
     const url = `${apiClient.defaults.baseURL || ""}${data.url}`;
     if (tab) tab.location.href = url;
     else window.location.assign(url);
@@ -251,17 +251,17 @@ export const clinicianService = {
   updateSupervision:    (sessionId: string, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`${training}/supervisions/${sessionId}`, data),
   setSupervisionStatus: (sessionId: string, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.patch(`${training}/supervisions/${sessionId}/status`, data),
   setSupervisionRag:    (sessionId: string, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.patch(`${training}/supervisions/${sessionId}/rag`, data),
-  saveReflection:       (sessionId: string, data: { text: string; submit: boolean }): Promise<AxiosResponse> => apiClient.put(`${training}/supervisions/${sessionId}/reflection`, data),
+  saveReflection:       (sessionId: string, { file, ...data }: { text: string; submit: boolean; file?: File | null }): Promise<AxiosResponse> => {
+    if (!file) return apiClient.put(`${training}/supervisions/${sessionId}/reflection`, data);
+    const body = new FormData();
+    Object.entries(data).forEach(([name, value]) => body.append(name, String(value)));
+    body.append("file", file);
+    return apiClient.put(`${training}/supervisions/${sessionId}/reflection`, body);
+  },
   deleteSupervision:    (sessionId: string): Promise<AxiosResponse> => apiClient.delete(`${training}/supervisions/${sessionId}`),
   /** Opens a version of the original or, without a document, the file of the reflection. */
   openSupervisionFile:  (sessionId: string, documentId?: string): Promise<void> =>
     openThroughLink(`${training}/supervisions/${sessionId}/${documentId ? `documents/${documentId}` : "reflection"}/file-link`),
-
-  /* ── The training dashboard (Module 07) ── */
-  countSupervisions: (filter: Record<string, string>): Promise<number> =>
-    apiClient.get(`${training}/supervisions`, { params: { ...filter, limit: 1 } }).then((r) => r.data.total),
-  getMhraAlerts:  (): Promise<AxiosResponse> => apiClient.get(`${training}/mhra-alerts`),
-  getCppeSummary: (): Promise<AxiosResponse> => apiClient.get(`${training}/cppe`),
 
   /* ── Tab 7: CPPE (Module 07) ── */
   getCPPE:    (id: string | number): Promise<AxiosResponse> => apiClient.get(`${training}/clinicians/${id}/cppe`),

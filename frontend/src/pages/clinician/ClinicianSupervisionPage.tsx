@@ -5,7 +5,10 @@ import { useClinicianSupervision, useSaveReflection, useSupervisionSession } fro
 import { Button } from "../../components/ui/Button";
 import { LoadingFallback } from "../../components/ui/Spinner";
 import SessionContent from "../../components/clinician/SessionContent";
-import { reflectionLabel, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel } from "../../config/training";
+import { FileInput } from "../../components/training/parts";
+import { uploadProblem } from "../../lib/complianceDocuments";
+import { fmtDate } from "../../lib/formatters";
+import { NOT_CONFIRMED, RAG_COLOURS, reflectionLabel, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel } from "../../config/training";
 
 const RAG_CLASS: Record<string, string> = {
   green: "bg-green-100 text-green-700",
@@ -18,10 +21,14 @@ function ReflectionForm({ clinicianId, session }: { clinicianId: string; session
   const saveM = useSaveReflection(clinicianId);
   // Filled once: the session is read again after each save, and that must not replace what is being typed.
   const [text, setText] = useState<string>(session.reflection.text || "");
+  const [file, setFile] = useState<File | null>(null);
 
   const save = async (submit: boolean) => {
+    const problem = file && uploadProblem(file, "", false);
+    if (problem) { toast.error(problem); return; }
     try {
-      await saveM.mutateAsync({ sessionId: session._id, text, submit });
+      await saveM.mutateAsync({ sessionId: session._id, text, submit, file });
+      setFile(null);
       toast.success(submit ? "Reflection submitted" : "Draft saved");
     } catch (err) {
       toast.error(refusalText(err, "The reflection was not saved. Please try again."));
@@ -32,6 +39,9 @@ function ReflectionForm({ clinicianId, session }: { clinicianId: string; session
     <div className="mt-3 space-y-2">
       <label htmlFor={id} className="block text-sm font-semibold text-slate-700">My reflection</label>
       <textarea id={id} rows={5} value={text} onChange={(e) => setText(e.target.value)} className="w-full border border-slate-200 rounded-lg p-3 text-sm" />
+      {/* A new input after each save, so that the file sent does not stay in it. */}
+      <FileInput key={session.reflection.fileName ?? "none"} label={session.reflection.fileName ? `File (optional): ${session.reflection.fileName} is saved, another one replaces it` : "File (optional)"} onChange={setFile} />
+      {session.reflectionOverdueOn && <p className="text-sm font-semibold text-slate-700">Deadline: {fmtDate(session.reflectionOverdueOn)}</p>}
       <p className="text-xs text-slate-500">Only you can read a draft. After you submit it, your reflection is locked and cannot be changed.</p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={saveM.isPending || !text.trim()} onClick={() => save(false)}>Save draft</Button>
@@ -45,6 +55,7 @@ function Session({ clinicianId, session }: { clinicianId: string; session: any }
   const [open, setOpen] = useState(false);
   const detail = useSupervisionSession(clinicianId, open ? session._id : null);
   const toWrite = !!session.reflectionStatus && session.reflectionStatus !== "completed";
+  const colour = session.status && RAG_COLOURS.find(([value]) => value === session.ragStatus)?.[1];
   return (
     <li className="rounded-xl border border-slate-200 bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -55,14 +66,17 @@ function Session({ clinicianId, session }: { clinicianId: string; session: any }
         </span>
       </div>
       <p className="mt-2 text-sm text-slate-600">
-        {[sessionTypeLabel(session.type), `Supervisor: ${session.supervisorName || "not recorded"}`, reflectionLabel(session.reflectionStatus)].filter(Boolean).join(" · ")}
+        {[
+          sessionTypeLabel(session.type), `Supervisor: ${session.supervisorName || "not recorded"}`,
+          colour && `RAG: ${colour}`, session.autoConfirmed && NOT_CONFIRMED, reflectionLabel(session.reflectionStatus),
+        ].filter(Boolean).join(" · ")}
       </p>
       <Button className="mt-3" size="sm" variant={toWrite && !open ? "primary" : "outline"} onClick={() => setOpen(!open)}>
         {open ? "Close" : toWrite ? "Open and write reflection" : "Open"}
       </Button>
       {open && (detail.data ? (
         <>
-          <SessionContent session={detail.data} />
+          <div className="mt-3 border-t border-slate-100 pt-3"><SessionContent session={detail.data} /></div>
           {toWrite && detail.data.reflection?.status !== "completed" && <ReflectionForm clinicianId={clinicianId} session={detail.data} />}
         </>
       ) : (

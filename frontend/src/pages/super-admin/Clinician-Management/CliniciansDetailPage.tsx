@@ -25,6 +25,7 @@ import { trainingAccess } from "../../../config/training";
 import AvailabilityControl from "../../../components/clinician/AvailabilityControl";
 import CalendarPanel      from "./panels/Timeline";
 import SupervisionPanel   from "./panels/SupervisionPanel";
+import ClinicianCompetencies from "../../../components/training/ClinicianCompetencies";
 import CPPEPanel          from "./panels/CPPEPanel";
 import OnboardingPanel    from "./panels/OnboardingPanel";
 import ScopePanel         from "./panels/ScopePanel";
@@ -195,7 +196,12 @@ export default function CliniciansDetailPage() {
           />
         );
       case "supervision":
-        return <SupervisionPanel clinicianId={id} role={role} supervisorId={clinician.supervisor?._id || clinician.supervisor || ""} />;
+        return (
+          <div className="space-y-5">
+            <SupervisionPanel clinicianId={id} role={role} supervisorId={clinician.supervisor?._id || clinician.supervisor || ""} />
+            {trainingAccess(role).readContent && <ClinicianCompetencies clinicianId={id} manage={trainingAccess(role).manage} />}
+          </div>
+        );
       case "cppe":
         return <CPPEPanel clinicianId={id} canManage={trainingAccess(role).manage} />;
       case "onboarding":

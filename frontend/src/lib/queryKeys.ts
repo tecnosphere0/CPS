@@ -79,6 +79,9 @@ export const QK = {
   CLINICIAN_SCOPE:              (id: string | number) => ["clinicians", id, "scope"] as QueryKeyArray,
   CLINICIAN_RESTRICTED_CLIENTS: (id: string | number) => ["clinicians", id, "restricted-clients"] as QueryKeyArray,
 
+  // ── Training and supervision (Module 7) ─────────────────
+  TRAINING: (...of: (string | Record<string, unknown>)[]) => ["training", ...of] as QueryKeyArray,
+
   // ── Restricted Clinicians ───────────────────────────────
   RESTRICTED_CLINICIANS:        ["restricted-clinicians"] as QueryKeyArray,
   RESTRICTED_AT_CLIENT:         (clientId: string | number) => ["restricted-at-client", clientId] as QueryKeyArray,
