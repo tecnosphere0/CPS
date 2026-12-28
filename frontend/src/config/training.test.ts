@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { refusalText, sessionStatusLabel, sessionTypeLabel, trainingAccess } from "./training";
+import { refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel, statusesFor, trainingAccess } from "./training";
+import { fmtDate } from "../lib/formatters";
 import { visibleTabsForRole } from "./clinicianRoleVisibility";
 
 describe("Module 07: who may do what on the screens (section 4)", () => {
@@ -23,6 +24,13 @@ describe("Module 07: who may do what on the screens (section 4)", () => {
   it("an older entry is not given a type or an attendance it never had", () => {
     expect([sessionTypeLabel(null), sessionStatusLabel(null)]).toEqual(["Type not recorded", "Older entry"]);
     expect([sessionTypeLabel("remote"), sessionStatusLabel("missed")]).toEqual(["Remote", "Missed"]);
+  });
+
+  it("a month without a session is named by its month, and cannot be marked as booked or attended", () => {
+    expect(["2026-11", "2027-01"].map((emptyMonth) => sessionTitle({ emptyMonth, scheduledDate: null }))).toEqual(["November 2026", "January 2027"]);
+    expect(sessionTitle({ emptyMonth: null, scheduledDate: "2026-11-05" })).toBe(fmtDate("2026-11-05"));
+    expect(statusesFor({ emptyMonth: "2026-11" }).map(([key]) => key)).toEqual(["missed", "cancelled"]);
+    expect(statusesFor({ emptyMonth: null }).map(([key]) => key)).toEqual(["booked", "attended", "missed", "cancelled"]);
   });
 
   it("a refusal says which field is wrong", () => {

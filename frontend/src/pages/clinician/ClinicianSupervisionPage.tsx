@@ -5,8 +5,7 @@ import { useClinicianSupervision, useSaveReflection, useSupervisionSession } fro
 import { Button } from "../../components/ui/Button";
 import { LoadingFallback } from "../../components/ui/Spinner";
 import SessionContent from "../../components/clinician/SessionContent";
-import { fmtDate } from "../../lib/formatters";
-import { reflectionLabel, refusalText, sessionStatusLabel, sessionTypeLabel } from "../../config/training";
+import { reflectionLabel, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel } from "../../config/training";
 
 const RAG_CLASS: Record<string, string> = {
   green: "bg-green-100 text-green-700",
@@ -49,7 +48,7 @@ function Session({ clinicianId, session }: { clinicianId: string; session: any }
   return (
     <li className="rounded-xl border border-slate-200 bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-semibold text-slate-800">{fmtDate(session.scheduledDate)}</span>
+        <span className="font-semibold text-slate-800">{sessionTitle(session)}</span>
         {/* The colours of an older entry had another meaning, so it is shown without a claim about attendance. */}
         <span className={`text-xs font-semibold px-3 py-1 rounded-full ${(session.status && RAG_CLASS[session.ragStatus]) || "bg-slate-100 text-slate-600"}`}>
           {sessionStatusLabel(session.status)}

@@ -9,9 +9,8 @@ import { Btn, FormField, Spinner, RagBadge } from "./shared";
 import { ModalShell } from "../../../../components/ui/ModalShell";
 import SessionContent from "../../../../components/clinician/SessionContent";
 import { useConfirm } from "../../../../contexts/ConfirmContext";
-import { fmtDate } from "../../../../lib/formatters";
 import {
-  RAG_COLOURS, SESSION_STATUSES, SESSION_TYPES, reflectionLabel, refusalText, sessionStatusLabel, sessionTypeLabel, trainingAccess,
+  RAG_COLOURS, SESSION_TYPES, reflectionLabel, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel, statusesFor, trainingAccess,
 } from "../../../../config/training";
 
 interface ActionItem { text: string; dueDate?: string | null; done?: boolean }
@@ -147,7 +146,7 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
                 <div className="flex items-start gap-2.5 min-w-0">
                   <RagBadge status={s.ragStatus || undefined} />
                   <div className="min-w-0">
-                    <p className="text-sm font-bold text-slate-800">{fmtDate(s.scheduledDate)}</p>
+                    <p className="text-sm font-bold text-slate-800">{sessionTitle(s)}</p>
                     <p className="text-xs text-slate-500 mt-0.5 break-words">
                       {[sessionTypeLabel(s.type), sessionStatusLabel(s.status), s.supervisorName && `Supervisor: ${s.supervisorName}`, s.ragManual && s.status && "RAG set by hand"].filter(Boolean).join(" · ")}
                     </p>
@@ -160,15 +159,16 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
                   {access.readContent && (
                     <Btn variant="ghost" size="sm" onClick={() => setOpenId(openId === s._id ? null : s._id)}>{openId === s._id ? "Close" : "Open"}</Btn>
                   )}
-                  {access.manage && <Btn variant="ghost" size="sm" onClick={() => startEdit(s._id)}>Edit</Btn>}
-                  {access.manage && s.scheduledDate && s.type && (
+                  {access.manage && !s.emptyMonth && <Btn variant="ghost" size="sm" onClick={() => startEdit(s._id)}>Edit</Btn>}
+                  {access.manage && (s.scheduledDate || s.emptyMonth) && s.type && (
                     <Btn variant="ghost" size="sm" onClick={() => setChoice({ kind: "status", sessionId: s._id, value: s.status || "", reason: "" })}>Mark as</Btn>
                   )}
                   {access.changeRag && (
                     <Btn variant="ghost" size="sm" onClick={() => setChoice({ kind: "rag", sessionId: s._id, value: s.ragStatus || "", reason: "" })}>Change RAG</Btn>
                   )}
-                  {access.remove && (
-                    <Btn variant="danger" size="sm" onClick={() => remove(s._id)}><Trash2 size={12} /><span className="sr-only">Delete the session of {fmtDate(s.scheduledDate)}</span></Btn>
+                  {/* A month without a session goes away when its session is entered. */}
+                  {access.remove && !s.emptyMonth && (
+                    <Btn variant="danger" size="sm" onClick={() => remove(s._id)}><Trash2 size={12} /><span className="sr-only">Delete the session of {sessionTitle(s)}</span></Btn>
                   )}
                 </div>
               </div>
@@ -197,7 +197,7 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
             label={choice.kind === "rag" ? "RAG status" : "Status"}
             value={choice.value}
             onChange={(value) => setChoice({ ...choice, value })}
-            options={choice.kind === "rag" ? RAG_COLOURS : SESSION_STATUSES}
+            options={choice.kind === "rag" ? RAG_COLOURS : statusesFor(sessions.find((s) => s._id === choice.sessionId))}
             required
           />
           <FormField label="Reason" value={choice.reason} onChange={(reason) => setChoice({ ...choice, reason })} textarea rows={3} required={needsReason(choice)} />
