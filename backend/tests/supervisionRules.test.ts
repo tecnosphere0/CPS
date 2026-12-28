@@ -14,6 +14,7 @@ import { ukDay } from "../lib/clinicianCompliance.js";
 import { leaveModule } from "../lib/leaveModule.js";
 import { lastEndedMonth, recordEmptyMonths, supervisionTracker } from "../lib/supervisionStatus.js";
 import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
+import { emailServiceDelegate } from "../utils/sendEmail.js";
 
 /**
  * Module 07 / Step 3: the rules of supervision (TRN 01), the missed log (TRN 08), the monthly form (TRN 03) and the
@@ -310,8 +311,9 @@ describe("Module 07 / Step 3: supervision rules", () => {
 
     it("the daily job needs the secret, and marks the month before this one", async () => {
       const c = await newClinician("Through the job", longServing);
-      const job = (authorization = "", method: "get" | "post" = "post") => request(app)[method]("/api/v1/training/cron/daily").set("Authorization", authorization);
+      const job = (authorization = "") => request(app).post("/api/v1/training/cron/daily").set("Authorization", authorization);
       const before = process.env.CRON_SECRET;
+      const mail = jest.spyOn(emailServiceDelegate, "sendTrainingNoticeEmail").mockImplementation(async () => {});
       try {
         delete process.env.CRON_SECRET;
         for (const nothing of ["", "Bearer undefined", "Bearer "]) expect((await job(nothing)).status).toBe(401); // not set up: closed
@@ -321,8 +323,9 @@ describe("Module 07 / Step 3: supervision rules", () => {
         const month = lastEndedMonth(ukDay()).from.slice(0, 7);
         expect(await ok(job("Bearer test-cron-secret"))).toMatchObject({ success: true, emptyMonths: { month, marked: expect.any(Number), leaveChecked: false } });
         expect((await months(c)).map((m: any) => m.month)).toEqual([month]);
-        expect((await ok(job("Bearer test-cron-secret", "get"))).emptyMonths.marked).toBe(0);
+        expect((await ok(job("Bearer test-cron-secret"))).emptyMonths.marked).toBe(0);
       } finally {
+        mail.mockRestore();
         if (before === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = before;
       }
     });

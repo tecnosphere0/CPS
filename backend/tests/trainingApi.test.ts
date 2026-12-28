@@ -13,6 +13,7 @@ import { ukDay } from "../lib/clinicianCompliance.js";
 import { trainingLink } from "../lib/trainingFiles.js";
 import { periodStart } from "../controllers/supervisionController.js";
 import { UPLOADS_DIR, storageService } from "../services/storageService.js";
+import { emailServiceDelegate } from "../utils/sendEmail.js";
 
 /**
  * Module 07 / Step 2: the training API. Who may do what (section 4, section 10 pt12), the fields that request
@@ -68,6 +69,9 @@ describe("Module 07 / Step 2: training API", () => {
     storedFiles.push(result.storedPath);
     return result;
   });
+
+  // A new alert or resource is emailed to the clinicians; what goes to whom is tested in trainingNotices.test.ts.
+  jest.spyOn(emailServiceDelegate, "sendTrainingNoticeEmail").mockImplementation(async () => {});
 
   beforeAll(async () => {
     process.env.NODE_ENV = "test";
@@ -240,7 +244,7 @@ describe("Module 07 / Step 2: training API", () => {
     });
 
     it("CPPE notes and the exemption reason do not reach ops_manager and workforce, on any path", async () => {
-      await ok(as("compliance_training", "put", `/clinicians/${own}/cppe`).send({ exempt: true, exemptReason: "SECRET-EXEMPT", notes: "SECRET-CPPE" }));
+      await ok(as("compliance_training", "put", `/clinicians/${own}/cppe`).send({ enrolled: false, exempt: true, exemptReason: "SECRET-EXEMPT", notes: "SECRET-CPPE" }));
       for (const role of ["ops_manager", "workforce"]) {
         expect((await ok(as(role, "get", `/clinicians/${own}/cppe`))).cppe).toMatchObject({ exempt: true, maxDays: 28, courseMonths: 18 });
         for (const url of [`/clinicians/${own}/cppe`, "/cppe", "/api/clinicians", `/api/clinicians/${own}`]) {
