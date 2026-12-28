@@ -60,7 +60,9 @@ export async function clinicianFor(req: Request, clinicianId: string): Promise<a
 export const pick = (all: any, fields: readonly string[]): any =>
   Object.fromEntries(fields.filter((field) => field in all).map((field) => [field, all[field]]));
 
-const CPPE_STATUS = ["clinicianId", "clinicianName", "enrolled", "exempt", "completed", "startDate", "maxDays", "courseMonths", "enrolledAt", "completedAt", "progressPct", "modules"];
+const CPPE_STATUS = ["clinicianId", "clinicianName", "enrolled", "exempt", "completed", "startDate", "maxDays", "courseMonths", "enrolledAt", "completedAt", "progressPct", "modules",
+  "status", "courseEndsOn", "monthsRemaining", "courseEnded", "daysUsedBefore", "daysKnown", "daysUsed", "daysBooked", "daysLeft", "partDays",
+  "daysExpected", "progress", "overLimit", "behindSince", "noDatesSince"];
 const CPPE_DETAILS = ["exemptReason", "notes"];
 
 /** A CPPE record as this user may see it: an ops_manager and workforce see the status, not the notes or the reason. */

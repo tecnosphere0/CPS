@@ -15,8 +15,9 @@ import type { ModelStore } from "./model.js";
  * textNull  NULL stays null
  * uuid      a value that is not a UUID is refused
  * userRef   a user id; one that is not in `users` is stored as NULL, since the column refers to it
+ * number    a NUMERIC column, which the driver returns as text
  */
-export type ColumnType = "text" | "textNull" | "uuid" | "userRef" | "date" | "timestamp" | "boolean" | "integer" | "array";
+export type ColumnType = "text" | "textNull" | "uuid" | "userRef" | "date" | "timestamp" | "boolean" | "integer" | "number" | "array";
 
 export interface TableColumn {
   field: string;
@@ -66,10 +67,11 @@ function toColumn({ field, type, values }: TableColumn, value: any): any {
       return time.toISOString();
     }
     case "boolean": return value === true || value === "true";
-    case "integer": {
+    case "integer":
+    case "number": {
       if (value === "") return null;
       const n = Number(value);
-      if (!Number.isInteger(n)) throw badValue(field, "whole number");
+      if (type === "integer" ? !Number.isInteger(n) : !Number.isFinite(n)) throw badValue(field, type === "integer" ? "whole number" : "number");
       return n;
     }
     case "array": return Array.isArray(value) ? value : [value];
@@ -107,7 +109,7 @@ export function createTableStore({ table, columns, key = "id", extra, indexed = 
     const record: any = { _id: row.id };
     for (const { field, column, type } of columns) {
       const value = row[column];
-      record[field] = type === "text" ? value ?? "" : type === "timestamp" ? iso(value) : value ?? null;
+      record[field] = type === "text" ? value ?? "" : type === "timestamp" ? iso(value) : type === "number" && value != null ? Number(value) : value ?? null;
     }
     if (extra) Object.assign(record, row[extra]);
     record.createdAt = iso(row.created_at);

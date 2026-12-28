@@ -10,6 +10,7 @@ import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
 import { validateDocumentFile } from "./documentPolicy.js";
 import { isUuid, toDateColumn } from "./tableStore.js";
+import { CPPE_PROGRESS, CPPE_STATUSES } from "./cppe.js";
 import { COMPLIANCE_BULK_MAX_FILES } from "../config/clinicianConfig.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
@@ -726,9 +727,15 @@ export const updateCppeSchema = z.strictObject({
   completed:    z.boolean().optional(),
   exemptReason: z.string().trim().max(1000).nullable().optional(),
   startDate:    day.nullable().optional(),
+  /** The days used before Module 08 counts them. null = not known. */
+  daysUsedBefore: z.number().min(0).max(366).multipleOf(0.01).nullable().optional(),
   modules:      cppeModules.optional(),
   notes:        longText.optional(),
 }).refine(...notEmpty);
+
+export const cppeListQuerySchema = z.object({
+  status: z.enum(CPPE_STATUSES).optional(), progress: z.enum(CPPE_PROGRESS).optional(), maxMonthsRemaining: z.coerce.number().int().min(0).max(120).optional(),
+});
 
 export const createAlertSchema = z.strictObject({ title: filled("title", 500), alertDate: day });
 export const updateAlertSchema = z.strictObject({ title: filled("title", 500).optional(), alertDate: day.optional() }).refine(...notEmpty);

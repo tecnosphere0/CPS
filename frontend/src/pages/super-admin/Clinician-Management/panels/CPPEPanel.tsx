@@ -122,9 +122,10 @@ export default function CPPEPanel({ clinicianId, canManage }: CPPEPanelProps) {
       </div>
 
       <div className="grid md:grid-cols-3 gap-3 mb-6">
-        <ToggleRow label="Enrolled"  checked={state.enrolled}  onChange={(v) => set({ enrolled: v })}  disabled={!canManage} />
-        <ToggleRow label="Exempt"    checked={state.exempt}    onChange={(v) => set({ exempt: v })}    disabled={!canManage} />
-        <ToggleRow label="Completed" checked={state.completed} onChange={(v) => set({ completed: v })} disabled={!canManage} />
+        {/* Someone who is exempt is not enrolled or completed: the server refuses both at once. */}
+        <ToggleRow label="Enrolled"  checked={state.enrolled}  onChange={(v) => set({ enrolled: v, ...(v && { exempt: false }) })}  disabled={!canManage} />
+        <ToggleRow label="Exempt"    checked={state.exempt}    onChange={(v) => set({ exempt: v, ...(v && { enrolled: false, completed: false }) })} disabled={!canManage} />
+        <ToggleRow label="Completed" checked={state.completed} onChange={(v) => set({ completed: v, ...(v && { exempt: false }) })} disabled={!canManage} />
       </div>
 
       <div className="grid grid-cols-3 gap-3 mb-6">

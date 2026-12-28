@@ -15,6 +15,7 @@ export const CPPE_DEFAULTS = {
   exemptReason: null as string | null,
   maxDays:      null as number | null,   // null = the limit in cppe_settings
   courseMonths: null as number | null,
+  daysUsedBefore: null as number | null, // before Module 08 counts the days; null = not known, which is not 0
   // Kept in legacy_fields: the specification gives these no new home.
   enrolledAt:   null as string | null,
   completedAt:  null as string | null,
@@ -36,6 +37,7 @@ const cppe = createTableStore({
     { field: "exemptReason", column: "exempt_reason", type: "textNull" },
     { field: "maxDays",      column: "max_days",      type: "integer" },
     { field: "courseMonths", column: "course_months", type: "integer" },
+    { field: "daysUsedBefore", column: "days_used_before", type: "number" },
   ],
 });
 

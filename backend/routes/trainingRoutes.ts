@@ -12,7 +12,7 @@ import {
   validateBody, validateParams, validateQuery, uuidParam, emptyBodySchema, trainingFileLinkSchema,
   createSessionSchema, updateSessionSchema, sessionStatusSchema, sessionRagSchema, reflectionSchema, sessionListQuerySchema, supervisionFormSchema,
   missedLogQuerySchema, rebookingSchema, createCompetencySchema, updateCompetencySchema, clinicianCompetencySchema, selfAssessmentSchema,
-  updateCppeSchema, createAlertSchema, updateAlertSchema, createResourceSchema, updateResourceSchema, resourceListQuerySchema,
+  updateCppeSchema, cppeListQuerySchema, createAlertSchema, updateAlertSchema, createResourceSchema, updateResourceSchema, resourceListQuerySchema,
 } from "../lib/validation.js";
 import { only, CONTENT_ROLES, LIBRARY_ROLES, MANAGERS, MISSED_LOG_ROLES, RAG_CHANGE_ROLES, STATUS_ROLES } from "../lib/trainingAccess.js";
 import {
@@ -355,11 +355,20 @@ router.post("/clinicians/:id/competency-framework/review", ...managers, ids("id"
  * @openapi
  * /api/v1/training/cppe:
  *   get:
- *     summary: The CPPE status of the current clinicians
- *     description: An ops_manager gets their own staff only. ops_manager and workforce do not get the notes and the exemption reason.
+ *     summary: The CPPE progress of the current clinicians, with the figures over all of them
+ *     description: >
+ *       An ops_manager gets their own staff only. ops_manager and workforce do not get the notes and the exemption reason.
+ *       The days used come from Module 08 and from `daysUsedBefore`. While either is not known, `daysKnown` is false, the
+ *       days are null and `progress` is `not_known`; that never means 0 days. `progress` compares the days used with those
+ *       expected by now, spread evenly over the course (provisional). A filter narrows `records`, not `summary`.
  *     tags: [Training]
+ *     parameters:
+ *       - { in: query, name: status, schema: { type: string, enum: [enrolled, exempt, completed, not_enrolled, to_check] } }
+ *       - { in: query, name: progress, schema: { type: string, enum: [on_track, behind, not_known] } }
+ *       - { in: query, name: maxMonthsRemaining, description: Whole months until the course ends, schema: { type: integer, minimum: 0 } }
  *     responses:
- *       200: { description: "{ records, total }" }
+ *       200: { description: "{ records, total, summary }" }
+ *       400: { description: A filter is wrong }
  *       403: { description: Role not allowed }
  * /api/v1/training/clinicians/{id}/cppe:
  *   get:
@@ -368,13 +377,14 @@ router.post("/clinicians/:id/competency-framework/review", ...managers, ids("id"
  *     responses:
  *       200: { description: "{ cppe }" }
  *   put:
- *     summary: Record enrolment, exemption, completion, the start date, modules or notes (super_admin, compliance_training)
+ *     summary: Record enrolment, exemption, completion, the start date, days used before, modules or notes (super_admin, compliance_training)
+ *     description: A clinician who is exempt cannot be enrolled or completed at the same time.
  *     tags: [Training]
  *     responses:
  *       200: { description: "{ cppe }" }
  *       400: { description: A field is wrong or not known; nothing was saved }
  */
-router.get("/cppe", ...status, listCppe);
+router.get("/cppe", ...status, validateQuery(cppeListQuerySchema), listCppe);
 router.get("/clinicians/:id/cppe", ...statusOrOwn, ids("id"), getCppe);
 router.put("/clinicians/:id/cppe", ...managers, ids("id"), validateBody(updateCppeSchema), updateCppe);
 
