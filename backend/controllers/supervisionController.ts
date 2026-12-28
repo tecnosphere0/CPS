@@ -1,169 +1,251 @@
 /**
- * controllers/supervisionController.js — Module 3
- *
- * Endpoints under /api/clinicians/:id/supervision
- *   GET    /                → list logs
- *   POST   /                → add log
- *   PUT    /:logId          → update log
- *   DELETE /:logId          → delete (admin)
+ * controllers/supervisionController.ts: supervision sessions, their RAG status, the clinician's reflection and the
+ * missed and cancelled log (TRN 01, TRN 05, TRN 08, TRN 12, TRN 13).
  */
+import { Request } from "express";
+import { query } from "../config/db.js";
+import { ukDay } from "../lib/clinicianCompliance.js";
+import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
+import { clinicianFor, maySeeContent, roleOf, userIdOf } from "../lib/trainingAccess.js";
+import { REFERRED_TO, changeOne, deleteOne, handle, insertOne, now, readOne, refusal, toApi, unless } from "../lib/trainingStore.js";
+import {
+  OPS_LEAD, RAG_OF_STATUS, REFLECTION_TYPES, auditSession, listSessions, logOpening, reflectionOf, sessionContent, sessionFor, sessionView,
+} from "../lib/supervisions.js";
+import { removeFile, withStoredFile } from "../lib/trainingFiles.js";
+import { auditChange } from "../lib/trainingStore.js";
+import { logManualOverride } from "../middleware/auditLogger.js";
 
-import { Request, Response, NextFunction } from "express";
-import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
-import Clinician               from "../models/Clinician.js";
-import User                    from "../models/User.js";
-import { logAudit, logManualOverride } from "../middleware/auditLogger.js";
-import { normalizeId }         from "../lib/ids.js";
-import { assertClinicianAccess } from "../lib/clinicianAccess.js";
+const userOf = (req: Request) => (req as any).user;
+const idOf = (value: any): string => String(value?._id ?? value ?? "");
+const text = (value: any): boolean => /\S/.test(String(value ?? ""));
 
-const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
-const toId = (v: any) => normalizeId(v);
+/** The session as it is now, for the user who asked. Its versions of the original come with it. */
+async function sessionReply(req: Request, sessionId: string) {
+  const session = await sessionFor(req, sessionId);
+  const user = userOf(req);
+  const view = { ...sessionView(session, user), ...sessionContent(session, user) };
+  if (!maySeeContent(user)) return { session, view };
+  const { rows } = await query(
+    `SELECT to_jsonb(d) || jsonb_build_object('uploaded_by_name', u.full_name) AS row
+       FROM supervision_documents d LEFT JOIN users u ON u.id = d.uploaded_by
+      WHERE d.supervision_id = $1 AND ($2 OR d.archived_at IS NULL) ORDER BY d.version DESC`, [sessionId, roleOf(user) !== "clinician"]);
+  return { session, view: { ...view, documents: rows.map((r: any) => toApi(r.row)) } };
+}
 
-/* ─── LIST ───────────────────────────────────────────────── */
-export const getLogs = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const id = await assertClinicianAccess(req, req.params.id as string);
+/** GET /supervisors: who can be chosen as a supervisor. The user list itself is for super_admin only. */
+export const listSupervisors = handle(async (_req, res) => {
+  const { rows } = await query(`SELECT id AS "_id", full_name AS name FROM users WHERE is_active AND role <> 'clinician' ORDER BY full_name`);
+  res.json({ supervisors: rows });
+});
 
-    const logs: any[] = await ClinicianSupervisionLog.find({ clinician: id }).lean();
+async function checkSupervisor(supervisorId: string): Promise<void> {
+  if (!supervisorId) throw refusal(400, "This clinician has no supervisor on Tab 1: choose a supervisor");
+  const { rows } = await query(`SELECT 1 FROM users WHERE id = $1 AND role <> 'clinician'`, [supervisorId]);
+  if (!rows.length) throw refusal(400, "The supervisor is not a user who can supervise");
+}
 
-    const supervisorIds = new Set(
-      logs.map((l: any) => String(l.supervisor || "")).filter(Boolean)
-    );
-    const users: any[] = supervisorIds.size ? await User.find({}).lean() : [];
-    const userMap = new Map(users.map((u: any) => [String(u._id), u]));
+/** GET /supervisions */
+export const listAllSessions = handle(async (req, res) => {
+  res.json(await listSessions(req.query as any, userOf(req)));
+});
 
-    for (const log of logs) {
-      const sup = userMap.get(String(log.supervisor));
-      if (sup) {
-        log.supervisor = {
-          email: sup.email,
-          fullName: sup.fullName || sup.name,
-        };
-      }
-    }
+/** GET /clinicians/:id/supervisions */
+export const listClinicianSessions = handle(async (req, res) => {
+  await clinicianFor(req, String(req.params.id));
+  res.json(await listSessions({ clinician: String(req.params.id) }, userOf(req)));
+});
 
-    // Two sessions on one day: the one entered last comes first.
-    logs.sort((a, b) =>
-      new Date(b.sessionDate || 0).getTime() - new Date(a.sessionDate || 0).getTime() || String(b.createdAt).localeCompare(String(a.createdAt)));
+/** GET /supervisions/:sessionId */
+export const getSession = handle(async (req, res) => {
+  const { session, view } = await sessionReply(req, String(req.params.sessionId));
+  if (maySeeContent(userOf(req))) await logOpening(req, session, reflectionOf(session, userOf(req)).text ? ["notes", "reflection"] : ["notes"]);
+  res.json({ session: view });
+});
 
-    // Latest RAG colour for header chip on detail page
-    const latestRag = logs[0]?.ragStatus || null;
+/** POST /clinicians/:id/supervisions. The colour follows the status; another colour is a manual change, with a reason. */
+export const createSession = handle(async (req, res) => {
+  const clinicianId = String(req.params.id);
+  const clinician = await clinicianFor(req, clinicianId);
+  const { scheduledDate, type, statusReason, notes, actionItems } = req.body;
+  const supervisorId = req.body.supervisorId ?? idOf(clinician.supervisor);
+  await checkSupervisor(supervisorId);
+  await ensureClinicianRow(clinicianId);
+  const status = req.body.status ?? (scheduledDate >= ukDay() ? "booked" : "attended");
+  const row = await insertOne("supervisions", {
+    clinician_id: clinicianId, supervisor_id: supervisorId, scheduled_date: scheduledDate, type,
+    status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status],
+    notes: notes ?? "", legacy_fields: JSON.stringify(actionItems ? { actionItems } : {}),
+    reflection_status: REFLECTION_TYPES.includes(type) ? "pending" : null,
+    created_by: userIdOf(userOf(req)),
+  });
+  await auditSession(req, "CREATE_SUPERVISION", `Supervision of ${clinician.fullName} on ${scheduledDate} added as ${status}`, { after: row });
+  res.status(201).json({ session: (await sessionReply(req, row.id)).view });
+});
 
-    res.json({ logs, latestRag, total: logs.length });
-  } catch (err) {
-    next(err);
-  }
-};
+/** PUT /supervisions/:sessionId: the date, type, supervisor, notes and action items. */
+export const updateSession = handle(async (req, res) => {
+  const sessionId = String(req.params.sessionId);
+  const session = await sessionFor(req, sessionId);
+  const { scheduledDate, type, supervisorId, notes, actionItems } = req.body;
+  if (supervisorId) await checkSupervisor(supervisorId);
+  if (type && type !== "monthly" && session.has_form) throw refusal(409, "This session has a monthly form, so its type stays monthly");
+  const asksForReflection = REFLECTION_TYPES.includes(type);
+  const unasked = type && !asksForReflection && session.reflection_status === "pending" && !session.reflection_submitted_at;
+  const changed = await changeOne({
+    table: "supervisions", where: "t.id = $1", params: [sessionId],
+    set: {
+      ...(scheduledDate !== undefined && { scheduled_date: scheduledDate }),
+      ...(type !== undefined && { type }),
+      ...(supervisorId !== undefined && { supervisor_id: supervisorId }),
+      ...(notes !== undefined && { notes }),
+      ...(asksForReflection && !session.reflection_status && { reflection_status: "pending" }),
+      ...(unasked && { reflection_status: null, reflection_shared_on: null }),
+      updated_at: now(),
+    },
+    merge: actionItems ? { legacy_fields: { actionItems } } : {},
+  });
+  if (!changed) throw refusal(404, "Session not found");
+  await auditSession(req, "UPDATE_SUPERVISION", `Supervision changed: ${Object.keys(req.body).join(", ")}`, changed);
+  res.json({ session: (await sessionReply(req, sessionId)).view });
+});
 
-/* ─── ADD ────────────────────────────────────────────────── */
-export const addLog = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const id = toId(req.params.id as string);
-    if (!id) return res.status(400).json({ message: "Invalid clinician id" });
+/** PATCH /supervisions/:sessionId/status. A trigger in the database writes the missed log entry (TRN 08). */
+export const setSessionStatus = handle(async (req, res) => {
+  const sessionId = String(req.params.sessionId);
+  const session = await sessionFor(req, sessionId);
+  if (!session.scheduled_date || !session.type) throw refusal(409, "This older entry has no date or type yet: add them first");
+  const { status, statusReason } = req.body;
+  const changed = await changeOne({
+    table: "supervisions", where: "t.id = $1", params: [sessionId],
+    set: { status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status], rag_manual: false, updated_at: now() },
+  });
+  if (!changed) throw refusal(404, "Session not found");
+  await auditSession(req, "SET_SUPERVISION_STATUS", `Supervision marked ${status}${statusReason ? `: ${statusReason}` : ""}`, changed);
+  res.json({ session: (await sessionReply(req, sessionId)).view });
+});
 
-    const clinician: any = await Clinician.findById(id).lean();
-    if (!clinician) return res.status(404).json({ message: "Clinician not found" });
+/** PATCH /supervisions/:sessionId/rag: a colour chosen by a person. It stays, whatever the calendar says (TRN 01, TRN 02). */
+export const setSessionRag = handle(async (req, res) => {
+  const sessionId = String(req.params.sessionId);
+  await sessionFor(req, sessionId);
+  const { ragStatus, reason } = req.body;
+  const changed = await changeOne({
+    table: "supervisions", where: "t.id = $1", params: [sessionId], set: { rag_status: ragStatus, rag_manual: true, updated_at: now() },
+  });
+  if (!changed) throw refusal(404, "Session not found");
+  const { before, after } = changed;
+  // Only the colour: the entry's own status says "override", as for every manual change.
+  await logManualOverride({
+    resource: "Supervision", resourceId: sessionId, reason, req: req as any,
+    before: { ragStatus: before.rag_status, ragManual: before.rag_manual },
+    after: { ragStatus: after.rag_status, ragManual: after.rag_manual, clinicianId: after.clinician_id },
+  });
+  res.json({ session: (await sessionReply(req, sessionId)).view });
+});
 
-    const body = req.body || {};
-    const log = await ClinicianSupervisionLog.create({
-      clinician:   id,
-      sessionDate: body.sessionDate || new Date().toISOString().split("T")[0],
-      ragStatus:   body.ragStatus   || "green",
-      notes:       body.notes       || "",
-      actionItems: Array.isArray(body.actionItems) ? body.actionItems : [],
-      supervisor:  body.supervisor  || clinician.supervisor || (req as any).user?._id || null,
-      createdBy:   (req as any).user?._id    || null,
+/** DELETE /supervisions/:sessionId. A session with an original stays: a locked original is never deleted (TRN 16). */
+export const deleteSession = handle(async (req, res) => {
+  const sessionId = String(req.params.sessionId);
+  await sessionFor(req, sessionId);
+  const row = await unless(REFERRED_TO, 409, "This session has a locked original document and cannot be deleted", deleteOne("supervisions", sessionId));
+  if (!row) throw refusal(404, "Session not found");
+  await removeFile(row.reflection_storage_path);
+  await auditSession(req, "DELETE_SUPERVISION", `Supervision of ${row.scheduled_date ?? "an unknown date"} deleted`, { before: row });
+  res.json({ ok: true });
+});
+
+/**
+ * PUT /supervisions/:sessionId/reflection, by the clinician. The text and the lock are one change: "completed" and
+ * the time are stored together with the text or not at all, and the database refuses "completed" without a text.
+ */
+export const saveReflection = handle(async (req, res) => {
+  const sessionId = String(req.params.sessionId);
+  const session = await sessionFor(req, sessionId);
+  if (!session.reflection_status) throw refusal(409, "No reflection is asked for in this session");
+  if (session.reflection_status === "completed") throw refusal(409, "The reflection is submitted and locked");
+  const { text: written, submit } = req.body;
+  const file = req.file as Express.Multer.File | undefined;
+  if (submit && !text(written ?? session.reflection_text)) throw refusal(400, "Write the reflection before you submit it");
+  if (written === undefined && !file && !submit) throw refusal(400, "There is nothing to save");
+
+  const save = async (stored: Record<string, any>) => {
+    const changed = await changeOne({
+      table: "supervisions", where: "t.id = $1 AND t.reflection_status <> 'completed'", params: [sessionId],
+      set: {
+        ...(written !== undefined && { reflection_text: written }),
+        ...stored,
+        reflection_status: submit ? "completed" : session.reflection_status === "overdue" ? "overdue" : "in_progress",
+        ...(submit && { reflection_submitted_at: now() }),
+        updated_at: now(),
+      },
     });
+    if (!changed) throw refusal(409, "The reflection is submitted and locked");
+    return changed;
+  };
+  const changed = file
+    ? await withStoredFile(file, (f) => save({
+        reflection_doc_url: f.file_url, reflection_doc_name: f.file_name, reflection_storage_path: f.storage_path, reflection_bucket: f.bucket,
+      }))
+    : await save({});
+  if (file) await removeFile(changed.before.reflection_storage_path);
+  await auditSession(req, submit ? "SUBMIT_REFLECTION" : "SAVE_REFLECTION_DRAFT", submit ? "Reflection submitted and locked" : "Reflection draft saved", changed);
+  res.json({ session: (await sessionReply(req, sessionId)).view });
+});
 
-    await logAudit(req, "ADD_SUPERVISION_LOG", "ClinicianSupervisionLog", {
-      resourceId: (log as any)._id,
-      detail: `Added supervision log (RAG: ${(log as any).ragStatus}) for clinician ${id}`,
-      after:  safeJson(log),
-    });
+/* ── Missed and cancelled log (TRN 08) ──────────────────────────────────────── */
 
-    res.status(201).json({ log });
-  } catch (err) {
-    next(err);
+/** The first day of a view. The year starts on 1 December (section 10 pt9). */
+export function periodStart(period: string, today: string): string {
+  const [year, monthNo] = today.split("-").map(Number);
+  if (period === "ytd") return `${monthNo === 12 ? year : year - 1}-12-01`;
+  const first = new Date(Date.UTC(year, monthNo - 1 - Number.parseInt(period, 10), 1));
+  const lastDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(Number(today.slice(8)), lastDay));
+  return first.toISOString().slice(0, 10);
+}
+
+/** GET /missed-log. An entry counts while its session is missed or cancelled; one cancelled ahead of its date is in every view. */
+export const getMissedLog = handle(async (req, res) => {
+  const { period, month, clinician } = req.query as Record<string, string | undefined>;
+  const user = userOf(req);
+  const { rows } = await query(
+    `SELECT s.id AS "sessionId", s.scheduled_date::text AS date, s.clinician_id AS "clinicianId", COALESCE(a.data->>'fullName', c.full_name) AS "clinicianName",
+            s.supervisor_id AS "supervisorId", u.full_name AS "supervisorName", s.type, s.status, s.status_reason AS reason,
+            CASE WHEN m.rebooked_supervision_id IS NULL THEN 'needs_rebooking' ELSE 'rebooked' END AS rebooking,
+            m.rebooked_supervision_id AS "rebookedSessionId", n.scheduled_date::text AS "rebookedDate"
+       FROM supervision_missed_log m
+       JOIN supervisions s ON s.id = m.supervision_id AND s.status IN ('missed','cancelled')
+       JOIN clinicians c ON c.id = s.clinician_id
+       LEFT JOIN app_records a ON a.model = 'Clinician' AND a.id = s.clinician_id::text
+       LEFT JOIN users u ON u.id = s.supervisor_id
+       LEFT JOIN supervisions n ON n.id = m.rebooked_supervision_id
+      WHERE ($1::date IS NULL OR s.scheduled_date >= $1::date)
+        AND ($2::text IS NULL OR to_char(s.scheduled_date, 'YYYY-MM') = $2)
+        AND ($3::uuid IS NULL OR s.clinician_id = $3::uuid)
+        AND ($4::text IS NULL OR ${OPS_LEAD} = $4)
+      ORDER BY s.scheduled_date DESC, s.id`,
+    [period ? periodStart(period, ukDay()) : null, month ?? null, clinician ?? null, roleOf(user) === "ops_manager" ? userIdOf(user) : null]);
+  res.json({ entries: rows, total: rows.length });
+});
+
+/** PUT /missed-log/:sessionId/rebooking: links the new session, or takes the link away. */
+export const setRebooking = handle(async (req, res) => {
+  const sessionId = String(req.params.sessionId);
+  const { rebookedSessionId } = req.body;
+  const session = await sessionFor(req, sessionId);
+  if (!["missed", "cancelled"].includes(session.status)) throw refusal(404, "This session is not in the missed and cancelled log");
+  if (rebookedSessionId) {
+    const next = rebookedSessionId === sessionId ? null : await readOne("supervisions", "t.id = $1 AND t.clinician_id = $2", [rebookedSessionId, session.clinician_id]);
+    if (!next) throw refusal(400, "The new session must be another session of the same clinician");
   }
-};
-
-/* ─── UPDATE ─────────────────────────────────────────────── */
-export const updateLog = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const id    = await assertClinicianAccess(req, req.params.id as string);
-    const logId = toId(req.params.logId);
-    if (!logId) return res.status(400).json({ message: "Invalid id" });
-
-    const before: any = await ClinicianSupervisionLog.findById(logId).lean();
-    if (!before) return res.status(404).json({ message: "Log not found" });
-    if (String(before.clinician) !== String(id))
-      return res.status(403).json({ message: "Log does not belong to this clinician" });
-
-    const isClinician = (req as any).user?.role === "clinician";
-    let body = { ...req.body };
-    delete body._id;
-
-    if (isClinician) {
-      if (before.reflectionSubmittedAt || before.reflection) {
-        return res.status(400).json({ message: "Reflection already submitted and locked" });
-      }
-      body = {
-        reflection: body.reflection,
-        reflectionSubmittedAt: body.reflectionSubmittedAt || new Date().toISOString(),
-        type: before.type || body.type || "remote",
-      };
-    }
-
-    if (body.ragStatus && before.ragStatus && body.ragStatus !== before.ragStatus) {
-      await logManualOverride({
-        resource: "ClinicianSupervisionLog",
-        resourceId: String(logId),
-        reason: body.overrideReason || `Manager changed supervision RAG status from ${before.ragStatus} to ${body.ragStatus}`,
-        before: { ragStatus: before.ragStatus },
-        after: { ragStatus: body.ragStatus },
-        req: req as any,
-      });
-      body.ragManual = true; // the calendar and the date rule leave it alone from now on (TRN 02)
-    }
-
-    const updated = await ClinicianSupervisionLog.findByIdAndUpdate(logId, body, { new: true });
-
-    await logAudit(req, "UPDATE_SUPERVISION_LOG", "ClinicianSupervisionLog", {
-      resourceId: logId,
-      detail: `Updated supervision log for clinician ${id}`,
-      before: safeJson(before),
-      after:  safeJson(updated),
-    });
-
-    res.json({ log: updated });
-  } catch (err) {
-    next(err);
-  }
-};
-
-/* ─── DELETE ─────────────────────────────────────────────── */
-export const deleteLog = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const id    = toId(req.params.id as string);
-    const logId = toId(req.params.logId);
-    if (!id || !logId) return res.status(400).json({ message: "Invalid id" });
-
-    const before: any = await ClinicianSupervisionLog.findById(logId).lean();
-    if (!before) return res.status(404).json({ message: "Log not found" });
-    if (String(before.clinician) !== String(id))
-      return res.status(403).json({ message: "Log does not belong to this clinician" });
-
-    await ClinicianSupervisionLog.findByIdAndDelete(logId);
-
-    await logAudit(req, "DELETE_SUPERVISION_LOG", "ClinicianSupervisionLog", {
-      resourceId: logId,
-      detail: `Deleted supervision log for clinician ${id}`,
-      before: safeJson(before),
-    });
-
-    res.json({ ok: true });
-  } catch (err: any) {
-    if (err?.code === "23503") return res.status(409).json({ message: "This session has a locked original document and cannot be deleted" });
-    next(err);
-  }
-};
+  const changed = await changeOne({
+    table: "supervision_missed_log", key: ["supervision_id"], where: "t.supervision_id = $1", params: [sessionId],
+    set: { rebooked_supervision_id: rebookedSessionId },
+  });
+  if (!changed) throw refusal(404, "This session is not in the missed and cancelled log");
+  await auditChange(req, "SET_SUPERVISION_REBOOKING", "SupervisionMissedLog", {
+    id: sessionId, clinicianId: session.clinician_id, ...changed,
+    detail: rebookedSessionId ? "Missed session rebooked" : "Missed session needs rebooking",
+  });
+  res.json({ sessionId, rebookedSessionId, rebooking: rebookedSessionId ? "rebooked" : "needs_rebooking" });
+});

@@ -424,7 +424,6 @@ const options = {
                   type: 'array',
                   items: { $ref: '#/components/schemas/ProjectMapping' },
                 },
-                cppe: { $ref: '#/components/schemas/CPPE' },
               },
             },
           ],
@@ -510,55 +509,6 @@ const options = {
               enum: ['active', 'inactive', 'archived'],
             },
             createdAt: { type: 'string', format: 'date-time' },
-          },
-        },
-
-        // ─────────────────────────────────────────────────────────
-        // SUPERVISION LOG
-        // ─────────────────────────────────────────────────────────
-        SupervisionLog: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', format: 'uuid' },
-            clinicianId: { type: 'string', format: 'uuid' },
-            date: { type: 'string', format: 'date-time' },
-            supervisor: { type: 'string' },
-            duration: {
-              type: 'integer',
-              description: 'Duration in minutes',
-            },
-            notes: { type: 'string' },
-            topics: {
-              type: 'array',
-              items: { type: 'string' },
-            },
-            createdAt: { type: 'string', format: 'date-time' },
-            updatedAt: { type: 'string', format: 'date-time' },
-          },
-        },
-
-        // ─────────────────────────────────────────────────────────
-        // CPPE
-        // ─────────────────────────────────────────────────────────
-        CPPE: {
-          type: 'object',
-          properties: {
-            clinicianId: { type: 'string', format: 'uuid' },
-            hoursCompleted: { type: 'integer' },
-            targetHours: { type: 'integer' },
-            courses: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string' },
-                  provider: { type: 'string' },
-                  hoursEarned: { type: 'integer' },
-                  completionDate: { type: 'string', format: 'date' },
-                },
-              },
-            },
-            updatedAt: { type: 'string', format: 'date-time' },
           },
         },
 

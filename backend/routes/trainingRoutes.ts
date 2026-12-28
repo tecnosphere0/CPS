@@ -1,0 +1,445 @@
+/**
+ * routes/trainingRoutes.ts: training and supervision (Module 07), mounted at /api/v1/training.
+ *
+ * The order in every route is: session, role, input (Zod), handler. Whose record it may be (an ops_manager's own
+ * staff, a clinician's own) is checked where the record is read: clinicianFor and sessionFor. Each role list is
+ * explained in lib/trainingAccess.ts.
+ */
+import { Router } from "express";
+import { z } from "zod";
+import { uploadComplianceFile } from "../middleware/upload.js";
+import {
+  validateBody, validateParams, validateQuery, uuidParam, emptyBodySchema, trainingFileLinkSchema,
+  createSessionSchema, updateSessionSchema, sessionStatusSchema, sessionRagSchema, reflectionSchema, sessionListQuerySchema, supervisionFormSchema,
+  missedLogQuerySchema, rebookingSchema, createCompetencySchema, updateCompetencySchema, clinicianCompetencySchema, selfAssessmentSchema,
+  updateCppeSchema, createAlertSchema, updateAlertSchema, createResourceSchema, updateResourceSchema, resourceListQuerySchema,
+} from "../lib/validation.js";
+import { only, CONTENT_ROLES, LIBRARY_ROLES, MANAGERS, MISSED_LOG_ROLES, RAG_CHANGE_ROLES, STATUS_ROLES } from "../lib/trainingAccess.js";
+import {
+  createSession, deleteSession, getMissedLog, getSession, listAllSessions, listClinicianSessions, listSupervisors, saveReflection, setRebooking,
+  setSessionRag, setSessionStatus, updateSession,
+} from "../controllers/supervisionController.js";
+import { addDocument, archiveDocument, createForm, getForm, refuseDocumentDelete, updateForm } from "../controllers/supervisionDocumentController.js";
+import {
+  createCompetency, deleteCompetency, getClinicianCompetencies, listCompetencies, requestFramework, reviewFramework, saveSelfAssessment,
+  setClinicianCompetency, updateCompetency,
+} from "../controllers/competencyController.js";
+import { getCppe, listCppe, updateCppe } from "../controllers/cppeController.js";
+import { acknowledgeAlert, createAlert, deleteAlert, listAcknowledgements, listAlerts, updateAlert } from "../controllers/mhraController.js";
+import { addResourceVersion, createResource, deleteResource, listResources, updateResource } from "../controllers/resourceController.js";
+import { createTrainingFileLink, openTrainingFile } from "../controllers/trainingFileController.js";
+
+const router = Router();
+
+const superAdmin = only("super_admin"); // the only role that deletes (section 10 pt17)
+const managers   = only(...MANAGERS);
+const clinician  = only("clinician");
+const status     = only(...STATUS_ROLES);
+const statusOrOwn  = only(...STATUS_ROLES, "clinician");
+const contentOrOwn = only(...CONTENT_ROLES, "clinician");
+
+/** Every name in these paths is an id. */
+const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(names.map((name) => [name, uuidParam]))));
+
+/**
+ * @openapi
+ * /api/v1/training/supervisions:
+ *   get:
+ *     summary: Supervision sessions, the latest first
+ *     description: >
+ *       An ops_manager gets their own staff only. No role gets notes, action items or a reflection in a list:
+ *       `hasNotes`, `hasForm` and `hasOriginal` say that there is something to open. workforce gets the RAG status only.
+ *     tags: [Training]
+ *     parameters:
+ *       - { in: query, name: clinician, schema: { type: string, format: uuid } }
+ *       - { in: query, name: supervisor, schema: { type: string, format: uuid } }
+ *       - { in: query, name: type, schema: { type: string, enum: [monthly, remote, reflection_incident] } }
+ *       - { in: query, name: status, schema: { type: string, enum: [booked, attended, missed, cancelled] } }
+ *       - { in: query, name: rag, schema: { type: string, enum: [red, amber, green] } }
+ *       - { in: query, name: from, schema: { type: string, format: date } }
+ *       - { in: query, name: to, schema: { type: string, format: date } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 200, maximum: 500 } }
+ *       - { in: query, name: offset, schema: { type: integer, default: 0 } }
+ *     responses:
+ *       200: { description: "{ sessions, total }" }
+ *       403: { description: Role not allowed }
+ * /api/v1/training/supervisors:
+ *   get:
+ *     summary: Who can be chosen as a supervisor (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ supervisors: [{ _id, name }] }" }
+ * /api/v1/training/clinicians/{id}/supervisions:
+ *   get:
+ *     summary: A clinician's sessions, without notes; a clinician gets their own
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ sessions, total }" }
+ *       403: { description: Role not allowed, or another clinician's record }
+ *   post:
+ *     summary: Add a session (super_admin, compliance_training)
+ *     description: >
+ *       `scheduledDate` and `type` are required. The supervisor is the one on Tab 1 unless `supervisorId` is sent. Without
+ *       a `status` a session from today on is booked and an earlier one attended. The RAG status follows the status.
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ session }" }
+ *       400: { description: A field is missing, wrong or not known; nothing was saved }
+ */
+router.get("/supervisions", ...status, validateQuery(sessionListQuerySchema), listAllSessions);
+router.get("/supervisors", ...managers, listSupervisors);
+router.get("/clinicians/:id/supervisions", ...statusOrOwn, ids("id"), listClinicianSessions);
+router.post("/clinicians/:id/supervisions", ...managers, ids("id"), validateBody(createSessionSchema), createSession);
+
+/**
+ * @openapi
+ * /api/v1/training/supervisions/{sessionId}:
+ *   get:
+ *     summary: One session
+ *     description: >
+ *       super_admin, compliance_training, director and the clinician it is about also get the notes, action items,
+ *       reflection and documents, and the opening is logged. A reflection that is still a draft is only for its writer.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ session }" }
+ *       403: { description: Role not allowed, or another clinician's record }
+ *   put:
+ *     summary: Change the date, type, supervisor, notes or action items (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ session }" }
+ *       400: { description: A field is wrong or not known; nothing was saved }
+ *   delete:
+ *     summary: Delete a session (super_admin)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: Deleted }
+ *       409: { description: The session has a locked original }
+ * /api/v1/training/supervisions/{sessionId}/status:
+ *   patch:
+ *     summary: Mark a session booked, attended, missed or cancelled (super_admin, compliance_training)
+ *     description: "`statusReason` is required for missed and cancelled. The RAG status follows: amber, green, red, none."
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ session }" }
+ *       400: { description: The reason is missing }
+ * /api/v1/training/supervisions/{sessionId}/rag:
+ *   patch:
+ *     summary: Change the RAG status by hand, with a reason (super_admin, compliance_training, workforce)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ session }" }
+ *       403: { description: Role not allowed }
+ * /api/v1/training/supervisions/{sessionId}/reflection:
+ *   put:
+ *     summary: Save or submit the reflection (the clinician it is about)
+ *     description: >
+ *       JSON, or multipart/form-data with an optional `file`. `text` saves a draft; `submit` hands it in. The text and the
+ *       lock are stored together, and after that the reflection cannot be changed.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ session }" }
+ *       400: { description: Submitted without a text }
+ *       409: { description: Locked, or no reflection is asked for }
+ */
+router.get("/supervisions/:sessionId", ...statusOrOwn, ids("sessionId"), getSession);
+router.put("/supervisions/:sessionId", ...managers, ids("sessionId"), validateBody(updateSessionSchema), updateSession);
+router.delete("/supervisions/:sessionId", ...superAdmin, ids("sessionId"), deleteSession);
+router.patch("/supervisions/:sessionId/status", ...managers, ids("sessionId"), validateBody(sessionStatusSchema), setSessionStatus);
+router.patch("/supervisions/:sessionId/rag", ...only(...RAG_CHANGE_ROLES), ids("sessionId"), validateBody(sessionRagSchema), setSessionRag);
+router.put("/supervisions/:sessionId/reflection", ...clinician, ids("sessionId"), uploadComplianceFile, validateBody(reflectionSchema), saveReflection);
+
+/**
+ * @openapi
+ * /api/v1/training/supervisions/{sessionId}/documents:
+ *   post:
+ *     summary: Upload the original, or its next version (super_admin, compliance_training)
+ *     description: The file is in the field `file`. It is locked at once. The first upload is the day a remote or incident session is shared.
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ document }" }
+ * /api/v1/training/supervisions/{sessionId}/documents/{documentId}:
+ *   delete:
+ *     summary: Always refused; a locked original is archived instead (super_admin)
+ *     tags: [Training]
+ *     responses:
+ *       409: { description: Locked }
+ * /api/v1/training/supervisions/{sessionId}/documents/{documentId}/archive:
+ *   patch:
+ *     summary: Archive a version of the original (super_admin)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ document }" }
+ * /api/v1/training/supervisions/{sessionId}/documents/{documentId}/file-link:
+ *   post:
+ *     summary: A short-lived link to the original; opening it is logged
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ url, expiresInSeconds }" }
+ *       403: { description: Role not allowed, or another clinician's record }
+ * /api/v1/training/supervisions/{sessionId}/reflection/file-link:
+ *   post:
+ *     summary: A short-lived link to the file of a reflection; opening it is logged
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ url, expiresInSeconds }" }
+ * /api/v1/training/supervisions/{sessionId}/form:
+ *   post:
+ *     summary: Create the monthly form (super_admin, compliance_training)
+ *     description: >
+ *       It has the clinician's details and no clinical cases. Competencies "achieved this session" in an earlier session
+ *       become "reviewed previously" (rule 10).
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ form }" }
+ *       409: { description: The session has a form, or is not a monthly one }
+ *   get:
+ *     summary: The form; the opening is logged
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ form }" }
+ *   put:
+ *     summary: Save the answers and the clinical cases (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ form }" }
+ * /api/v1/training/files/{token}:
+ *   get:
+ *     summary: Open a file with a link from file-link
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: The file }
+ *       403: { description: The link has expired or belongs to someone else }
+ */
+const link = validateBody(trainingFileLinkSchema);
+router.post("/supervisions/:sessionId/documents", ...managers, ids("sessionId"), uploadComplianceFile, validateBody(emptyBodySchema), addDocument);
+router.delete("/supervisions/:sessionId/documents/:documentId", ...superAdmin, ids("sessionId", "documentId"), refuseDocumentDelete);
+router.patch("/supervisions/:sessionId/documents/:documentId/archive", ...superAdmin, ids("sessionId", "documentId"), validateBody(emptyBodySchema), archiveDocument);
+router.post("/supervisions/:sessionId/documents/:documentId/file-link", ...contentOrOwn, ids("sessionId", "documentId"), link, createTrainingFileLink("original"));
+router.post("/supervisions/:sessionId/reflection/file-link", ...contentOrOwn, ids("sessionId"), link, createTrainingFileLink("reflection"));
+router.post("/supervisions/:sessionId/form", ...managers, ids("sessionId"), validateBody(emptyBodySchema), createForm);
+router.get("/supervisions/:sessionId/form", ...contentOrOwn, ids("sessionId"), getForm);
+router.put("/supervisions/:sessionId/form", ...managers, ids("sessionId"), validateBody(supervisionFormSchema), updateForm);
+router.get("/files/:token", ...only(...LIBRARY_ROLES), validateParams(z.object({ token: z.string().max(2000) })), openTrainingFile);
+
+/**
+ * @openapi
+ * /api/v1/training/missed-log:
+ *   get:
+ *     summary: The missed and cancelled sessions with their reason and rebooking status
+ *     description: An ops_manager gets their own staff only. `ytd` starts on 1 December. Without a filter it is the whole log.
+ *     tags: [Training]
+ *     parameters:
+ *       - { in: query, name: period, schema: { type: string, enum: [3m, 6m, 9m, 12m, ytd] } }
+ *       - { in: query, name: month, description: "YYYY-MM, instead of a period", schema: { type: string } }
+ *       - { in: query, name: clinician, schema: { type: string, format: uuid } }
+ *     responses:
+ *       200: { description: "{ entries, total }" }
+ *       403: { description: Role not allowed }
+ * /api/v1/training/missed-log/{sessionId}/rebooking:
+ *   put:
+ *     summary: Link the new session, or null to take the link away (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ sessionId, rebookedSessionId, rebooking }" }
+ */
+router.get("/missed-log", ...only(...MISSED_LOG_ROLES), validateQuery(missedLogQuerySchema), getMissedLog);
+router.put("/missed-log/:sessionId/rebooking", ...managers, ids("sessionId"), validateBody(rebookingSchema), setRebooking);
+
+/**
+ * @openapi
+ * /api/v1/training/competencies:
+ *   get:
+ *     summary: The master list (super_admin, compliance_training, director)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ competencies }" }
+ *   post:
+ *     summary: Add a competency (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ competency }" }
+ *       409: { description: Already in the list }
+ * /api/v1/training/competencies/{competencyId}:
+ *   put:
+ *     summary: Change the name or group, or make it inactive (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ competency }" }
+ *   delete:
+ *     summary: Delete a competency no clinician has a status for (super_admin)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: Deleted }
+ *       409: { description: In use }
+ * /api/v1/training/clinicians/{id}/competencies:
+ *   get:
+ *     summary: The clinician's status for each competency, and the framework request; a clinician gets their own
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ competencies, frameworkRequest }" }
+ * /api/v1/training/clinicians/{id}/competencies/{competencyId}:
+ *   put:
+ *     summary: Set the status, with the date it was demonstrated (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ competencies, frameworkRequest }" }
+ * /api/v1/training/clinicians/{id}/competency-framework:
+ *   post:
+ *     summary: Ask a new starter to assess themselves (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ frameworkRequest }" }
+ *       409: { description: One is already open }
+ *   put:
+ *     summary: Save the self-assessment, or hand it in with `submit` (the clinician)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ competencies, frameworkRequest }" }
+ *       409: { description: Nothing is asked for, or it is already submitted }
+ * /api/v1/training/clinicians/{id}/competency-framework/review:
+ *   post:
+ *     summary: Record that a submitted framework was reviewed (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ frameworkRequest }" }
+ */
+router.get("/competencies", ...only(...CONTENT_ROLES), listCompetencies);
+router.post("/competencies", ...managers, validateBody(createCompetencySchema), createCompetency);
+router.put("/competencies/:competencyId", ...managers, ids("competencyId"), validateBody(updateCompetencySchema), updateCompetency);
+router.delete("/competencies/:competencyId", ...superAdmin, ids("competencyId"), deleteCompetency);
+router.get("/clinicians/:id/competencies", ...contentOrOwn, ids("id"), getClinicianCompetencies);
+router.put("/clinicians/:id/competencies/:competencyId", ...managers, ids("id", "competencyId"), validateBody(clinicianCompetencySchema), setClinicianCompetency);
+router.post("/clinicians/:id/competency-framework", ...managers, ids("id"), validateBody(emptyBodySchema), requestFramework);
+router.put("/clinicians/:id/competency-framework", ...clinician, ids("id"), validateBody(selfAssessmentSchema), saveSelfAssessment);
+router.post("/clinicians/:id/competency-framework/review", ...managers, ids("id"), validateBody(emptyBodySchema), reviewFramework);
+
+/**
+ * @openapi
+ * /api/v1/training/cppe:
+ *   get:
+ *     summary: The CPPE status of the current clinicians
+ *     description: An ops_manager gets their own staff only. ops_manager and workforce do not get the notes and the exemption reason.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ records, total }" }
+ *       403: { description: Role not allowed }
+ * /api/v1/training/clinicians/{id}/cppe:
+ *   get:
+ *     summary: A clinician's CPPE record; a clinician gets their own
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ cppe }" }
+ *   put:
+ *     summary: Record enrolment, exemption, completion, the start date, modules or notes (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ cppe }" }
+ *       400: { description: A field is wrong or not known; nothing was saved }
+ */
+router.get("/cppe", ...status, listCppe);
+router.get("/clinicians/:id/cppe", ...statusOrOwn, ids("id"), getCppe);
+router.put("/clinicians/:id/cppe", ...managers, ids("id"), validateBody(updateCppeSchema), updateCppe);
+
+/**
+ * @openapi
+ * /api/v1/training/mhra-alerts:
+ *   get:
+ *     summary: The alerts, with how many have acknowledged; a clinician gets those sent to them
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ alerts }" }
+ *   post:
+ *     summary: Create an alert for every current clinician (super_admin, compliance_training)
+ *     description: multipart/form-data with `title`, `alertDate` and the document in `file`.
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ alert }" }
+ * /api/v1/training/mhra-alerts/{alertId}:
+ *   put:
+ *     summary: Correct the title or the date (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ alert }" }
+ *   delete:
+ *     summary: Delete an alert with its acknowledgements (super_admin)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: Deleted }
+ * /api/v1/training/mhra-alerts/{alertId}/acknowledgements:
+ *   get:
+ *     summary: Who has acknowledged and who has not (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ acknowledgements, total }" }
+ * /api/v1/training/mhra-alerts/{alertId}/acknowledge:
+ *   post:
+ *     summary: Acknowledge an alert (clinician); the first time stays on record
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ acknowledgedAt }" }
+ * /api/v1/training/mhra-alerts/{alertId}/file-link:
+ *   post:
+ *     summary: A short-lived link to the document
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ url, expiresInSeconds }" }
+ */
+router.get("/mhra-alerts", ...contentOrOwn, listAlerts);
+router.post("/mhra-alerts", ...managers, uploadComplianceFile, validateBody(createAlertSchema), createAlert);
+router.put("/mhra-alerts/:alertId", ...managers, ids("alertId"), validateBody(updateAlertSchema), updateAlert);
+router.delete("/mhra-alerts/:alertId", ...superAdmin, ids("alertId"), deleteAlert);
+router.get("/mhra-alerts/:alertId/acknowledgements", ...managers, ids("alertId"), listAcknowledgements);
+router.post("/mhra-alerts/:alertId/acknowledge", ...clinician, ids("alertId"), validateBody(emptyBodySchema), acknowledgeAlert);
+router.post("/mhra-alerts/:alertId/file-link", ...contentOrOwn, ids("alertId"), link, createTrainingFileLink("mhra"));
+
+/**
+ * @openapi
+ * /api/v1/training/resources:
+ *   get:
+ *     summary: The resources library with the versions of each file (every role except finance)
+ *     tags: [Training]
+ *     parameters:
+ *       - { in: query, name: category, schema: { type: string } }
+ *       - { in: query, name: search, schema: { type: string } }
+ *     responses:
+ *       200: { description: "{ resources }" }
+ *   post:
+ *     summary: Add a resource (super_admin, compliance_training)
+ *     description: multipart/form-data with `title`, `category` and `file`.
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ resource }" }
+ * /api/v1/training/resources/{resourceId}:
+ *   put:
+ *     summary: Change the title or the category (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ resource }" }
+ *   delete:
+ *     summary: Delete a resource with its versions (super_admin)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: Deleted }
+ * /api/v1/training/resources/{resourceId}/versions:
+ *   post:
+ *     summary: Replace the file; the earlier versions stay (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ resource }" }
+ * /api/v1/training/resources/{resourceId}/file-link:
+ *   post:
+ *     summary: A short-lived link to the current file, or to `version`
+ *     tags: [Training]
+ *     responses:
+ *       201: { description: "{ url, expiresInSeconds }" }
+ */
+const library = only(...LIBRARY_ROLES);
+router.get("/resources", ...library, validateQuery(resourceListQuerySchema), listResources);
+router.post("/resources", ...managers, uploadComplianceFile, validateBody(createResourceSchema), createResource);
+router.put("/resources/:resourceId", ...managers, ids("resourceId"), validateBody(updateResourceSchema), updateResource);
+router.delete("/resources/:resourceId", ...superAdmin, ids("resourceId"), deleteResource);
+router.post("/resources/:resourceId/versions", ...managers, ids("resourceId"), uploadComplianceFile, validateBody(emptyBodySchema), addResourceVersion);
+router.post("/resources/:resourceId/file-link", ...library, ids("resourceId"), link, createTrainingFileLink("resource"));
+
+export default router;

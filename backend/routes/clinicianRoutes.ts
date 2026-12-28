@@ -15,7 +15,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
 import { z } from "zod";
-import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
+import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
 import { requireClinicianSelf } from "../middleware/clinicianSelfAccess.js";
@@ -56,14 +56,7 @@ import {
   deleteProjectMapping,
 } from "../controllers/projectMappingController.js";
 
-import {
-  getLogs as getSupervisionLogs,
-  addLog as addSupervisionLog,
-  updateLog as updateSupervisionLog,
-  deleteLog as deleteSupervisionLog,
-} from "../controllers/supervisionController.js";
 
-import { getCPPE, updateCPPE } from "../controllers/cppeController.js";
 import { updateOnboarding, sendWelcomePack } from "../controllers/onboardingController.js";
 
 const router = Router();
@@ -347,76 +340,6 @@ router.get("/:id/leave", ...leaveReader, requireClinicianSelf("id"), leaveBalanc
  */
 router.get("/:id/project-mappings", ...reader, validateParams(idParamSchema), getProjectMappings);
 
-/**
- * @swagger
- * /api/clinicians/{id}/supervision:
- *   get:
- *     tags:
- *       - Supervision
- *     summary: Get supervision logs
- *     description: Retrieve supervision session logs and notes for clinician
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *       - in: query
- *         name: from
- *         schema:
- *           type: string
- *           format: date
- *       - in: query
- *         name: to
- *         schema:
- *           type: string
- *           format: date
- *     responses:
- *       200:
- *         description: Supervision logs retrieved
- *         content:
- *           application/json:
- *             schema:
- *               type: array
- *               items:
- *                 $ref: '#/components/schemas/SupervisionLog'
- *       404:
- *         description: Clinician not found
- */
-router.get("/:id/supervision", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getSupervisionLogs);
-
-/**
- * @swagger
- * /api/clinicians/{id}/cppe:
- *   get:
- *     tags:
- *       - CPPE Management
- *     summary: Get CPPE records
- *     description: Retrieve Continuing Professional Practice Education records
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     responses:
- *       200:
- *         description: CPPE records retrieved
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/CPPE'
- *       404:
- *         description: Clinician not found
- */
-router.get("/:id/cppe", ...leaveReader, requireClinicianSelf("id"), validateParams(idParamSchema), getCPPE);
-
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: CLINICIAN CREATE                                     */
 /* ═════════════════════════════════════════════════════════ */
@@ -637,61 +560,6 @@ router.post("/:id/leave", ...clinicianLeaveWriter, requireClinicianSelf("id"), l
  *         description: Clinician not found
  */
 router.post("/:id/project-mappings", ...writer, validateParams(idParamSchema), validateBody(addProjectMappingSchema), createProjectMapping);
-
-/**
- * @swagger
- * /api/clinicians/{id}/supervision:
- *   post:
- *     tags:
- *       - Supervision
- *     summary: Create supervision log
- *     description: Record a supervision session with notes and observations
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - date
- *               - supervisor
- *             properties:
- *               date:
- *                 type: string
- *                 format: date-time
- *               supervisor:
- *                 type: string
- *               duration:
- *                 type: integer
- *                 description: Duration in minutes
- *               notes:
- *                 type: string
- *               topics:
- *                 type: array
- *                 items:
- *                   type: string
- *     responses:
- *       201:
- *         description: Supervision log created
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/SupervisionLog'
- *       400:
- *         description: Invalid input
- *       404:
- *         description: Clinician not found
- */
-router.post("/:id/supervision", ...writer, validateParams(idParamSchema), validateBody(addSupervisionLogSchema), addSupervisionLog);
 
 
 
@@ -958,117 +826,6 @@ router.put("/:id/leave/:entryId", ...writer, leaveBalanceRedactionMiddleware, va
  *         description: Mapping or clinician not found
  */
 router.put("/:id/project-mappings/:mappingId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), mappingId: z.string().trim().min(1).max(100) })), validateBody(addProjectMappingSchema), updateProjectMapping);
-
-/**
- * @swagger
- * /api/clinicians/{id}/supervision/{logId}:
- *   put:
- *     tags:
- *       - Supervision
- *     summary: Update supervision log
- *     description: Modify existing supervision session record
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *       - in: path
- *         name: logId
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               date:
- *                 type: string
- *                 format: date-time
- *               duration:
- *                 type: integer
- *               notes:
- *                 type: string
- *               topics:
- *                 type: array
- *                 items:
- *                   type: string
- *     responses:
- *       200:
- *         description: Supervision log updated
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/SupervisionLog'
- *       404:
- *         description: Log or clinician not found
- */
-router.put("/:id/supervision/:logId", ...clinicianLeaveWriter, requireClinicianSelf("id"), validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), validateBody(addSupervisionLogSchema), updateSupervisionLog);
-
-
-
-/**
- * @swagger
- * /api/clinicians/{id}/cppe:
- *   put:
- *     tags:
- *       - CPPE Management
- *     summary: Update CPPE records
- *     description: Update Continuing Professional Practice Education records
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             properties:
- *               hoursCompleted:
- *                 type: integer
- *               targetHours:
- *                 type: integer
- *               courses:
- *                 type: array
- *                 items:
- *                   type: object
- *                   properties:
- *                     title:
- *                       type: string
- *                     provider:
- *                       type: string
- *                     hoursEarned:
- *                       type: integer
- *                     completionDate:
- *                       type: string
- *                       format: date
- *     responses:
- *       200:
- *         description: CPPE records updated
- *         content:
- *           application/json:
- *             schema:
- *               $ref: '#/components/schemas/CPPE'
- *       400:
- *         description: Invalid input
- *       404:
- *         description: Clinician not found
- */
-router.put("/:id/cppe", ...writer, validateParams(idParamSchema), validateBody(updateCPPEDocSchema), updateCPPE);
 
 /**
  * @swagger
@@ -1419,39 +1176,6 @@ router.delete("/:id/leave/:entryId", ...writer, leaveBalanceRedactionMiddleware,
  *         description: Insufficient permissions
  */
 router.delete("/:id/project-mappings/:mappingId", ...writer, validateParams(z.object({ id: z.string().trim().min(1).max(100), mappingId: z.string().trim().min(1).max(100) })), deleteProjectMapping);
-
-/**
- * @swagger
- * /api/clinicians/{id}/supervision/{logId}:
- *   delete:
- *     tags:
- *       - Supervision
- *     summary: Delete supervision log
- *     description: Remove a supervision session record
- *     security:
- *       - bearerAuth: []
- *     parameters:
- *       - in: path
- *         name: id
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *       - in: path
- *         name: logId
- *         required: true
- *         schema:
- *           type: string
- *           format: uuid
- *     responses:
- *       204:
- *         description: Supervision log deleted
- *       404:
- *         description: Log or clinician not found
- *       403:
- *         description: Insufficient permissions
- */
-router.delete("/:id/supervision/:logId", ...admin, validateParams(z.object({ id: z.string().trim().min(1).max(100), logId: z.string().trim().min(1).max(100) })), deleteSupervisionLog);
 
 /**
  * @swagger

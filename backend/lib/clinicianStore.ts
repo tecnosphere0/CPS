@@ -12,6 +12,9 @@ export const CPPE_DEFAULTS = {
   exempt:       false,
   completed:    false,
   startDate:    null as string | null,   // the course start, "YYYY-MM-DD"
+  exemptReason: null as string | null,
+  maxDays:      null as number | null,   // null = the limit in cppe_settings
+  courseMonths: null as number | null,
   // Kept in legacy_fields: the specification gives these no new home.
   enrolledAt:   null as string | null,
   completedAt:  null as string | null,
@@ -30,6 +33,9 @@ const cppe = createTableStore({
     { field: "exempt",    column: "exempt",     type: "boolean", notNull: true },
     { field: "completed", column: "completed",  type: "boolean", notNull: true },
     { field: "startDate", column: "start_date", type: "date" },
+    { field: "exemptReason", column: "exempt_reason", type: "textNull" },
+    { field: "maxDays",      column: "max_days",      type: "integer" },
+    { field: "courseMonths", column: "course_months", type: "integer" },
   ],
 });
 
@@ -44,6 +50,13 @@ const isObject = (value: any) => !!value && typeof value === "object" && !Array.
 /** Without a CPPE record, a status that could not be moved out of the clinician's JSON still counts. */
 const join = (clinician: any, row: any) =>
   ({ ...clinician, cppeStatus: statusOf(row ?? (isObject(clinician.cppeStatus) ? clinician.cppeStatus : {})) });
+
+/** Saves a clinician's CPPE and nothing else of the clinician; returns it as it is stored. */
+export async function saveCppe(clinicianId: string, status: any): Promise<any> {
+  await ensureClinicianRow(clinicianId);
+  const row = await cppe.record(clinicianId);
+  return statusOf(await cppe.persist({ ...statusOf(status), _id: clinicianId, createdAt: row?.createdAt }));
+}
 
 export const clinicianStore: ModelStore = {
   async rows() {

@@ -1,93 +1,63 @@
 /**
- * controllers/cppeController.ts — Module 3
- *
- * CPPE (Centre for Pharmacy Postgraduate Education) training tracker.
- * Read and saved as cppeStatus of the Clinician model, which stores it in cppe_records.
- *
- * Endpoints under /api/clinicians/:id/cppe
- *   GET   → returns clinician.cppeStatus
- *   PUT   → updates clinician.cppeStatus
+ * controllers/cppeController.ts: CPPE records (TRN 09). Days used come from Module 08 and the on-track formula is
+ * open (section 10 pt23), so neither is worked out here: the record is stored and shown as it was entered.
  */
+import { query } from "../config/db.js";
+import Clinician from "../models/Clinician.js";
+import { saveCppe } from "../lib/clinicianStore.js";
+import { isCurrentClinician, ukDay } from "../lib/clinicianCompliance.js";
+import { isOwnStaff } from "../lib/complianceAccess.js";
+import { clinicianFor, cppeView, roleOf } from "../lib/trainingAccess.js";
+import { auditChange, handle } from "../lib/trainingStore.js";
 
-import { Request, Response, NextFunction } from "express";
-import Clinician     from "../models/Clinician.js";
-import { logAudit }  from "../middleware/auditLogger.js";
-import { normalizeId } from "../lib/ids.js";
-import { assertClinicianAccess } from "../lib/clinicianAccess.js";
+/** The limits for everyone, until Module 14 has a screen for them. */
+async function limits(): Promise<{ maxDays: number; courseMonths: number }> {
+  return (await query(`SELECT max_days AS "maxDays", course_months AS "courseMonths" FROM cppe_settings`)).rows[0];
+}
 
-const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
-const toId = (v: any) => normalizeId(v);
-
-const DEFAULT_CPPE = {
-  enrolled:    false,
-  exempt:      false,
-  completed:   false,
-  enrolledAt:  null,
-  completedAt: null,
-  progressPct: 0,
-  modules:     [],
-  notes:       "",
+const recordOf = (clinician: any, defaults: { maxDays: number; courseMonths: number }) => {
+  const cppe = clinician.cppeStatus;
+  return {
+    ...cppe, clinicianId: clinician._id, clinicianName: clinician.fullName,
+    maxDays: cppe.maxDays ?? defaults.maxDays, courseMonths: cppe.courseMonths ?? defaults.courseMonths,
+  };
 };
 
-const calcProgress = (modules: any[] = []) => {
-  if (!modules.length) return 0;
-  const done = modules.filter((m) => m?.status === "completed").length;
-  return Math.round((done / modules.length) * 100);
-};
+const progress = (modules: any[]): number =>
+  modules.length ? Math.round((modules.filter((m) => m.status === "completed").length / modules.length) * 100) : 0;
 
-/* ─── GET ────────────────────────────────────────────────── */
-export const getCPPE = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    // @ts-ignore
-    const id = await assertClinicianAccess(req, req.params.id);
+/** GET /cppe: the current clinicians; an ops_manager gets their own staff. */
+export const listCppe = handle(async (req, res) => {
+  const user = (req as any).user;
+  const [clinicians, defaults] = await Promise.all([(Clinician as any).find({}).lean(), limits()]);
+  const today = ukDay();
+  const records = clinicians
+    .filter((c: any) => isCurrentClinician(c, today) && (roleOf(user) !== "ops_manager" || isOwnStaff(c, user)))
+    .sort((a: any, b: any) => String(a.fullName).localeCompare(String(b.fullName)))
+    .map((c: any) => cppeView(recordOf(c, defaults), user));
+  res.json({ records, total: records.length });
+});
 
-    const clinician = await Clinician.findById(id).lean();
-    if (!clinician) return res.status(404).json({ message: "Clinician not found" });
+/** GET /clinicians/:id/cppe */
+export const getCppe = handle(async (req, res) => {
+  const clinician = await clinicianFor(req, String(req.params.id));
+  res.json({ cppe: cppeView(recordOf(clinician, await limits()), (req as any).user) });
+});
 
-    res.json({ cppe: { ...DEFAULT_CPPE, ...(clinician.cppeStatus || {}) } });
-  } catch (err) {
-    next(err);
-  }
-};
+/** PUT /clinicians/:id/cppe */
+export const updateCppe = handle(async (req, res) => {
+  const id = String(req.params.id);
+  const clinician = await clinicianFor(req, id);
+  const before = clinician.cppeStatus;
+  const next = { ...before, ...req.body };
+  const time = new Date().toISOString();
+  if (req.body.enrolled && !before.enrolledAt) next.enrolledAt = time;
+  if (req.body.completed && !before.completedAt) next.completedAt = time;
+  if (req.body.modules) next.progressPct = progress(req.body.modules);
 
-/* ─── UPDATE ─────────────────────────────────────────────── */
-export const updateCPPE = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const id = toId(req.params.id);
-    if (!id) return res.status(400).json({ message: "Invalid clinician id" });
-
-    const before = await Clinician.findById(id).lean();
-    if (!before) return res.status(404).json({ message: "Clinician not found" });
-
-    const incoming = req.body?.cppe || req.body || {};
-    const merged: any   = { ...DEFAULT_CPPE, ...(before.cppeStatus || {}), ...incoming };
-
-    // Auto-stamp dates when toggling
-    if (incoming.enrolled === true && !before.cppeStatus?.enrolledAt) {
-      merged.enrolledAt = new Date().toISOString();
-    }
-    if (incoming.completed === true && !before.cppeStatus?.completedAt) {
-      merged.completedAt = new Date().toISOString();
-    }
-    if (Array.isArray(merged.modules) && merged.modules.length) {
-      merged.progressPct = calcProgress(merged.modules);
-    }
-
-    const updated = await Clinician.findByIdAndUpdate(
-      id,
-      { cppeStatus: merged },
-      { new: true }
-    );
-
-    await logAudit(req, "UPDATE_CLINICIAN_CPPE", "Clinician", {
-      resourceId: id,
-      detail: `Updated CPPE status for clinician "${before.fullName || id}"`,
-      before: safeJson(before.cppeStatus),
-      after:  safeJson(merged),
-    });
-
-    res.json({ cppe: updated?.cppeStatus });
-  } catch (err) {
-    next(err);
-  }
-};
+  const saved = await saveCppe(id, next);
+  await auditChange(req, "UPDATE_CLINICIAN_CPPE", "Cppe", {
+    id, clinicianId: id, detail: `CPPE of ${clinician.fullName} changed: ${Object.keys(req.body).join(", ")}`, before, after: saved,
+  });
+  res.json({ cppe: cppeView(recordOf({ ...clinician, cppeStatus: saved }, await limits()), (req as any).user) });
+});

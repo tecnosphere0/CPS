@@ -6,6 +6,7 @@ import { Request, Response } from "express";
 import Clinician from "../models/Clinician.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import { coverSearch, entityAccess, combinedLeaveBalance } from "../lib/clinicianCover.js";
+import { withoutCppe } from "../lib/trainingAccess.js";
 import { CLINICIAN_ROLE_VISIBILITY } from "../config/clinicianConfig.js";
 
 const safe = (o: any) => { try { return JSON.parse(JSON.stringify(o ?? null)); } catch { return null; } };
@@ -41,7 +42,7 @@ export const setAvailability = async (req: Request, res: Response) => {
       before: safe(before.availability),
       after:  safe(availability),
     });
-    return res.json({ clinician: updated });
+    return res.json({ clinician: withoutCppe(updated) });
   } catch (err: any) {
     return res.status(500).json({ message: "Failed to set availability", error: err?.message });
   }

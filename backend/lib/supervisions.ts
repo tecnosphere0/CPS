@@ -1,0 +1,113 @@
+/**
+ * lib/supervisions.ts: supervision sessions (TRN 01, TRN 05, TRN 12): finding them, which fields of one a user may
+ * see, and the log of who opened what.
+ */
+import { Request } from "express";
+import { query } from "../config/db.js";
+import { clinicianFor, maySeeContent, pick, roleOf, userIdOf } from "./trainingAccess.js";
+import { auditChange, refusal, toApi } from "./trainingStore.js";
+
+/** The types that ask the clinician for a reflection (TRN 05). */
+export const REFLECTION_TYPES = ["remote", "reflection_incident"];
+
+/** TRN 01. The documents give a cancelled session no colour (section 10 pt3), so it has none until a person gives it one. */
+export const RAG_OF_STATUS: Record<string, string | null> = { booked: "amber", attended: "green", missed: "red", cancelled: null };
+
+export interface SessionFilter {
+  clinician?: string; supervisor?: string; type?: string; status?: string; rag?: string; from?: string; to?: string;
+  limit?: number; offset?: number;
+}
+
+/** What a list must not load: it can hold clinical cases, and opening it is logged. */
+const CONTENT_COLUMNS = `'{notes,reflection_text,legacy_fields}'::text[]`;
+
+const FROM = `
+  FROM supervisions s
+  JOIN clinicians c ON c.id = s.clinician_id
+  LEFT JOIN app_records a ON a.model = 'Clinician' AND a.id = s.clinician_id::text
+  LEFT JOIN users u ON u.id = s.supervisor_id`;
+const ROW = `jsonb_build_object(
+    'clinician_name', COALESCE(a.data->>'fullName', c.full_name),
+    'supervisor_name', COALESCE(u.full_name, CASE WHEN jsonb_typeof(s.legacy_fields->'supervisor') = 'string' THEN s.legacy_fields->>'supervisor' END),
+    'has_notes', s.notes ~ '\\S',
+    'has_form', EXISTS (SELECT 1 FROM supervision_forms f WHERE f.supervision_id = s.id),
+    'has_original', EXISTS (SELECT 1 FROM supervision_documents d WHERE d.supervision_id = s.id AND d.archived_at IS NULL))`;
+/** The ops manager of the clinician, as an id or, in older records, an object. */
+export const OPS_LEAD = `COALESCE(a.data#>>'{opsLead,_id}', a.data->>'opsLead')`;
+
+/** Sessions, the latest first. An ops_manager gets those of their own staff. */
+export async function listSessions(filter: SessionFilter, user: any): Promise<{ sessions: any[]; total: number }> {
+  const params: any[] = [];
+  const where: string[] = [];
+  const add = (condition: string, value: any) => { if (value) where.push(condition.replace("?", () => `$${params.push(value)}`)); };
+  add("s.clinician_id = ?", filter.clinician);
+  add("s.supervisor_id = ?", filter.supervisor);
+  add("s.type = ?", filter.type);
+  add("s.status = ?", filter.status);
+  add("s.rag_status = ?", filter.rag);
+  add("s.scheduled_date >= ?", filter.from);
+  add("s.scheduled_date <= ?", filter.to);
+  if (roleOf(user) === "ops_manager") add(`${OPS_LEAD} = ?`, userIdOf(user));
+  const matching = `${FROM} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
+  const [rows, count] = await Promise.all([
+    query(
+      `SELECT to_jsonb(s) - ${CONTENT_COLUMNS} || ${ROW} AS row ${matching}
+        ORDER BY s.scheduled_date DESC NULLS LAST, s.created_at DESC, s.id
+        LIMIT ${filter.limit ?? "NULL"} OFFSET ${filter.offset ?? 0}`, params),
+    query(`SELECT count(*)::int AS n ${matching}`, params),
+  ]);
+  return { sessions: rows.rows.map((r: any) => sessionView(r.row, user)), total: count.rows[0].n };
+}
+
+/** The session, if this user may see it, with its content. What goes out is decided by sessionView and sessionContent. */
+export async function sessionFor(req: Request, sessionId: string): Promise<any> {
+  const { rows } = await query(`SELECT to_jsonb(s) || ${ROW} AS row ${FROM} WHERE s.id = $1`, [sessionId]);
+  if (!rows[0]) throw refusal(404, "Session not found");
+  await clinicianFor(req, rows[0].row.clinician_id);
+  return rows[0].row;
+}
+
+const WORKFORCE_FIELDS = ["_id", "clinicianId", "clinicianName", "supervisorId", "supervisorName", "scheduledDate", "type", "status", "ragStatus", "ragManual"];
+const OPS_FIELDS = [...WORKFORCE_FIELDS, "statusReason", "reflectionStatus", "reflectionSharedOn"];
+const FULL_FIELDS = [...OPS_FIELDS, "reflectionSubmittedAt", "hasNotes", "hasForm", "hasOriginal", "createdAt", "updatedAt"];
+
+/** A session without its content: no notes, no action items and no reflection for anyone. */
+export function sessionView(row: any, user: any): any {
+  const role = roleOf(user);
+  return pick(toApi(row), role === "workforce" ? WORKFORCE_FIELDS : role === "ops_manager" ? OPS_FIELDS : FULL_FIELDS);
+}
+
+/** The reflection. A draft is only for the clinician who writes it; others read it once it is submitted. */
+export const reflectionOf = (row: any, user: any): any => {
+  const readable = row.reflection_status === "completed" || roleOf(user) === "clinician";
+  return {
+    status: row.reflection_status, sharedOn: row.reflection_shared_on, submittedAt: row.reflection_submitted_at,
+    text: readable ? row.reflection_text : null, fileName: readable ? row.reflection_doc_name : null,
+  };
+};
+
+/** The content of a session, for a role that may read it. `legacyFields` is what the earlier log held that has no field here. */
+export function sessionContent(row: any, user: any): any {
+  if (!maySeeContent(user)) return {};
+  const { actionItems, ...legacyFields } = row.legacy_fields ?? {};
+  return { notes: row.notes, actionItems: actionItems ?? [], legacyFields, reflection: reflectionOf(row, user) };
+}
+
+/** TRN 12: an opening is on record before anything is sent. */
+export async function logOpening(
+  req: Request, session: any, items: Array<"notes" | "form" | "original" | "reflection">,
+  { documentId = null, download = false }: { documentId?: string | null; download?: boolean } = {},
+): Promise<void> {
+  await query(
+    `INSERT INTO supervision_access_log (user_id, clinician_id, supervision_id, document_id, item, action)
+     SELECT $1::uuid, $2::uuid, $3::uuid, $4::uuid, item, $6 FROM unnest($5::text[]) item`,
+    [userIdOf((req as any).user), session.clinician_id, session.id, documentId, items, download ? "download" : "open"]);
+}
+
+/** The audit entry of a session. The text of a reflection is in it once it is submitted; a draft is its writer's own. */
+export function auditSession(req: Request, action: string, detail: string, { before, after }: { before?: any; after?: any }): Promise<void> {
+  const shown = (row: any) => (row?.reflection_text && row.reflection_status !== "completed"
+    ? { ...row, reflection_text: `(a draft of ${row.reflection_text.length} characters)` } : row);
+  const row = after ?? before;
+  return auditChange(req, action, "Supervision", { id: row.id, clinicianId: row.clinician_id, detail, before: shown(before), after: shown(after) });
+}
