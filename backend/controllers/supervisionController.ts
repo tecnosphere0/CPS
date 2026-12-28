@@ -12,9 +12,12 @@ import {
   DAY, OPS_LEAD, RAG_OF_STATUS, REFLECTION_TYPES, STANDS, auditSession, listSessions, logOpening, mustBeSession, reflectionOf, sessionContent,
   sessionFor, sessionView,
 } from "../lib/supervisions.js";
-import { markOverdueReflections, recordEmptyMonths, supervisionTracker } from "../lib/supervisionStatus.js";
-import { sendTrainingNotices } from "../lib/trainingNotices.js";
-import { TRAINING_JOB_HOUR } from "../config/trainingConfig.js";
+import { confirmPastSessions, markOverdueReflections, recordEmptyMonths, supervisionTracker } from "../lib/supervisionStatus.js";
+import { calendarSyncStatus } from "../lib/supervisionCalendar.js";
+import { DAILY_NOTICES, sendAtOnce, sendTrainingNotices } from "../lib/trainingNotices.js";
+import { leaveModule } from "../lib/leaveModule.js";
+import { syncCalendars } from "../integrations/microsoft/microsoft.sync.js";
+import { ABSENCE_NOTICE_HOUR, TRAINING_JOB_HOUR } from "../config/trainingConfig.js";
 import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 import { removeFile, withStoredFile } from "../lib/trainingFiles.js";
 import { auditChange } from "../lib/trainingStore.js";
@@ -49,28 +52,50 @@ async function checkSupervisor(supervisorId: string): Promise<void> {
   if (!rows.length) throw refusal(400, "The supervisor is not a user who can supervise");
 }
 
-/** GET /supervision-tracker: each clinician's colour, the last and the next session (TRN 01). */
+/** GET /supervision-tracker: each clinician's colour, the last and the next session (TRN 01), and the state of the calendar sync (TRN 02). */
 export const getTracker = handle(async (req, res) => {
-  const clinicians = await supervisionTracker(userOf(req));
-  res.json({ clinicians, total: clinicians.length });
+  const [clinicians, calendarSync] = await Promise.all([supervisionTracker(userOf(req)), calendarSyncStatus()]);
+  res.json({ clinicians, total: clinicians.length, calendarSync });
 });
 
 /**
- * The daily job (CRON_SECRET), at 06:00 UK time: the month that ended last is red for a clinician who had no session in
- * it (TRN 01), a reflection is overdue on day 7 (TRN 05), and the reminders and alerts go out (TRN 14). Running it again
- * on the same day changes and sends nothing.
- *
- * The scheduler (GET) counts in UTC and calls at 05:00 and at 06:00, as for the job of Module 06; a call before 06:00 UK
- * time does nothing. A POST, by hand, runs at any time.
+ * A job of the scheduler (CRON_SECRET). The scheduler (GET) counts in UTC, so a job with an hour is called at the two
+ * UTC hours that can be that hour in the UK; a call before it does nothing. A POST, by hand, runs at any time.
  */
-export const dailyTrainingJob = handle(async (req, res) => {
+const job = (fromHour: number, run: (req: Request, now: number) => Promise<object>) => handle(async (req, res) => {
   const expected = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
   if (!safeEqualSecret(req.headers.authorization, expected)) throw refusal(401, "Unauthorized");
   const now = Date.now();
-  if (req.method === "GET" && ukHour(now) < TRAINING_JOB_HOUR) return res.json({ success: true, skipped: `Runs from 0${TRAINING_JOB_HOUR}:00 UK time` });
-  const emptyMonths = await recordEmptyMonths(req, ukDay(now));
-  const reflectionsOverdue = await markOverdueReflections(req, ukDay(now));
-  res.json({ success: true, emptyMonths, reflectionsOverdue, notices: await sendTrainingNotices(now) });
+  if (req.method === "GET" && ukHour(now) < fromHour) return res.json({ success: true, skipped: `Runs from 0${fromHour}:00 UK time` });
+  res.json({ success: true, ...await run(req, now) });
+});
+
+/**
+ * At 06:00 UK time: a past booking that was not cancelled is attended (TRN 01, section 10 pt3), the month that ended last
+ * is red for a clinician who had no session in it (TRN 01), a reflection is overdue on day 7 (TRN 05), and the reminders
+ * and alerts go out (TRN 14). Running it again on the same day changes and sends nothing.
+ */
+export const dailyTrainingJob = job(TRAINING_JOB_HOUR, async (req, now) => ({
+  autoConfirmed: await confirmPastSessions(req, ukDay(now)),
+  emptyMonths: await recordEmptyMonths(req, ukDay(now)),
+  reflectionsOverdue: await markOverdueReflections(req, ukDay(now)),
+  notices: await sendTrainingNotices(now, DAILY_NOTICES),
+}));
+
+/**
+ * At 07:00 UK time, rule 20 (TRN 11): who has a meeting today with a clinician who is absent is told, and nobody else.
+ * `calendarsNotRead`: whoever these calendars are of gets no notice, because the sync failed.
+ */
+export const absenceNoticeJob = job(ABSENCE_NOTICE_HOUR, async (_req, now) => ({
+  absencesKnown: (await leaveModule.absencesOn(ukDay(now))) !== null,
+  calendarsNotRead: (await calendarSyncStatus()).calendars.filter((c) => c.status === "failed").length,
+  notices: await sendTrainingNotices(now, ["absence_meeting"]),
+}));
+
+/** Every 30 minutes (TRN 02): the calendars are read. When one cannot be, Compliance and Training is told at once, one time for each failure. */
+export const calendarSyncJob = job(0, async (_req, now) => {
+  const sync = await syncCalendars(now);
+  return { ...sync, notices: sync.failed ? await sendAtOnce("calendar_sync_failed") : null };
 });
 
 /** GET /supervisions */
@@ -123,10 +148,13 @@ export const updateSession = handle(async (req, res) => {
   // Nothing is written yet, so the question can be taken back, also after its deadline.
   const unasked = type && !asksForReflection && ["pending", "overdue"].includes(session.reflection_status)
     && !session.reflection_submitted_at && !session.reflection_text && !session.reflection_doc_name;
+  // The system marked it because its day had gone by. On a day still to come it is a booking again.
+  const bookedAgain = session.auto_confirmed && scheduledDate >= ukDay();
   const changed = await changeOne({
     table: "supervisions", where: "t.id = $1", params: [sessionId],
     set: {
       ...(scheduledDate !== undefined && { scheduled_date: scheduledDate }),
+      ...(bookedAgain && { status: "booked", auto_confirmed_at: null, ...(!session.rag_manual && { rag_status: RAG_OF_STATUS.booked }) }),
       ...(type !== undefined && { type }),
       ...(supervisorId !== undefined && { supervisor_id: supervisorId }),
       ...(notes !== undefined && { notes }),
@@ -151,7 +179,7 @@ export const setSessionStatus = handle(async (req, res) => {
   if (!session.empty_month && (!session.scheduled_date || !session.type)) throw refusal(409, "This older entry has no date or type yet: add them first");
   const changed = await changeOne({
     table: "supervisions", where: "t.id = $1", params: [sessionId],
-    set: { status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status], rag_manual: false, updated_at: now() },
+    set: { status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status], rag_manual: false, auto_confirmed_at: null, updated_at: now() },
   });
   if (!changed) throw refusal(404, "Session not found");
   await auditSession(req, "SET_SUPERVISION_STATUS", `Supervision marked ${status}${statusReason ? `: ${statusReason}` : ""}`, changed);

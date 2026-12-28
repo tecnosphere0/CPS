@@ -10,6 +10,8 @@
     { "path": "/api/clinicians/cron/basic-info-reminders", "schedule": "0 6 * * *" },
     { "path": "/api/v1/training/cron/daily", "schedule": "0 5 * * *" },
     { "path": "/api/v1/training/cron/daily", "schedule": "0 6 * * *" },
+    { "path": "/api/v1/training/cron/absence-notices", "schedule": "0 6 * * *" },
+    { "path": "/api/v1/training/cron/absence-notices", "schedule": "0 7 * * *" },
     { "path": "/api/auth/cron/anonymise-leavers", "schedule": "0 3 * * *" }
   ]
 }

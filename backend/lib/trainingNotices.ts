@@ -10,6 +10,7 @@
  * A clinician gets nothing before their first day, once they have left, or while they are away. Only Module 08 knows who
  * is away; until it is built nobody is taken to be (`leaveChecked: false`).
  */
+import { v5 as uuidv5 } from "uuid";
 import { query } from "../config/db.js";
 import { FRAMEWORK_DAYS, MHRA_DAYS, MISSED_NOTICE_DAYS, REFLECTION_DAYS, REFLECTION_REMINDER_DAYS, RESOURCE_NOTICE_DAYS } from "../config/trainingConfig.js";
 import Clinician from "../models/Clinician.js";
@@ -22,6 +23,7 @@ import { clinicianEmail } from "./complianceReview.js";
 import { cppeRecords } from "./cppe.js";
 import { longDate } from "./emailTemplates.js";
 import { leaveModule } from "./leaveModule.js";
+import { CALENDAR_STATUS, SYNC_FAILED } from "./supervisionCalendar.js";
 import { DAY, REFLECTION_OPEN, STANDS } from "./supervisions.js";
 import { isUuid } from "./tableStore.js";
 
@@ -57,6 +59,9 @@ async function peopleOn(today: string) {
     present: started.filter((c) => !away?.includes(c._id)),
     leaveChecked: away !== null,
     compliance, directors,
+    /** An active user who is not a clinician. */
+    colleague: (id: string): Recipient[] =>
+      users.filter((u: any) => u._id === id && u.role !== "clinician" && u.email).map((u: any) => ({ id: u._id, name: u.fullName, email: u.email })),
     lead: (clinician: any) => leads.filter((u) => u.id === idOf(clinician.opsLead)),
     async self(clinician: any): Promise<Recipient[]> {
       const email = await clinicianEmail(clinician);
@@ -164,10 +169,59 @@ const cppe = (since: (r: any) => string | null, text: (r: any) => string): Finde
   return records.filter(since).map((r) => ({ subjectId: r.clinicianId, dueOn: since(r)!, line: `${r.clinicianName}: ${text(r)}`, to: people.compliance }));
 };
 
+/**
+ * TRN 11, rule 20: a clinician is absent today and somebody has a meeting with them. That person is told, and nobody
+ * else: not why the clinician is absent, and nothing when the sync of their calendar failed (section 10 pt11).
+ *
+ * A meeting is one in a calendar that is read or, PROVISIONAL, a session booked here with a supervisor: without the
+ * latter nothing could be sent before the calendars are connected. A session somebody marked cancelled or missed does
+ * not count, whatever the calendar still says.
+ */
+const absenceMeeting: Finder = async (today, people) => {
+  const absent = [...new Set((await leaveModule.absencesOn(today) ?? []).map((a) => a.clinicianId))].filter(people.working);
+  if (!absent.length) return [];
+  const { rows } = await query(
+    `SELECT DISTINCT x.clinician_id, x.owner FROM (
+       SELECT k.clinician_id, k.supervisor_id AS owner FROM calendar_meetings k
+        WHERE k.day = $1::date AND k.removed_at IS NULL AND NOT EXISTS (
+          SELECT 1 FROM supervisions s WHERE s.clinician_id = k.clinician_id AND s.supervisor_id = k.supervisor_id AND s.scheduled_date = k.day AND s.status IN ('missed','cancelled'))
+       UNION
+       SELECT s.clinician_id, s.supervisor_id FROM supervisions s
+        WHERE s.scheduled_date = $1::date AND s.status = 'booked' AND s.supervisor_id IS NOT NULL AND COALESCE(${CALENDAR_STATUS("$1::date")}, '') NOT IN ('moved','removed')
+     ) x WHERE x.clinician_id = ANY($2::uuid[]) AND NOT ${SYNC_FAILED("x.owner")} ORDER BY x.clinician_id, x.owner`, [today, absent]);
+  return about(rows, people).map((r) => ({
+    subjectId: r.clinician_id, dueOn: today, to: people.colleague(r.owner), line: `${r.clinician.fullName}: absent on ${longDate(today)}`,
+  }));
+};
+
+/** The notification and the action of the leave log of Module 03, now for the owner of the meeting only. Once, also when the email is tried again. */
+async function absenceInApp(to: Recipient, notices: Notice[]): Promise<void> {
+  for (const { subjectId, dueOn, line } of notices) {
+    const records = {
+      notification: { type: "absence_alert", userId: to.id, message: `${line}. You have a meeting with them that day.`, read: false },
+      action_item: { ownerId: to.id, title: "Absence follow-up required", detail: `${line}. Move or cancel your meeting with them.`, dueDate: dueOn, status: "open", source: "leave_absence_workflow" },
+    };
+    for (const [model, data] of Object.entries(records)) {
+      await query(
+        `INSERT INTO app_records (model, id, data, created_at, updated_at) VALUES ($1, $2, $3::jsonb, now(), now()) ON CONFLICT DO NOTHING`,
+        [model, uuidv5(`absence|${dueOn}|${to.id}`, subjectId), JSON.stringify({ ...data, clinicianId: subjectId, clinicianName: line.split(": ")[0], dates: [dueOn], createdAt: new Date().toISOString() })]);
+    }
+  }
+}
+
+/** TRN 02, TRN 14: once for each time a calendar stops being readable. */
+const calendarSyncFailed: Finder = async (_today, people) => {
+  const { rows } = await query(
+    `SELECT y.supervisor_id AS id, u.full_name AS name, y.last_error AS error, ${UK_DATE("y.failed_since")}::text AS since
+       FROM supervisor_calendar_sync y JOIN users u ON u.id = y.supervisor_id WHERE y.status = 'failed' ORDER BY lower(u.full_name)`);
+  return rows.map((r: any) => ({ subjectId: r.id, dueOn: r.since, to: people.compliance, line: `${r.name}, since ${longDate(r.since)}: ${r.error}` }));
+};
+
 const TO_STAFF = "/dashboard/clinicians?tab=supervision-log";
 const TO_CPPE = "/dashboard/clinicians?tab=cppe-status";
 const TO_PORTAL = "/portal/clinician";
-interface Kind { find: Finder; subject: string; intro: string; note?: string; path: string }
+/** `also` runs for what is about to be sent; it has to be safe to run twice. */
+interface Kind { find: Finder; subject: string; intro: string; note?: string; path: string; also?: (to: Recipient, notices: Notice[]) => Promise<void> }
 const KINDS = {
   supervision_missed: {
     find: supervisionMissed, subject: "Supervision missed", intro: "These supervision sessions were missed, or a month ended without one:", path: TO_STAFF,
@@ -202,8 +256,17 @@ const KINDS = {
     find: cppe((r) => (r.courseEnded ? r.courseEndsOn : null), (r) => `the ${r.courseMonths} months ended on ${longDate(r.courseEndsOn)}`),
     subject: "CPPE course time is over", intro: "The course time of these clinicians is over and CPPE is not marked completed:", path: TO_CPPE,
   },
+  calendar_sync_failed: {
+    find: calendarSyncFailed, subject: "Calendar sync failed", intro: "These calendars cannot be read. The last known status is kept and their bookings are flagged:",
+    note: "While a calendar cannot be read, past bookings with its owner are not confirmed by themselves and its owner gets no notice about an absent clinician.", path: TO_STAFF,
+  },
+  absence_meeting: {
+    find: absenceMeeting, also: absenceInApp, subject: "A clinician you are meeting today is absent", intro: "You have a meeting today with:", path: TO_STAFF,
+  },
 } satisfies Record<string, Kind>;
 export type TrainingEvent = keyof typeof KINDS;
+/** Those of the job at 06:00. Rule 20 has its own hour (TRN 11). */
+export const DAILY_NOTICES = (Object.keys(KINDS) as TrainingEvent[]).filter((event) => event !== "absence_meeting");
 
 /** Keeps what was not sent to this person yet, and records it as sent. */
 async function claim(event: TrainingEvent, to: Recipient, notices: Notice[]): Promise<Notice[]> {
@@ -222,11 +285,11 @@ const release = (event: TrainingEvent, to: Recipient, notices: Notice[]) => quer
 const AT_A_TIME = 5;
 
 /**
- * Sends the notices of these kinds that are due and were not sent yet. `left` counts the emails for which there was no
- * time within `limitMs`; they go with the next run.
+ * Sends the notices of these kinds that are due and were not sent yet; with `subjectId` only those about it. `left`
+ * counts the emails for which there was no time within `limitMs`; they go with the next run.
  */
 export async function sendTrainingNotices(
-  now: number = Date.now(), events: TrainingEvent[] = Object.keys(KINDS) as TrainingEvent[], limitMs = Infinity,
+  now: number, events: TrainingEvent[], limitMs = Infinity, subjectId?: string,
 ): Promise<{ leaveChecked: boolean; sent: Partial<Record<TrainingEvent, SendCount & { left: number }>> }> {
   const started = performance.now();
   const today = ukDay(now);
@@ -234,10 +297,10 @@ export async function sendTrainingNotices(
   const failures = { inARow: 0 }; // one mail server for all of them
   const result: Partial<Record<TrainingEvent, SendCount & { left: number }>> = {};
   for (const event of events) {
-    const { find, ...text } = KINDS[event] as Kind;
+    const { find, also, ...text } = KINDS[event] as Kind;
     const count = (result[event] = { ...newCount(), left: 0 });
     const byRecipient = new Map<string, { to: Recipient; notices: Notice[] }>();
-    for (const notice of await find(today, people)) {
+    for (const notice of (await find(today, people)).filter((n) => !subjectId || n.subjectId === subjectId)) {
       if (!notice.to.length) count.noRecipient++;
       for (const to of notice.to) {
         if (!byRecipient.has(to.id)) byRecipient.set(to.id, { to, notices: [] });
@@ -254,7 +317,10 @@ export async function sendTrainingNotices(
         await sendOnce(
           async () => (fresh = await claim(event, to, notices)).length > 0,
           () => release(event, to, fresh),
-          () => sendTrainingNoticeEmail({ ...text, event, name: to.name, email: to.email, lines: fresh.map((n) => n.line) }),
+          async () => {
+            await also?.(to, fresh);
+            await sendTrainingNoticeEmail({ ...text, event, name: to.name, email: to.email, lines: fresh.map((n) => n.line) });
+          },
         );
       }
     }));
@@ -265,10 +331,13 @@ export async function sendTrainingNotices(
 /** How long a request may take for its emails. */
 const REQUEST_MS = 20_000;
 
-/** For the request that made the record: its emails go at once. A failure does not undo the record; the daily job tries again. */
-export async function sendAtOnce(event: "mhra_alert" | "new_resource"): Promise<(SendCount & { left: number }) | null> {
+/**
+ * For the request that made the record: its emails go at once. A failure does not undo the record; the daily job tries again.
+ * For `absence_meeting` it is the clinician whose absence was recorded; one that starts later waits for its own 07:00.
+ */
+export async function sendAtOnce(event: TrainingEvent, subjectId?: string): Promise<(SendCount & { left: number }) | null> {
   try {
-    return (await sendTrainingNotices(Date.now(), [event], REQUEST_MS)).sent[event]!;
+    return (await sendTrainingNotices(Date.now(), [event], REQUEST_MS, subjectId)).sent[event]!;
   } catch (err: any) {
     console.error(`[training] the emails of ${event} could not be prepared:`, err.message);
     return null;

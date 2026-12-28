@@ -16,7 +16,7 @@ import {
 } from "../lib/validation.js";
 import { only, CONTENT_ROLES, LIBRARY_ROLES, MANAGERS, MISSED_LOG_ROLES, RAG_CHANGE_ROLES, STATUS_ROLES } from "../lib/trainingAccess.js";
 import {
-  createSession, dailyTrainingJob, deleteSession, getMissedLog, getSession, getTracker, listAllSessions, listClinicianSessions, listSupervisors,
+  absenceNoticeJob, calendarSyncJob, createSession, dailyTrainingJob, deleteSession, getMissedLog, getSession, getTracker, listAllSessions, listClinicianSessions, listSupervisors,
   saveReflection, setRebooking, setSessionRag, setSessionStatus, updateSession,
 } from "../controllers/supervisionController.js";
 import { addDocument, archiveDocument, createForm, getForm, refuseDocumentDelete, updateForm } from "../controllers/supervisionDocumentController.js";
@@ -49,28 +49,53 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *     description: >
  *       The colour is that of the latest session recorded as attended (green) or missed (red), or changed by hand
  *       (`ragFrom`). A cancelled session does not count and a booked one changes nothing; a clinician who has only
- *       bookings is amber. `null` means nothing is recorded yet. `toConfirm` counts booked sessions whose day has passed.
+ *       bookings is amber. `null` means nothing is recorded yet. `autoConfirmed` counts sessions that are green because
+ *       their day went by and nobody cancelled them; `toConfirm` counts past bookings that were not marked, because the
+ *       calendar contradicts them or cannot be read. `calendarSync` has the state of each calendar that is read.
  *       An ops_manager gets their own staff only.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ clinicians, total }" }
+ *       200: { description: "{ clinicians, total, calendarSync: { connected, calendars } }" }
  *       403: { description: Role not allowed }
  * /api/v1/training/cron/daily:
  *   post:
  *     summary: The daily job (CRON_SECRET), also as GET for the scheduler, which does nothing before 06:00 UK time
  *     description: >
- *       The month that ended last becomes red, with an entry in the missed log, for each clinician who was in service all
+ *       A booking whose day went by and that was not cancelled becomes attended and green, marked as confirmed by the
+ *       system (`autoConfirmed` on the session). The month that ended last becomes red, with an entry in the missed log, for each clinician who was in service all
  *       month and had no session in it. A reflection becomes overdue on day 7. Then the reminders to clinicians and the
  *       alerts of TRN 14 go out by email. Running it again on the same day changes and sends nothing.
  *       `leaveChecked: false` means that nobody was left out for leave, because Module 08 is not there yet.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ success, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, left } } } }, or { success, skipped }" }
+ *       200: { description: "{ success, autoConfirmed, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, left } } } }, or { success, skipped }" }
+ *       401: { description: The secret is missing or wrong }
+ * /api/v1/training/cron/absence-notices:
+ *   post:
+ *     summary: Rule 20 (CRON_SECRET), also as GET for the scheduler, which does nothing before 07:00 UK time
+ *     description: >
+ *       Whoever has a meeting today with a clinician who is on approved leave or sick is told, and nobody else. Nothing
+ *       is sent to someone whose calendar could not be read; `calendarsNotRead` counts those calendars.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ success, absencesKnown, calendarsNotRead, notices }, or { success, skipped }" }
+ *       401: { description: The secret is missing or wrong }
+ * /api/v1/training/cron/calendar-sync:
+ *   post:
+ *     summary: Reads the supervisors' calendars from Microsoft (CRON_SECRET), also as GET for the scheduler
+ *     description: >
+ *       To be called every 30 minutes once the calendars are connected; until then it answers `connected: false`. It
+ *       never sets a status or a colour. When a calendar cannot be read, Compliance and Training is told once.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ success, connected, read, failed, unknown, notices }" }
  *       401: { description: The secret is missing or wrong }
  */
 router.get("/supervision-tracker", ...status, getTracker);
-router.get("/cron/daily", dailyTrainingJob);
-router.post("/cron/daily", dailyTrainingJob);
+for (const [path, job] of [["/cron/daily", dailyTrainingJob], ["/cron/absence-notices", absenceNoticeJob], ["/cron/calendar-sync", calendarSyncJob]] as const) {
+  router.get(path, job);
+  router.post(path, job);
+}
 
 /**
  * @openapi

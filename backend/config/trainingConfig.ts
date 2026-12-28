@@ -10,6 +10,9 @@ export const REQUIRED_FORM_ANSWERS: string[] = [];
 /** The daily job runs from this hour, UK time, as the one of Module 06 does. */
 export const TRAINING_JOB_HOUR = 6;
 
+/** TRN 11: who has a meeting with an absent clinician is told from this hour, UK time. An ESTIMATE in the documents (pt11). */
+export const ABSENCE_NOTICE_HOUR = 7;
+
 /** TRN 05: a reflection is overdue on this day, counted from the day the original was shared (decided, section 10 pt6). */
 export const REFLECTION_DAYS = 7;
 /** TRN 05: the days of the reminders before that. An ESTIMATE in the documents. Once overdue the reminder goes every day. */
