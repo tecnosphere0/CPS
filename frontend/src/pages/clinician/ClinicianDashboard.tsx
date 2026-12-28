@@ -15,6 +15,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useMyRota } from "../../hooks/useRota";
 import { usePractices } from "../../hooks/usePractice";
 import { MyComplianceCard } from "../../components/compliance/MyComplianceCard";
+import { MyTrainingCard } from "../../components/training/MyTrainingCard";
 import { buildPracticeNameMap, resolvePracticeName } from "../../lib/practiceNames";
 
 /* ── Interfaces ───────────────────────────────────────────── */
@@ -613,6 +614,7 @@ export default function ClinicianDashboard() {
       )}
 
       <MyComplianceCard clinicianId={clinicianId} />
+      <MyTrainingCard clinicianId={clinicianId} />
 
       {/* ── Quick Action Buttons ──────────────────────────── */}
       <div className="flex flex-col sm:flex-row gap-3">
