@@ -6,6 +6,7 @@ import { Request } from "express";
 import { query } from "../config/db.js";
 import { REFLECTION_DAYS } from "../config/trainingConfig.js";
 import { ukDay } from "./clinicianCompliance.js";
+import { CALENDAR_DAY, CALENDAR_STATUS, SYNC_FAILED } from "./supervisionCalendar.js";
 import { clinicianFor, maySeeContent, pick, roleOf, userIdOf } from "./trainingAccess.js";
 import { auditChange, refusal, toApi } from "./trainingStore.js";
 
@@ -62,6 +63,10 @@ const ROW = (today: string) => `jsonb_build_object(
     'clinician_name', COALESCE(a.data->>'fullName', c.full_name),
     'supervisor_name', COALESCE(u.full_name, CASE WHEN jsonb_typeof(s.legacy_fields->'supervisor') = 'string' THEN s.legacy_fields->>'supervisor' END),
     'empty_month', to_char(s.empty_month, 'YYYY-MM'),
+    'auto_confirmed', s.auto_confirmed_at IS NOT NULL,
+    'calendar_status', ${CALENDAR_STATUS(today)},
+    'calendar_day', ${CALENDAR_DAY},
+    'calendar_failed', s.status = 'booked' AND ${SYNC_FAILED("s.supervisor_id")},
     'has_notes', s.notes ~ '\\S',
     'has_form', EXISTS (SELECT 1 FROM supervision_forms f WHERE f.supervision_id = s.id),
     'form_completed_at', (SELECT f.completed_at FROM supervision_forms f WHERE f.supervision_id = s.id),
@@ -105,7 +110,8 @@ export async function sessionFor(req: Request, sessionId: string): Promise<any> 
   return rows[0].row;
 }
 
-const WORKFORCE_FIELDS = ["_id", "clinicianId", "clinicianName", "supervisorId", "supervisorName", "scheduledDate", "emptyMonth", "type", "status", "ragStatus", "ragManual"];
+const WORKFORCE_FIELDS = ["_id", "clinicianId", "clinicianName", "supervisorId", "supervisorName", "scheduledDate", "emptyMonth", "type", "status", "ragStatus", "ragManual",
+  "autoConfirmed", "calendarStatus", "calendarDay", "calendarFailed"];
 const OPS_FIELDS = [...WORKFORCE_FIELDS, "statusReason", "reflectionStatus", "reflectionSharedOn", "reflectionOverdueOn"];
 const FULL_FIELDS = [...OPS_FIELDS, "reflectionSubmittedAt", "hasNotes", "hasForm", "formCompletedAt", "hasOriginal", "createdAt", "updatedAt"];
 
