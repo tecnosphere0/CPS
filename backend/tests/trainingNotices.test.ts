@@ -70,6 +70,9 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
     return { id: id as string, title };
   };
 
+  /** Where the emails of each kind sent in these tests lead to. */
+  const screens: Record<string, string> = {};
+
   /** The emails of this kind to this address, as the lines in each. */
   const mails = (event: TrainingEvent, email: string): string[][] =>
     mail.mock.calls.map((c: any) => c[0]).filter((m: any) => m.event === event && m.email === email).map((m: any) => m.lines);
@@ -115,6 +118,7 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
   });
   // Later tests do not see the records of earlier ones.
   afterEach(async () => {
+    for (const [m] of mail.mock.calls) screens[m.event] = m.path;
     jest.restoreAllMocks();
     const mine = `SELECT id::uuid FROM app_records WHERE model = 'Clinician' AND data->>'email' LIKE 'step4.%'`;
     await query(`DELETE FROM mhra_alerts WHERE title LIKE 'Alert %'`);
@@ -488,6 +492,25 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
       expect((await request(app).get(JOB)).status).toBe(401);
       expect((await request(app).post(JOB).set("Authorization", "Bearer wrong")).status).toBe(401);
     });
+  });
+
+  it("each email leads to the screen where it is dealt with (TRN 14)", () => {
+    expect(Object.keys(screens).length).toBeGreaterThan(0);
+    expect({
+      supervision_missed: "/dashboard/supervision-cancellations",
+      reflection_reminder: "/portal/clinician/remote-supervision",
+      reflection_overdue: "/dashboard/remote-supervision?reflection=overdue",
+      mhra_alert: "/portal/clinician/mhra",
+      mhra_reminder: "/portal/clinician/mhra",
+      mhra_not_acknowledged: "/dashboard/mhra",
+      new_resource: "/portal/clinician/resources",
+      framework_not_submitted: "/dashboard/clinicians",
+      cppe_behind: "/dashboard/cppe?progress=behind",
+      cppe_no_dates: "/dashboard/cppe",
+      cppe_course_over: "/dashboard/cppe",
+      calendar_sync_failed: "/dashboard/supervision",
+      absence_meeting: "/dashboard/supervision",
+    }).toMatchObject(screens);
   });
 
   it("the email escapes what people typed, and a long list is cut off", () => {
