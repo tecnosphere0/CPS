@@ -7,7 +7,7 @@ import path from "path";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
 import { storageService } from "../services/storageService.js";
-import { detectFileSignature } from "../middleware/upload.js";
+import { sendFile } from "../lib/fileLinks.js";
 import { complianceClinician, userIdOf } from "../lib/complianceAccess.js";
 import { signFileLink, readFileLink, logFileAccess, storedPathOf } from "../lib/complianceFiles.js";
 import { COMPLIANCE_FILE_LINK_SECONDS } from "../config/clinicianConfig.js";
@@ -45,8 +45,6 @@ export const createFileLink = async (req: Request, res: Response, next: NextFunc
   }
 };
 
-const SHOWN_IN_BROWSER = ["application/pdf", "image/png", "image/jpeg"];
-
 /** GET /files/:token */
 export const openFile = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -66,15 +64,7 @@ export const openFile = async (req: Request, res: Response, next: NextFunction) 
       action: link.download ? "download" : "open",
     });
 
-    const type = detectFileSignature(file, fileName)?.mime ?? "application/octet-stream";
-    const place = !link.download && SHOWN_IN_BROWSER.includes(type) ? "inline" : "attachment";
-    res.setHeader("Content-Type", type);
-    res.setHeader("Content-Disposition",
-      `${place}; filename="${fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(fileName).replace(/['()*]/g, (c: string) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`);
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Cache-Control", "private, no-store");
-    res.setHeader("Referrer-Policy", "no-referrer");
-    res.send(file);
+    sendFile(res, file, fileName, link.download);
   } catch (err) {
     answer(err, res, next);
   }
