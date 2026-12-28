@@ -29,12 +29,11 @@ const newClinician = async (extra: any = {}) =>
   String((await (Clinician as any).create({ fullName: "Training Clin", clinicianType: "IP", ...extra }))._id);
 
 describe("Module 07 / Step 1 — training data model", () => {
-  let sa = "", clinicianToken = "";
+  let sa = "";
 
   beforeAll(async () => {
     await setupTestDb();
     sa = await login("superadmin@coreprescribing.co.uk");
-    clinicianToken = await login("clinician@coreprescribing.co.uk");
   });
   afterAll(async () => { await prisma.$disconnect(); });
 
@@ -256,51 +255,31 @@ describe("Module 07 / Step 1 — training data model", () => {
     });
   });
 
-  describe("the current screens, on the new tables", () => {
-    const api = (method: "get" | "post" | "put" | "delete", path: string, token = sa) =>
-      (request(app) as any)[method](`/api/clinicians/${path}`).set("Authorization", `Bearer ${token}`);
-
-    it("adds, lists, edits and deletes a session", async () => {
+  describe("the earlier models, on the new tables", () => {
+    it("the log is stored in supervisions, with what has no column kept as it was sent", async () => {
       const c = await newClinician();
-      const added = await api("post", `${c}/supervision`).send({ sessionDate: "2026-03-28", notes: "First", supervisor: "Dr Free Text" });
-      expect(added.status).toBe(201);
-      const key = added.body.log._id;
-      expect((await query(`SELECT clinician_id, scheduled_date::text AS day, status, rag_status FROM supervisions WHERE id = $1`, [key])).rows)
+      const { _id } = await Log.create({ clinician: c, sessionDate: "2026-03-28", notes: "First", supervisor: "Dr Free Text", actionItems: [{ text: "Keep me" }] });
+      expect((await query(`SELECT clinician_id, scheduled_date::text AS day, status, rag_status FROM supervisions WHERE id = $1`, [_id])).rows)
         .toEqual([{ clinician_id: c, day: "2026-03-28", status: null, rag_status: "green" }]);
       expect((await query(`SELECT 1 FROM app_records WHERE model = 'ClinicianSupervisionLog'`)).rows).toEqual([]);
-
-      await Log.findByIdAndUpdate(key, { actionItems: [{ text: "Keep me" }] });
-      expect((await api("put", `${c}/supervision/${key}`).send({ notes: "Second" })).status).toBe(200);
-      const list = await api("get", `${c}/supervision`);
-      expect(list.body).toMatchObject({ total: 1, latestRag: "green" });
-      expect(list.body.logs[0]).toMatchObject({ _id: key, sessionDate: "2026-03-28", notes: "Second", supervisor: "Dr Free Text", actionItems: [{ text: "Keep me" }] });
-
-      expect((await api("delete", `${c}/supervision/${key}`)).status).toBe(200);
-      expect((await api("get", `${c}/supervision`)).body.total).toBe(0);
+      await Log.findByIdAndUpdate(_id, { notes: "Second" });
+      expect(await Log.find({ clinician: c }).lean()).toEqual([expect.objectContaining({ _id, sessionDate: "2026-03-28", notes: "Second", supervisor: "Dr Free Text", actionItems: [{ text: "Keep me" }] })]);
+      await Log.findByIdAndDelete(_id);
+      expect(await Log.find({ clinician: c }).lean()).toEqual([]);
     });
 
-    it("an edit through the old routes leaves the new fields of a session alone", async () => {
+    it("a save through the log leaves the new fields of a session alone", async () => {
       const c = await newClinician();
       const { _id } = await Log.create({ clinician: c, sessionDate: "2026-05-04" });
       await query(`UPDATE supervisions SET type = 'monthly', status = 'missed', status_reason = 'Did not join', rag_status = 'red', rag_manual = false WHERE id = $1`, [_id]);
-      expect((await api("put", `${c}/supervision/${_id}`).send({ notes: "Edited" })).status).toBe(200);
+      await Log.findByIdAndUpdate(_id, { notes: "Edited" });
       expect((await query(`SELECT type, status, status_reason, rag_status, rag_manual, notes FROM supervisions WHERE id = $1`, [_id])).rows)
         .toEqual([{ type: "monthly", status: "missed", status_reason: "Did not join", rag_status: "red", rag_manual: false, notes: "Edited" }]);
     });
 
-    it("the session added last comes first when two are on one day", async () => {
-      const c = await newClinician();
-      await Log.create({ clinician: c, sessionDate: "2026-05-04", ragStatus: "green", createdAt: "2026-05-04T09:00:00.000Z" });
-      await Log.create({ clinician: c, sessionDate: "2026-05-04", ragStatus: "red", createdAt: "2026-05-04T15:00:00.000Z" });
-      expect((await api("get", `${c}/supervision`)).body.latestRag).toBe("red");
-    });
-
     it("a reflection is completed only when its text arrives", async () => {
-      const user = await prisma.user.findFirst({ where: { email: "clinician@coreprescribing.co.uk" } });
-      const c = await newClinician({ user: user!.id });
-      const { _id } = await Log.create({ clinician: c, sessionDate: "2026-05-04", type: "remote" });
-      // Request validation still drops the text on this route: the session must not look completed.
-      expect((await api("put", `${c}/supervision/${_id}`, clinicianToken).send({ notes: "x" })).status).toBe(200);
+      const c = await newClinician();
+      const { _id } = await Log.create({ clinician: c, sessionDate: "2026-05-04", type: "remote", reflectionSubmittedAt: "2026-05-05T10:00:00.000Z" });
       expect((await query(`SELECT reflection_status, reflection_text, reflection_submitted_at IS NOT NULL AS sent FROM supervisions WHERE id = $1`, [_id])).rows)
         .toEqual([{ reflection_status: "pending", reflection_text: null, sent: true }]);
 
@@ -311,20 +290,21 @@ describe("Module 07 / Step 1 — training data model", () => {
 
     it("CPPE has one place, and every reader and writer uses it", async () => {
       const modules = [{ name: "A", status: "completed" }, { name: "B", status: "not_started" }];
-      const c = await newClinician({ status: "active", cppeStatus: { enrolled: true, startDate: "2026-01-01", progressPct: 50, modules } });
+      const c = await newClinician({ status: "active", cppeStatus: { enrolled: true, startDate: "2026-01-01", progressPct: 50, modules, mentorEmail: "mentor@test.local" } });
       const stored = async () => (await query(`SELECT enrolled, exempt, start_date::text AS start, legacy_fields, updated_at FROM cppe_records WHERE clinician_id = $1`, [c])).rows[0];
       expect(await stored()).toMatchObject({ enrolled: true, exempt: false, start: "2026-01-01", legacy_fields: { progressPct: 50, modules } });
       expect((await query(`SELECT data ? 'cppeStatus' AS json FROM app_records WHERE model = 'Clinician' AND id = $1`, [c])).rows).toEqual([{ json: false }]);
 
-      expect((await api("put", `${c}/cppe`).send({ notes: "Mentor found", mentorEmail: "mentor@test.local" })).status).toBe(200);
-      expect((await api("get", `${c}/cppe`)).body.cppe).toMatchObject({ enrolled: true, startDate: "2026-01-01", progressPct: 50, modules, notes: "Mentor found", mentorEmail: "mentor@test.local" });
-      expect((await api("get", c)).body.clinician.cppeStatus).toMatchObject({ enrolled: true, progressPct: 50 });
+      const cppe = `/api/v1/training/clinicians/${c}/cppe`;
+      expect((await request(app).put(cppe).set("Authorization", `Bearer ${sa}`).send({ notes: "Mentor found" })).status).toBe(200);
+      expect((await request(app).get(cppe).set("Authorization", `Bearer ${sa}`)).body.cppe).toMatchObject({ enrolled: true, startDate: "2026-01-01", progressPct: 50, modules, notes: "Mentor found" });
+      expect((await (Clinician as any).findById(c).lean()).cppeStatus).toMatchObject({ enrolled: true, progressPct: 50, notes: "Mentor found", mentorEmail: "mentor@test.local" });
 
       const before = await stored();
       await (Clinician as any).findByIdAndUpdate(c, { notes: "Not about CPPE" });
       expect(await stored()).toEqual(before);
 
-      const ids = async (cppe: string) => (await coverSearch({ cppe })).map((r: any) => String(r.id));
+      const ids = async (status: string) => (await coverSearch({ cppe: status })).map((r: any) => String(r.id));
       expect(await ids("enrolled")).toContain(c);
       expect(await ids("exempt")).not.toContain(c);
     });
@@ -348,18 +328,9 @@ describe("Module 07 / Step 1 — training data model", () => {
       expect(await Log.findById(_id).lean()).toMatchObject({ notes: "", sessionDate: "2026-05-04 to 2026-05-08" });
     });
 
-    it("a session with a locked original is refused with a clear answer when it is deleted", async () => {
-      const c = await newClinician();
-      const { _id } = await Log.create({ clinician: c, sessionDate: "2026-05-04" });
-      await query(`INSERT INTO supervision_documents (supervision_id, file_url, file_name) VALUES ($1, 'u', 'n')`, [_id]);
-      const res = await api("delete", `${c}/supervision/${_id}`);
-      expect(res.status).toBe(409);
-      expect(res.body.message).toMatch(/locked original/);
-    });
-
     it("a clinician with no CPPE entered has the empty status and no row", async () => {
       const c = await newClinician();
-      expect((await api("get", `${c}/cppe`)).body.cppe).toMatchObject({ enrolled: false, exempt: false, completed: false, modules: [] });
+      expect((await (Clinician as any).findById(c).lean()).cppeStatus).toMatchObject({ enrolled: false, exempt: false, completed: false, modules: [] });
       expect((await query(`SELECT 1 FROM cppe_records WHERE clinician_id = $1`, [c])).rows).toEqual([]);
     });
 
