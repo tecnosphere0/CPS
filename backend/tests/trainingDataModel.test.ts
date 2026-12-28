@@ -97,7 +97,7 @@ describe("Module 07 / Step 1 — training data model", () => {
     it("keeps an exact copy of every old record", async () => {
       const copy = await rows(`SELECT id, data FROM training_app_records_legacy WHERE model = 'ClinicianSupervisionLog'`);
       expect(Object.fromEntries(copy.map((r) => [r.id, r.data]))).toEqual(old);
-      expect(await rows(`SELECT model, count(*)::int AS n FROM training_app_records_legacy GROUP BY 1 ORDER BY 1`)).toEqual([
+      expect(await rows(`SELECT model, count(*)::int AS n FROM training_app_records_legacy GROUP BY 1 ORDER BY model COLLATE "C"`)).toEqual([
         { model: "Clinician", n: 5 }, { model: "ClinicianSupervisionLog", n: 8 },
         { model: "clinician_supervision_logs", n: 2 }, { model: "clinicians.cppe_status", n: 2 },
       ]);
