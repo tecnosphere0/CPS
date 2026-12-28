@@ -64,7 +64,7 @@ function MobileCard<T>({ row, index, columns, renderMobileRow, getRowClassName }
           const val = resolveValue(col, row, index, "mobile");
           if (val === "" || val === null || val === undefined) return null;
           return (
-            <div key={col.id || col.key || (col.header as string)}>
+            <div key={col.id || col.key || (col.header as string)} className="min-w-0 break-words">
               <p className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-1">
                 {col.mobileLabel || col.header}
               </p>
@@ -208,7 +208,7 @@ export default function DataTable<T>({
           .dt-wrap::-webkit-scrollbar-thumb:hover { background: #cbd5e1; }
         `}</style>
 
-        <div className="dt-wrap w-full overflow-x-auto">
+        <div className="dt-wrap relative w-full overflow-x-auto">
           <table className={`w-full border-collapse ${tableClassName}`}>
 
             {/* ── Header ── */}
@@ -343,7 +343,7 @@ export default function DataTable<T>({
             </div>
 
             {/* Right — navigation */}
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <NavBtn onClick={() => updatePage(1)} disabled={activePage <= 1} title="First page">
                 <ChevronsLeft size={13} />
               </NavBtn>
