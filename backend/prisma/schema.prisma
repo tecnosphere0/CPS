@@ -207,6 +207,9 @@ model supervisions {
   status_reason                           String?
   rag_status                              String?
   rag_manual                              Boolean                  @default(false)
+  /// Set while the system, and no person, marked a booking that went by as attended (TRN 01).
+  auto_confirmed_at                       DateTime?                @db.Timestamptz(6)
+  status_changed_at                       DateTime?                @db.Timestamptz(6)
   notes                                   String                   @default("")
   reflection_status                       String?
   reflection_shared_on                    DateTime?                @db.Date
@@ -220,6 +223,7 @@ model supervisions {
   created_by                              String?                  @db.Uuid
   created_at                              DateTime                 @default(now()) @db.Timestamptz(6)
   updated_at                              DateTime                 @default(now()) @db.Timestamptz(6)
+  calendar_meetings                       calendar_meetings[]
   clinician_competencies                  clinician_competencies[]
   supervision_access_log                  supervision_access_log[]
   supervision_documents                   supervision_documents[]
@@ -412,7 +416,27 @@ model supervisor_calendar_sync {
   last_attempt_at DateTime  @db.Timestamptz(6)
   last_success_at DateTime? @db.Timestamptz(6)
   last_error      String?
+  failed_since    DateTime? @db.Timestamptz(6)
   users           User      @relation(fields: [supervisor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+}
+
+model calendar_meetings {
+  supervisor_id  String        @db.Uuid
+  event_id       String
+  clinician_id   String        @db.Uuid
+  series_id      String?
+  starts_at      DateTime      @db.Timestamptz(6)
+  ends_at        DateTime      @db.Timestamptz(6)
+  day            DateTime      @db.Date
+  supervision_id String?       @db.Uuid
+  removed_at     DateTime?     @db.Timestamptz(6)
+  clinicians     clinicians    @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  supervisions   supervisions? @relation(fields: [supervision_id], references: [id], onUpdate: NoAction)
+  users          User          @relation(fields: [supervisor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([supervisor_id, event_id, clinician_id])
+  @@index([clinician_id, day], map: "idx_calendar_meetings_clinician_day")
+  @@index([supervision_id], map: "idx_calendar_meetings_supervision")
 }
 
 /// Module 07 (TRN 12): who opened which supervision notes or document, and when.
@@ -562,6 +586,7 @@ model clinicians {
   clinician_compliance_docs             clinician_compliance_docs[]
   compliance_file_access_log            compliance_file_access_log[]
   supervisions                          supervisions[]
+  calendar_meetings                     calendar_meetings[]
   clinician_competencies                clinician_competencies[]
   competency_framework_requests         competency_framework_requests[]
   cppe_records                          cppe_records?
@@ -918,6 +943,7 @@ model User {
   competency_framework_requests                                              competency_framework_requests[]
   mhra_alerts                                                                mhra_alerts[]
   resource_versions                                                          resource_versions[]
+  calendar_meetings                                                          calendar_meetings[]
   supervisor_calendar_sync                                                   supervisor_calendar_sync?
   supervision_access_log                                                     supervision_access_log[]
   clinician_leave_entries_clinician_leave_entries_approved_byTousers         clinician_leave_entries[]       @relation("clinician_leave_entries_approved_byTousers")

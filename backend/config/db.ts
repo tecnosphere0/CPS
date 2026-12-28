@@ -254,6 +254,7 @@ const DATA_MODELS: { module: string; table: string; column?: string; migration: 
   { module: "Module 06 compliance", table: "compliance_file_access_log", migration: "20261226000000_module06_compliance_data_model" },
   { module: "Module 07 training",   table: "supervisions",               migration: "20261227000000_module07_training_data_model" },
   { module: "Module 07 supervision rules", table: "supervisions", column: "empty_month", migration: "20261228000000_module07_supervision_rules" },
+  { module: "Module 07 calendar and automatic confirmation", table: "calendar_meetings", migration: "20261229000000_module07_calendar_and_auto_confirm" },
 ];
 
 async function ensureDataModels() {
