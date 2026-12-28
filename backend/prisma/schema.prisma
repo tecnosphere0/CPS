@@ -200,6 +200,8 @@ model supervisions {
   clinician_id                            String                   @db.Uuid
   supervisor_id                           String?                  @db.Uuid
   scheduled_date                          DateTime?                @db.Date
+  /// A month that ended with no session: its first day, and no scheduled_date (TRN 01).
+  empty_month                             DateTime?                @db.Date
   type                                    String?
   status                                  String?
   status_reason                           String?
@@ -228,6 +230,7 @@ model supervisions {
   users_supervisions_created_byTousers    User?                    @relation("supervisions_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
   users_supervisions_supervisor_idTousers User?                    @relation("supervisions_supervisor_idTousers", fields: [supervisor_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
+  @@unique([clinician_id, empty_month], map: "supervisions_empty_month_key")
   @@index([clinician_id, scheduled_date], map: "idx_supervisions_clinician_date")
   @@index([supervisor_id, scheduled_date], map: "idx_supervisions_supervisor_date")
 }
@@ -255,14 +258,17 @@ model supervision_documents {
 
 /// Module 07 (TRN 03): the monthly form. clinical_cases is sensitive.
 model supervision_forms {
-  supervision_id String       @id @db.Uuid
-  content        Json         @default("{}")
-  clinical_cases String       @default("")
-  created_by     String?      @db.Uuid
-  created_at     DateTime     @default(now()) @db.Timestamptz(6)
-  updated_at     DateTime     @default(now()) @db.Timestamptz(6)
-  users          User?        @relation(fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  supervisions   supervisions @relation(fields: [supervision_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  supervision_id                              String       @id @db.Uuid
+  content                                     Json         @default("{}")
+  clinical_cases                              String       @default("")
+  created_by                                  String?      @db.Uuid
+  completed_by                                String?      @db.Uuid
+  completed_at                                DateTime?    @db.Timestamptz(6)
+  created_at                                  DateTime     @default(now()) @db.Timestamptz(6)
+  updated_at                                  DateTime     @default(now()) @db.Timestamptz(6)
+  users_supervision_forms_created_byTousers   User?        @relation("supervision_forms_created_byTousers", fields: [created_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_supervision_forms_completed_byTousers User?        @relation("supervision_forms_completed_byTousers", fields: [completed_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  supervisions                                supervisions @relation(fields: [supervision_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
 }
 
 /// Module 07 (TRN 08): missed and cancelled sessions, written by a trigger. No rebooked session = needs rebooking.
@@ -293,11 +299,15 @@ model clinician_competencies {
   date_demonstrated DateTime?     @db.Date
   supervision_id    String?       @db.Uuid
   self_assessment   String?
+  /// NULL = not assessed by a supervisor.
+  assessed_by       String?       @db.Uuid
+  assessed_at       DateTime?     @db.Timestamptz(6)
   created_at        DateTime      @default(now()) @db.Timestamptz(6)
   updated_at        DateTime      @default(now()) @db.Timestamptz(6)
   clinicians        clinicians    @relation(fields: [clinician_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   competencies      competencies  @relation(fields: [competency_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   supervisions      supervisions? @relation(fields: [supervision_id], references: [id], onUpdate: NoAction)
+  users             User?         @relation(fields: [assessed_by], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@id([clinician_id, competency_id])
 }
@@ -902,7 +912,9 @@ model User {
   supervisions_supervisor                                                    supervisions[]                  @relation("supervisions_supervisor_idTousers")
   supervision_documents_archived_by                                          supervision_documents[]         @relation("supervision_documents_archived_byTousers")
   supervision_documents_uploaded_by                                          supervision_documents[]         @relation("supervision_documents_uploaded_byTousers")
-  supervision_forms                                                          supervision_forms[]
+  supervision_forms_created_by                                               supervision_forms[]             @relation("supervision_forms_created_byTousers")
+  supervision_forms_completed_by                                             supervision_forms[]             @relation("supervision_forms_completed_byTousers")
+  clinician_competencies                                                     clinician_competencies[]
   competency_framework_requests                                              competency_framework_requests[]
   mhra_alerts                                                                mhra_alerts[]
   resource_versions                                                          resource_versions[]

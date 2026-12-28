@@ -6,14 +6,16 @@ import { query } from "../config/db.js";
 import { ukDay } from "../lib/clinicianCompliance.js";
 import { clinicianFor, userIdOf } from "../lib/trainingAccess.js";
 import { auditChange, changeOne, handle, now, readOne, refusal, toApi } from "../lib/trainingStore.js";
-import { REFLECTION_TYPES, logOpening, sessionFor } from "../lib/supervisions.js";
+import { REFLECTION_TYPES, logOpening, mustBeSession, sessionFor } from "../lib/supervisions.js";
 import { withStoredFile } from "../lib/trainingFiles.js";
+import { REQUIRED_FORM_ANSWERS } from "../config/trainingConfig.js";
 
 /* ── The original document ─────────────────────────────────────────────────── */
 
 /** POST /supervisions/:sessionId/documents: the next version. The first one starts the 7 days of a reflection. */
 export const addDocument = handle(async (req, res) => {
   const session = await sessionFor(req, String(req.params.sessionId));
+  mustBeSession(session);
   const row = await withStoredFile(req.file, async (file) => {
     const { rows } = await query(
       `WITH doc AS (
@@ -58,8 +60,11 @@ export const refuseDocumentDelete = handle(async (req, res) => {
 
 /* ── The monthly form ──────────────────────────────────────────────────────── */
 
-const formReply = ({ supervision_id, content, clinical_cases, created_at, updated_at }: any) =>
-  ({ sessionId: supervision_id, clinician: content.clinician ?? {}, answers: content.answers ?? {}, clinicalCases: clinical_cases, createdAt: created_at, updatedAt: updated_at });
+const formReply = ({ supervision_id, content, clinical_cases, completed_by, completed_at, created_at, updated_at }: any) =>
+  ({
+    sessionId: supervision_id, clinician: content.clinician ?? {}, answers: content.answers ?? {}, clinicalCases: clinical_cases,
+    completedBy: completed_by, completedAt: completed_at, createdAt: created_at, updatedAt: updated_at,
+  });
 
 /** The audit log is kept for good and is part of a personal data export, so the clinical cases themselves stay out of it. */
 const auditedForm = (row: any) => ({ ...row, clinical_cases: `(${row.clinical_cases.length} characters)` });
@@ -71,6 +76,7 @@ const auditedForm = (row: any) => ({ ...row, clinical_cases: `(${row.clinical_ca
 export const createForm = handle(async (req, res) => {
   const session = await sessionFor(req, String(req.params.sessionId));
   if (session.type !== "monthly") throw refusal(409, "The supervision form is for a monthly session");
+  mustBeSession(session);
   const clinician = await clinicianFor(req, session.clinician_id);
   // The documents say "the clinician's details" and list no fields.
   const details = {
@@ -105,19 +111,39 @@ export const getForm = handle(async (req, res) => {
   res.json({ form: formReply(row) });
 });
 
-/** PUT /supervisions/:sessionId/form */
+const filled = (value: any): boolean => value === false || /\S/.test(String(value ?? ""));
+
+/**
+ * PUT /supervisions/:sessionId/form. `complete` says that the supervisor has finished it. What is required then must
+ * also be there after a later change. The documents do not say that a completed form is locked, so it is not.
+ */
 export const updateForm = handle(async (req, res) => {
   const session = await sessionFor(req, String(req.params.sessionId));
-  const { answers, clinicalCases } = req.body;
+  const form = await readOne("supervision_forms", "t.supervision_id = $1", [session.id]);
+  if (!form) throw refusal(404, "This session has no form yet");
+  const { answers, clinicalCases, complete } = req.body;
+  if (complete && ["missed", "cancelled"].includes(session.status)) throw refusal(409, "This session was not held, so its form cannot be completed");
+  if (complete || form.completed_at) {
+    const given = answers ?? form.content.answers ?? {};
+    const missing = [
+      ...(filled(clinicalCases ?? form.clinical_cases) ? [] : ["the clinical cases"]),
+      ...REQUIRED_FORM_ANSWERS.filter((name) => !filled(given[name])),
+    ];
+    if (missing.length) throw refusal(400, `A completed form needs ${missing.join(", ")}`);
+  }
   const changed = await changeOne({
     table: "supervision_forms", key: ["supervision_id"], where: "t.supervision_id = $1", params: [session.id],
-    set: { ...(clinicalCases !== undefined && { clinical_cases: clinicalCases }), updated_at: now() },
+    set: {
+      ...(clinicalCases !== undefined && { clinical_cases: clinicalCases }),
+      ...(complete && !form.completed_at && { completed_by: userIdOf((req as any).user), completed_at: now() }),
+      updated_at: now(),
+    },
     merge: answers ? { content: { answers } } : {},
   });
   if (!changed) throw refusal(404, "This session has no form yet");
   const casesChanged = changed.before.clinical_cases !== changed.after.clinical_cases;
-  await auditChange(req, "UPDATE_SUPERVISION_FORM", "SupervisionForm", {
-    id: session.id, clinicianId: session.clinician_id, detail: `Supervision form saved${casesChanged ? "; the clinical cases were changed" : ""}`,
+  await auditChange(req, complete ? "COMPLETE_SUPERVISION_FORM" : "UPDATE_SUPERVISION_FORM", "SupervisionForm", {
+    id: session.id, clinicianId: session.clinician_id, detail: `Supervision form ${complete ? "completed" : "saved"}${casesChanged ? "; the clinical cases were changed" : ""}`,
     before: auditedForm(changed.before), after: auditedForm(changed.after),
   });
   res.json({ form: formReply(changed.after) });

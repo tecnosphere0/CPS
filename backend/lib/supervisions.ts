@@ -18,6 +18,23 @@ export interface SessionFilter {
   limit?: number; offset?: number;
 }
 
+/** The day a row stands on: its date, or the last day of a month that had no session. */
+export const DAY = `COALESCE(s.scheduled_date, (s.empty_month + interval '1 month' - interval '1 day')::date)`;
+
+/** In service on every day of the month that starts on `month`, by the dates on the clinician's record (`a`). */
+export const IN_SERVICE = (month: string) => `(
+  COALESCE(left(a.data->>'startDate', 10), '') COLLATE "C" <= to_char(${month}, 'YYYY-MM-DD')
+  AND COALESCE(NULLIF(left(a.data->>'endDate', 10), ''), '9999') COLLATE "C" >= to_char(${month} + interval '1 month' - interval '1 day', 'YYYY-MM-DD'))`;
+export const NO_SESSION = (clinician: string, month: string) => `NOT EXISTS (
+  SELECT 1 FROM supervisions o WHERE o.clinician_id = ${clinician} AND o.scheduled_date >= ${month} AND o.scheduled_date < ${month} + interval '1 month')`;
+/** Every session, and a month without one while that is still true: a session entered late or a corrected start date ends it. */
+export const STANDS = `(s.empty_month IS NULL OR (${IN_SERVICE("s.empty_month")} AND ${NO_SESSION("s.clinician_id", "s.empty_month")}))`;
+
+/** A month without a session is not a session: it has no date, form or original. */
+export function mustBeSession(row: any): void {
+  if (row.empty_month) throw refusal(409, "There was no session in this month. If there was one, add it with its date");
+}
+
 /** What a list must not load: it can hold clinical cases, and opening it is logged. */
 const CONTENT_COLUMNS = `'{notes,reflection_text,legacy_fields}'::text[]`;
 
@@ -29,8 +46,10 @@ const FROM = `
 const ROW = `jsonb_build_object(
     'clinician_name', COALESCE(a.data->>'fullName', c.full_name),
     'supervisor_name', COALESCE(u.full_name, CASE WHEN jsonb_typeof(s.legacy_fields->'supervisor') = 'string' THEN s.legacy_fields->>'supervisor' END),
+    'empty_month', to_char(s.empty_month, 'YYYY-MM'),
     'has_notes', s.notes ~ '\\S',
     'has_form', EXISTS (SELECT 1 FROM supervision_forms f WHERE f.supervision_id = s.id),
+    'form_completed_at', (SELECT f.completed_at FROM supervision_forms f WHERE f.supervision_id = s.id),
     'has_original', EXISTS (SELECT 1 FROM supervision_documents d WHERE d.supervision_id = s.id AND d.archived_at IS NULL))`;
 /** The ops manager of the clinician, as an id or, in older records, an object. */
 export const OPS_LEAD = `COALESCE(a.data#>>'{opsLead,_id}', a.data->>'opsLead')`;
@@ -38,21 +57,21 @@ export const OPS_LEAD = `COALESCE(a.data#>>'{opsLead,_id}', a.data->>'opsLead')`
 /** Sessions, the latest first. An ops_manager gets those of their own staff. */
 export async function listSessions(filter: SessionFilter, user: any): Promise<{ sessions: any[]; total: number }> {
   const params: any[] = [];
-  const where: string[] = [];
+  const where: string[] = [STANDS];
   const add = (condition: string, value: any) => { if (value) where.push(condition.replace("?", () => `$${params.push(value)}`)); };
   add("s.clinician_id = ?", filter.clinician);
   add("s.supervisor_id = ?", filter.supervisor);
   add("s.type = ?", filter.type);
   add("s.status = ?", filter.status);
   add("s.rag_status = ?", filter.rag);
-  add("s.scheduled_date >= ?", filter.from);
-  add("s.scheduled_date <= ?", filter.to);
+  add(`${DAY} >= ?`, filter.from);
+  add(`${DAY} <= ?`, filter.to);
   if (roleOf(user) === "ops_manager") add(`${OPS_LEAD} = ?`, userIdOf(user));
-  const matching = `${FROM} ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
+  const matching = `${FROM} WHERE ${where.join(" AND ")}`;
   const [rows, count] = await Promise.all([
     query(
       `SELECT to_jsonb(s) - ${CONTENT_COLUMNS} || ${ROW} AS row ${matching}
-        ORDER BY s.scheduled_date DESC NULLS LAST, s.created_at DESC, s.id
+        ORDER BY ${DAY} DESC NULLS LAST, s.created_at DESC, s.id
         LIMIT ${filter.limit ?? "NULL"} OFFSET ${filter.offset ?? 0}`, params),
     query(`SELECT count(*)::int AS n ${matching}`, params),
   ]);
@@ -67,9 +86,9 @@ export async function sessionFor(req: Request, sessionId: string): Promise<any> 
   return rows[0].row;
 }
 
-const WORKFORCE_FIELDS = ["_id", "clinicianId", "clinicianName", "supervisorId", "supervisorName", "scheduledDate", "type", "status", "ragStatus", "ragManual"];
+const WORKFORCE_FIELDS = ["_id", "clinicianId", "clinicianName", "supervisorId", "supervisorName", "scheduledDate", "emptyMonth", "type", "status", "ragStatus", "ragManual"];
 const OPS_FIELDS = [...WORKFORCE_FIELDS, "statusReason", "reflectionStatus", "reflectionSharedOn"];
-const FULL_FIELDS = [...OPS_FIELDS, "reflectionSubmittedAt", "hasNotes", "hasForm", "hasOriginal", "createdAt", "updatedAt"];
+const FULL_FIELDS = [...OPS_FIELDS, "reflectionSubmittedAt", "hasNotes", "hasForm", "formCompletedAt", "hasOriginal", "createdAt", "updatedAt"];
 
 /** A session without its content: no notes, no action items and no reflection for anyone. */
 export function sessionView(row: any, user: any): any {

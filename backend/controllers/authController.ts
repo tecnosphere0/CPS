@@ -915,7 +915,7 @@ export const exportUserData = async (req: Request, res: Response) => {
       //    ids of other users, and internal storage paths.
       try {
         const supRes = await query(
-          `SELECT id, scheduled_date::text AS scheduled_date, type, status, status_reason, rag_status, notes,
+          `SELECT id, scheduled_date::text AS scheduled_date, to_char(empty_month, 'YYYY-MM') AS empty_month, type, status, status_reason, rag_status, notes,
                   legacy_fields->'actionItems' AS action_items, reflection_status,
                   reflection_shared_on::text AS reflection_shared_on, reflection_text, reflection_submitted_at,
                   reflection_doc_name, created_at

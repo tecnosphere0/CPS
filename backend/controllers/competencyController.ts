@@ -50,12 +50,15 @@ const latestRequest = (clinicianId: string) =>
   readOne("competency_framework_requests",
     `t.id = (SELECT id FROM competency_framework_requests WHERE clinician_id = $1 ORDER BY requested_on DESC, submitted_at DESC NULLS FIRST LIMIT 1)`, [clinicianId]);
 
-/** Every active competency, and an inactive one the clinician has a status for. */
+/** Every active competency, and an inactive one the clinician has a status for. No `assessedAt` = not assessed by a supervisor. */
 async function frameworkOf(clinicianId: string) {
   const { rows } = await query(
     `SELECT c.id AS "competencyId", c.name, c.group_name AS "group", c.active, COALESCE(s.status, 'not_yet') AS status,
-            s.date_demonstrated::text AS "dateDemonstrated", s.supervision_id AS "sessionId", s.self_assessment AS "selfAssessment"
-       FROM competencies c LEFT JOIN clinician_competencies s ON s.competency_id = c.id AND s.clinician_id = $1
+            s.date_demonstrated::text AS "dateDemonstrated", s.supervision_id AS "sessionId", s.self_assessment AS "selfAssessment",
+            s.assessed_at AS "assessedAt", s.assessed_by AS "assessedBy", u.full_name AS "assessedByName"
+       FROM competencies c
+       LEFT JOIN clinician_competencies s ON s.competency_id = c.id AND s.clinician_id = $1
+       LEFT JOIN users u ON u.id = s.assessed_by
       WHERE c.active OR s.clinician_id IS NOT NULL ORDER BY lower(c.group_name), lower(c.name)`, [clinicianId]);
   const request = await latestRequest(clinicianId);
   return { competencies: rows, frameworkRequest: request && toApi(request) };
@@ -72,7 +75,7 @@ export const setClinicianCompetency = handle(async (req, res) => {
   const { status, dateDemonstrated, sessionId } = req.body;
   const competency = await readOne("competencies", "t.id = $1", [competencyId]);
   if (!competency) throw refusal(404, "Competency not found");
-  if (sessionId && !(await readOne("supervisions", "t.id = $1 AND t.clinician_id = $2", [sessionId, id])))
+  if (sessionId && !(await readOne("supervisions", "t.id = $1 AND t.clinician_id = $2 AND t.empty_month IS NULL", [sessionId, id])))
     throw refusal(400, "The session is not one of this clinician");
   await ensureClinicianRow(id);
   await query(`INSERT INTO clinician_competencies (clinician_id, competency_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [id, competencyId]);
@@ -81,6 +84,7 @@ export const setClinicianCompetency = handle(async (req, res) => {
     table: "clinician_competencies", key: ["clinician_id", "competency_id"], where: "t.clinician_id = $1 AND t.competency_id = $2", params: [id, competencyId],
     set: {
       status, date_demonstrated: reached ? dateDemonstrated : null,
+      assessed_by: userIdOf((req as any).user), assessed_at: now(),
       ...(reached ? sessionId !== undefined && { supervision_id: sessionId } : { supervision_id: null }), updated_at: now(),
     },
   }))!;

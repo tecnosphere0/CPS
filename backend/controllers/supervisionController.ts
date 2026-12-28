@@ -1,6 +1,6 @@
 /**
- * controllers/supervisionController.ts: supervision sessions, their RAG status, the clinician's reflection and the
- * missed and cancelled log (TRN 01, TRN 05, TRN 08, TRN 12, TRN 13).
+ * controllers/supervisionController.ts: supervision sessions, their RAG status, the tracker, the clinician's
+ * reflection and the missed and cancelled log (TRN 01, TRN 05, TRN 08, TRN 12, TRN 13).
  */
 import { Request } from "express";
 import { query } from "../config/db.js";
@@ -9,8 +9,11 @@ import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
 import { clinicianFor, maySeeContent, roleOf, userIdOf } from "../lib/trainingAccess.js";
 import { REFERRED_TO, changeOne, deleteOne, handle, insertOne, now, readOne, refusal, toApi, unless } from "../lib/trainingStore.js";
 import {
-  OPS_LEAD, RAG_OF_STATUS, REFLECTION_TYPES, auditSession, listSessions, logOpening, reflectionOf, sessionContent, sessionFor, sessionView,
+  DAY, OPS_LEAD, RAG_OF_STATUS, REFLECTION_TYPES, STANDS, auditSession, listSessions, logOpening, mustBeSession, reflectionOf, sessionContent,
+  sessionFor, sessionView,
 } from "../lib/supervisions.js";
+import { recordEmptyMonths, supervisionTracker } from "../lib/supervisionStatus.js";
+import { safeEqualSecret } from "../lib/safeEqualSecret.js";
 import { removeFile, withStoredFile } from "../lib/trainingFiles.js";
 import { auditChange } from "../lib/trainingStore.js";
 import { logManualOverride } from "../middleware/auditLogger.js";
@@ -43,6 +46,19 @@ async function checkSupervisor(supervisorId: string): Promise<void> {
   const { rows } = await query(`SELECT 1 FROM users WHERE id = $1 AND role <> 'clinician'`, [supervisorId]);
   if (!rows.length) throw refusal(400, "The supervisor is not a user who can supervise");
 }
+
+/** GET /supervision-tracker: each clinician's colour, the last and the next session (TRN 01). */
+export const getTracker = handle(async (req, res) => {
+  const clinicians = await supervisionTracker(userOf(req));
+  res.json({ clinicians, total: clinicians.length });
+});
+
+/** The daily job (CRON_SECRET): the month that ended last is red for a clinician who had no session in it. Safe to run again. */
+export const dailyTrainingJob = handle(async (req, res) => {
+  const expected = process.env.CRON_SECRET ? `Bearer ${process.env.CRON_SECRET}` : undefined;
+  if (!safeEqualSecret(req.headers.authorization, expected)) throw refusal(401, "Unauthorized");
+  res.json({ success: true, emptyMonths: await recordEmptyMonths(req) });
+});
 
 /** GET /supervisions */
 export const listAllSessions = handle(async (req, res) => {
@@ -87,6 +103,7 @@ export const updateSession = handle(async (req, res) => {
   const sessionId = String(req.params.sessionId);
   const session = await sessionFor(req, sessionId);
   const { scheduledDate, type, supervisorId, notes, actionItems } = req.body;
+  if (scheduledDate || type) mustBeSession(session);
   if (supervisorId) await checkSupervisor(supervisorId);
   if (type && type !== "monthly" && session.has_form) throw refusal(409, "This session has a monthly form, so its type stays monthly");
   const asksForReflection = REFLECTION_TYPES.includes(type);
@@ -113,8 +130,9 @@ export const updateSession = handle(async (req, res) => {
 export const setSessionStatus = handle(async (req, res) => {
   const sessionId = String(req.params.sessionId);
   const session = await sessionFor(req, sessionId);
-  if (!session.scheduled_date || !session.type) throw refusal(409, "This older entry has no date or type yet: add them first");
   const { status, statusReason } = req.body;
+  if (!["missed", "cancelled"].includes(status)) mustBeSession(session);
+  if (!session.empty_month && (!session.scheduled_date || !session.type)) throw refusal(409, "This older entry has no date or type yet: add them first");
   const changed = await changeOne({
     table: "supervisions", where: "t.id = $1", params: [sessionId],
     set: { status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status], rag_manual: false, updated_at: now() },
@@ -146,7 +164,8 @@ export const setSessionRag = handle(async (req, res) => {
 /** DELETE /supervisions/:sessionId. A session with an original stays: a locked original is never deleted (TRN 16). */
 export const deleteSession = handle(async (req, res) => {
   const sessionId = String(req.params.sessionId);
-  await sessionFor(req, sessionId);
+  const session = await sessionFor(req, sessionId);
+  if (session.empty_month) throw refusal(409, "The daily job would mark this month again. Mark it cancelled with the reason instead");
   const row = await unless(REFERRED_TO, 409, "This session has a locked original document and cannot be deleted", deleteOne("supervisions", sessionId));
   if (!row) throw refusal(404, "Session not found");
   await removeFile(row.reflection_storage_path);
@@ -204,12 +223,15 @@ export function periodStart(period: string, today: string): string {
   return first.toISOString().slice(0, 10);
 }
 
-/** GET /missed-log. An entry counts while its session is missed or cancelled; one cancelled ahead of its date is in every view. */
+/**
+ * GET /missed-log. An entry counts while its session is missed or cancelled; one cancelled ahead of its date is in every
+ * view. A month without a session is in it with `emptyMonth` and no date.
+ */
 export const getMissedLog = handle(async (req, res) => {
   const { period, month, clinician } = req.query as Record<string, string | undefined>;
   const user = userOf(req);
   const { rows } = await query(
-    `SELECT s.id AS "sessionId", s.scheduled_date::text AS date, s.clinician_id AS "clinicianId", COALESCE(a.data->>'fullName', c.full_name) AS "clinicianName",
+    `SELECT s.id AS "sessionId", s.scheduled_date::text AS date, to_char(s.empty_month, 'YYYY-MM') AS "emptyMonth", s.clinician_id AS "clinicianId", COALESCE(a.data->>'fullName', c.full_name) AS "clinicianName",
             s.supervisor_id AS "supervisorId", u.full_name AS "supervisorName", s.type, s.status, s.status_reason AS reason,
             CASE WHEN m.rebooked_supervision_id IS NULL THEN 'needs_rebooking' ELSE 'rebooked' END AS rebooking,
             m.rebooked_supervision_id AS "rebookedSessionId", n.scheduled_date::text AS "rebookedDate"
@@ -219,11 +241,12 @@ export const getMissedLog = handle(async (req, res) => {
        LEFT JOIN app_records a ON a.model = 'Clinician' AND a.id = s.clinician_id::text
        LEFT JOIN users u ON u.id = s.supervisor_id
        LEFT JOIN supervisions n ON n.id = m.rebooked_supervision_id
-      WHERE ($1::date IS NULL OR s.scheduled_date >= $1::date)
-        AND ($2::text IS NULL OR to_char(s.scheduled_date, 'YYYY-MM') = $2)
+      WHERE ${STANDS}
+        AND ($1::date IS NULL OR ${DAY} >= $1::date)
+        AND ($2::text IS NULL OR to_char(${DAY}, 'YYYY-MM') = $2)
         AND ($3::uuid IS NULL OR s.clinician_id = $3::uuid)
         AND ($4::text IS NULL OR ${OPS_LEAD} = $4)
-      ORDER BY s.scheduled_date DESC, s.id`,
+      ORDER BY ${DAY} DESC, s.id`,
     [period ? periodStart(period, ukDay()) : null, month ?? null, clinician ?? null, roleOf(user) === "ops_manager" ? userIdOf(user) : null]);
   res.json({ entries: rows, total: rows.length });
 });
@@ -236,7 +259,7 @@ export const setRebooking = handle(async (req, res) => {
   if (!["missed", "cancelled"].includes(session.status)) throw refusal(404, "This session is not in the missed and cancelled log");
   if (rebookedSessionId) {
     const next = rebookedSessionId === sessionId ? null : await readOne("supervisions", "t.id = $1 AND t.clinician_id = $2", [rebookedSessionId, session.clinician_id]);
-    if (!next) throw refusal(400, "The new session must be another session of the same clinician");
+    if (!next || next.empty_month) throw refusal(400, "The new session must be another session of the same clinician");
   }
   const changed = await changeOne({
     table: "supervision_missed_log", key: ["supervision_id"], where: "t.supervision_id = $1", params: [sessionId],

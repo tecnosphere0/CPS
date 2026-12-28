@@ -16,8 +16,8 @@ import {
 } from "../lib/validation.js";
 import { only, CONTENT_ROLES, LIBRARY_ROLES, MANAGERS, MISSED_LOG_ROLES, RAG_CHANGE_ROLES, STATUS_ROLES } from "../lib/trainingAccess.js";
 import {
-  createSession, deleteSession, getMissedLog, getSession, listAllSessions, listClinicianSessions, listSupervisors, saveReflection, setRebooking,
-  setSessionRag, setSessionStatus, updateSession,
+  createSession, dailyTrainingJob, deleteSession, getMissedLog, getSession, getTracker, listAllSessions, listClinicianSessions, listSupervisors,
+  saveReflection, setRebooking, setSessionRag, setSessionStatus, updateSession,
 } from "../controllers/supervisionController.js";
 import { addDocument, archiveDocument, createForm, getForm, refuseDocumentDelete, updateForm } from "../controllers/supervisionDocumentController.js";
 import {
@@ -43,10 +43,40 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
 
 /**
  * @openapi
+ * /api/v1/training/supervision-tracker:
+ *   get:
+ *     summary: Each current clinician with their RAG status, last and next session
+ *     description: >
+ *       The colour is that of the latest session recorded as attended (green) or missed (red), or changed by hand
+ *       (`ragFrom`). A cancelled session does not count and a booked one changes nothing; a clinician who has only
+ *       bookings is amber. `null` means nothing is recorded yet. `toConfirm` counts booked sessions whose day has passed.
+ *       An ops_manager gets their own staff only.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ clinicians, total }" }
+ *       403: { description: Role not allowed }
+ * /api/v1/training/cron/daily:
+ *   post:
+ *     summary: The daily job (CRON_SECRET), also as GET for the scheduler
+ *     description: >
+ *       The month that ended last becomes red, with an entry in the missed log, for each clinician who was in service all
+ *       month and had no session in it. Running it again adds nothing.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ success, emptyMonths: { month, marked, leaveChecked } }" }
+ *       401: { description: The secret is missing or wrong }
+ */
+router.get("/supervision-tracker", ...status, getTracker);
+router.get("/cron/daily", dailyTrainingJob);
+router.post("/cron/daily", dailyTrainingJob);
+
+/**
+ * @openapi
  * /api/v1/training/supervisions:
  *   get:
  *     summary: Supervision sessions, the latest first
  *     description: >
+ *       A month that ended without a session is in the list with `emptyMonth` (YYYY-MM) and no date.
  *       An ops_manager gets their own staff only. No role gets notes, action items or a reflection in a list:
  *       `hasNotes`, `hasForm` and `hasOriginal` say that there is something to open. workforce gets the RAG status only.
  *     tags: [Training]
@@ -118,7 +148,9 @@ router.post("/clinicians/:id/supervisions", ...managers, ids("id"), validateBody
  * /api/v1/training/supervisions/{sessionId}/status:
  *   patch:
  *     summary: Mark a session booked, attended, missed or cancelled (super_admin, compliance_training)
- *     description: "`statusReason` is required for missed and cancelled. The RAG status follows: amber, green, red, none."
+ *     description: >
+ *       `statusReason` is required for missed and cancelled. The RAG status follows: amber, green, red, none. A month
+ *       without a session can only be missed or cancelled (for example because of leave).
  *     tags: [Training]
  *     responses:
  *       200: { description: "{ session }" }
@@ -199,10 +231,13 @@ router.put("/supervisions/:sessionId/reflection", ...clinician, ids("sessionId")
  *     responses:
  *       200: { description: "{ form }" }
  *   put:
- *     summary: Save the answers and the clinical cases (super_admin, compliance_training)
+ *     summary: Save the answers and the clinical cases, or complete the form (super_admin, compliance_training)
+ *     description: "`complete: true` completes it. The clinical cases must then be filled in, and stay filled in after a later change."
  *     tags: [Training]
  *     responses:
  *       200: { description: "{ form }" }
+ *       400: { description: Something the completed form needs is missing; nothing was saved }
+ *       409: { description: The session was missed or cancelled }
  * /api/v1/training/files/{token}:
  *   get:
  *     summary: Open a file with a link from file-link
@@ -227,7 +262,9 @@ router.get("/files/:token", ...only(...LIBRARY_ROLES), validateParams(z.object({
  * /api/v1/training/missed-log:
  *   get:
  *     summary: The missed and cancelled sessions with their reason and rebooking status
- *     description: An ops_manager gets their own staff only. `ytd` starts on 1 December. Without a filter it is the whole log.
+ *     description: >
+ *       An ops_manager gets their own staff only. `ytd` starts on 1 December. Without a filter it is the whole log. A month
+ *       without a session has `emptyMonth` and no date.
  *     tags: [Training]
  *     parameters:
  *       - { in: query, name: period, schema: { type: string, enum: [3m, 6m, 9m, 12m, ytd] } }

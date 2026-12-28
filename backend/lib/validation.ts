@@ -702,6 +702,7 @@ export const supervisionFormSchema = z.strictObject({
   answers:       z.record(z.string().trim().min(1).max(200), z.union([longText, z.number(), z.boolean(), z.null()]))
     .refine((answers) => Object.keys(answers).length <= 200, "Too many answers").optional(),
   clinicalCases: longText.optional(),
+  complete:      z.literal(true).optional(),
 }).refine(...notEmpty);
 
 export const missedLogQuerySchema = z.object({

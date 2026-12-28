@@ -248,17 +248,19 @@ async function ensureProjectMappingsTable() {
 
 // ─── Module data models ───────────────────────────────────────────────────────
 // The Prisma migration is the one definition of these tables, and of the move of the old records into
-// them. A database that does not have the table yet runs the same file here, in this order.
-const DATA_MODELS = [
+// them. A database that does not have the table (or, where one is named, its column) yet runs the same
+// file here, in this order.
+const DATA_MODELS: { module: string; table: string; column?: string; migration: string }[] = [
   { module: "Module 06 compliance", table: "compliance_file_access_log", migration: "20261226000000_module06_compliance_data_model" },
   { module: "Module 07 training",   table: "supervisions",               migration: "20261227000000_module07_training_data_model" },
+  { module: "Module 07 supervision rules", table: "supervisions", column: "empty_month", migration: "20261228000000_module07_supervision_rules" },
 ];
 
 async function ensureDataModels() {
   // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
   const here = path.dirname(fileURLToPath(import.meta.url));
-  for (const { module, table, migration } of DATA_MODELS) {
-    if (await tableExists(table)) continue;
+  for (const { module, table, column, migration } of DATA_MODELS) {
+    if (column ? await columnExists(table, column) : await tableExists(table)) continue;
     const relative = path.join("prisma", "migrations", migration, "migration.sql");
     const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
       .map((dir) => path.join(dir, relative))
