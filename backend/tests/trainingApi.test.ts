@@ -103,7 +103,8 @@ describe("Module 07 / Step 2: training API", () => {
     /** Each request with the roles that may make it; every other role gets 403. */
     const cases: Array<[string, Method, () => string, any, string[]]> = [
       ["list sessions",                      "get",    () => `/supervisions`,                                   undefined, STATUS],
-      ["list the supervisors",               "get",    () => `/supervisors`,                                    undefined, MANAGERS],
+      ["see the tracker",                    "get",    () => `/supervision-tracker`,                            undefined, STATUS],
+      ["list the supervisors",               "get",    () => `/supervisors`,                                   undefined, MANAGERS],
       ["list own staff's sessions",          "get",    () => `/clinicians/${own}/supervisions`,                 undefined, [...STATUS, "clinician"]],
       ["list others' sessions",              "get",    () => `/clinicians/${other}/supervisions`,               undefined, [...CONTENT, "workforce"]],
       ["see a session of own staff",         "get",    () => `/supervisions/${own1._id}`,                       undefined, [...STATUS, "clinician"]],
@@ -195,7 +196,7 @@ describe("Module 07 / Step 2: training API", () => {
 
     it("workforce sees the RAG status and nothing written about the session", async () => {
       const seen = await read(session._id, "workforce");
-      expect(Object.keys(seen).sort()).toEqual(["_id", "clinicianId", "clinicianName", "ragManual", "ragStatus", "scheduledDate", "status", "supervisorId", "supervisorName", "type"]);
+      expect(Object.keys(seen).sort()).toEqual(["_id", "clinicianId", "clinicianName", "emptyMonth", "ragManual", "ragStatus", "scheduledDate", "status", "supervisorId", "supervisorName", "type"]);
       const lists = await Promise.all(["/supervisions", `/clinicians/${own}/supervisions`].map((url) => ok(as("workforce", "get", url))));
       expect(JSON.stringify([seen, lists])).not.toContain("SECRET");
     });
