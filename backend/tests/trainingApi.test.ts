@@ -200,7 +200,7 @@ describe("Module 07 / Step 2: training API", () => {
 
     it("workforce sees the RAG status and nothing written about the session", async () => {
       const seen = await read(session._id, "workforce");
-      expect(Object.keys(seen).sort()).toEqual(["_id", "clinicianId", "clinicianName", "emptyMonth", "ragManual", "ragStatus", "scheduledDate", "status", "supervisorId", "supervisorName", "type"]);
+      expect(Object.keys(seen).sort()).toEqual(["_id", "autoConfirmed", "calendarDay", "calendarFailed", "calendarStatus", "clinicianId", "clinicianName", "emptyMonth", "ragManual", "ragStatus", "scheduledDate", "status", "supervisorId", "supervisorName", "type"]);
       const lists = await Promise.all(["/supervisions", `/clinicians/${own}/supervisions`].map((url) => ok(as("workforce", "get", url))));
       expect(JSON.stringify([seen, lists])).not.toContain("SECRET");
     });

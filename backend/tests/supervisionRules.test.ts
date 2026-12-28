@@ -101,7 +101,7 @@ describe("Module 07 / Step 3: supervision rules", () => {
       expect((await tracked(c)).ragStatus).toBe("green");
     });
 
-    it("a booked session whose day has passed is not green by itself: it waits for a person", async () => {
+    it("a booked session whose day has passed waits for the daily job (section 10 pt3) or for a person", async () => {
       const c = await newClinician("Tracker unconfirmed");
       await add(c, inDays(-35), "missed");
       const past = await add(c, inDays(-1), "booked");

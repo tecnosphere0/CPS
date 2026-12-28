@@ -15,7 +15,7 @@ import { addMonths } from "../lib/cppe.js";
 import { trainingNoticeTemplate } from "../lib/emailTemplates.js";
 import { leaveModule } from "../lib/leaveModule.js";
 import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
-import { sendTrainingNotices, type TrainingEvent } from "../lib/trainingNotices.js";
+import { DAILY_NOTICES, sendTrainingNotices, type TrainingEvent } from "../lib/trainingNotices.js";
 import { UPLOADS_DIR, storageService } from "../services/storageService.js";
 import { emailServiceDelegate } from "../utils/sendEmail.js";
 
@@ -407,12 +407,12 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
       const [away, here] = [await makeClinician(), await makeClinician()];
       for (const c of [away, here]) await addReflection(c, day(-8));
       const leave = jest.spyOn(leaveModule, "absentThroughout").mockImplementation(async () => [away.id]);
-      const during = await sendTrainingNotices(at(0));
+      const during = await sendTrainingNotices(at(0), DAILY_NOTICES);
       expect(during.leaveChecked).toBe(true);
       expect([away, here].map((c) => mails("reflection_reminder", c.email).length)).toEqual([0, 1]);
       expect(about("reflection_overdue", training, away.name)).toHaveLength(1); // the record is overdue all the same
       leave.mockRestore();
-      expect((await sendTrainingNotices(at(1))).leaveChecked).toBe(false);
+      expect((await sendTrainingNotices(at(1), DAILY_NOTICES)).leaveChecked).toBe(false);
       expect(mails("reflection_reminder", away.email)).toHaveLength(1);
     });
 

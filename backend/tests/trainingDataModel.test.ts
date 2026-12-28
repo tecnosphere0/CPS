@@ -349,8 +349,9 @@ describe("Module 07 / Step 1 — training data model", () => {
     });
   });
 
-  it("Module 08 is a stub that says it does not know, and never makes up days or absences", async () => {
+  it("Module 08 is a stub that says it does not know; an absence comes from the leave log only (TRN 11)", async () => {
     expect(await leaveModule.approvedCppeDays([id(1)])).toBeNull();
-    expect(leaveModule.onAbsence(async () => {})).toBe(false);
+    expect(await leaveModule.absentThroughout([id(1)], "2026-11-01", "2026-11-30")).toBeNull();
+    expect(await leaveModule.absencesOn("1999-01-01")).toEqual([]);
   });
 });
