@@ -257,6 +257,12 @@ export const clinicianService = {
   openSupervisionFile:  (sessionId: string, documentId?: string): Promise<void> =>
     openThroughLink(`${training}/supervisions/${sessionId}/${documentId ? `documents/${documentId}` : "reflection"}/file-link`),
 
+  /* ── The training dashboard (Module 07) ── */
+  countSupervisions: (filter: Record<string, string>): Promise<number> =>
+    apiClient.get(`${training}/supervisions`, { params: { ...filter, limit: 1 } }).then((r) => r.data.total),
+  getMhraAlerts:  (): Promise<AxiosResponse> => apiClient.get(`${training}/mhra-alerts`),
+  getCppeSummary: (): Promise<AxiosResponse> => apiClient.get(`${training}/cppe`),
+
   /* ── Tab 7: CPPE (Module 07) ── */
   getCPPE:    (id: string | number): Promise<AxiosResponse> => apiClient.get(`${training}/clinicians/${id}/cppe`),
   updateCPPE: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`${training}/clinicians/${id}/cppe`, data),
