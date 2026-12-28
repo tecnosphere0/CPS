@@ -21,6 +21,7 @@ import BasicInfoPanel     from "./panels/BasicInfoPanel";
 import CompliancePanel    from "./panels/CompliancePanel";
 import ClientHistoryPanel from "./panels/ClientHistoryPanel";
 import { canManageCompliance, visibleTabsForRole, isLaterModuleTab, LATER_MODULE_OWNER } from "../../../config/clinicianRoleVisibility";
+import { trainingAccess } from "../../../config/training";
 import AvailabilityControl from "../../../components/clinician/AvailabilityControl";
 import CalendarPanel      from "./panels/Timeline";
 import SupervisionPanel   from "./panels/SupervisionPanel";
@@ -194,9 +195,9 @@ export default function CliniciansDetailPage() {
           />
         );
       case "supervision":
-        return <SupervisionPanel clinicianId={id} canManage={canManage} users={users} />;
+        return <SupervisionPanel clinicianId={id} role={role} supervisorId={clinician.supervisor?._id || clinician.supervisor || ""} />;
       case "cppe":
-        return <CPPEPanel clinicianId={id} canManage={canManage} />;
+        return <CPPEPanel clinicianId={id} canManage={trainingAccess(role).manage} />;
       case "onboarding":
         return <OnboardingPanel clinicianId={id} clinician={clinician} canManage={canManage} />;
       case "scope":

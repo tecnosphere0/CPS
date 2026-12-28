@@ -1,132 +1,97 @@
 import React, { useState } from "react";
-import { useClinicianLeave } from "../../hooks/useClinicianLeave";
-import { useClinicianSupervision, useUpdateSupervisionLog } from "../../hooks/useClinicianSupervision";
-import { useAllUsers } from "../../hooks/useAuth";
 import { toast } from "sonner";
-import { Badge } from "../../components/ui/Badge";
+import { useClinicianLeave } from "../../hooks/useClinicianLeave";
+import { useClinicianSupervision, useSaveReflection, useSupervisionSession } from "../../hooks/useClinicianSupervision";
 import { Button } from "../../components/ui/Button";
 import { LoadingFallback } from "../../components/ui/Spinner";
+import SessionContent from "../../components/clinician/SessionContent";
+import { fmtDate } from "../../lib/formatters";
+import { reflectionLabel, refusalText, sessionStatusLabel, sessionTypeLabel } from "../../config/training";
 
-interface RagConfig {
-  label: string;
-  className: string;
-}
-
-const RAG_CONFIG: Record<string, RagConfig> = {
-  green: { label: "No Concerns", className: "bg-green-100 text-green-700" },
-  amber: { label: "Monitor", className: "bg-amber-100 text-amber-700" },
-  red: { label: "Action Required", className: "bg-red-100 text-red-700" },
+const RAG_CLASS: Record<string, string> = {
+  green: "bg-green-100 text-green-700",
+  amber: "bg-amber-100 text-amber-700",
+  red: "bg-red-100 text-red-700",
 };
 
-const SESSION_TYPE_LABELS: Record<string, string> = {
-  "in-person": "In-Person",
-  remote: "Remote",
-  telephone: "Telephone",
-  group: "Group Session",
-};
+/** The clinician's own reflection: a draft can be saved; once submitted it is locked. */
+function ReflectionForm({ clinicianId, session }: { clinicianId: string; session: any }) {
+  const saveM = useSaveReflection(clinicianId);
+  // Filled once: the session is read again after each save, and that must not replace what is being typed.
+  const [text, setText] = useState<string>(session.reflection.text || "");
 
-export default function ClinicianSupervisionPage() {
-  const { data: leaveData, isLoading: leaveLoading } = useClinicianLeave();
-  const clinicianId = leaveData?.clinicianId;
-  const { data, isLoading } = useClinicianSupervision(clinicianId);
-  const { data: usersData, isLoading: usersLoading } = useAllUsers();
-  const updateM = useUpdateSupervisionLog(clinicianId);
-  const [reflectionId, setReflectionId] = useState<string | null>(null);
-  const [reflectionText, setReflectionText] = useState("");
-
-  const users = (usersData as any)?.users || (Array.isArray(usersData) ? usersData : []);
-
-  const getSupervisorName = (supervisorId: string) => {
-    if (!supervisorId) return "Not assigned";
-    const found = users.find((u: any) => u._id === supervisorId || u.id === supervisorId);
-    return found?.name || found?.email || supervisorId;
-  };
-
-  const logs = data?.logs || (Array.isArray(data) ? data : []);
-
-  const submitReflection = async (logId: string) => {
+  const save = async (submit: boolean) => {
     try {
-      await updateM.mutateAsync({
-        logId,
-        data: { reflection: reflectionText, reflectionSubmittedAt: new Date().toISOString() },
-      });
-      toast.success("Reflection submitted successfully");
-      setReflectionId(null);
-      setReflectionText("");
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to submit reflection. Please try again.");
+      await saveM.mutateAsync({ sessionId: session._id, text, submit });
+      toast.success(submit ? "Reflection submitted" : "Draft saved");
+    } catch (err) {
+      toast.error(refusalText(err, "The reflection was not saved. Please try again."));
     }
   };
-
-  if (leaveLoading || isLoading || usersLoading) {
-    return <LoadingFallback text="Loading sessions..." />;
-  }
-
-  if (!clinicianId) {
-    return (
-      <p className="text-sm text-slate-600">
-        No clinician profile linked. Contact admin to link your login.
-      </p>
-    );
-  }
-
+  const id = `reflection_${session._id}`;
   return (
-    <div className="mx-auto max-w-full space-y-6 pb-12">
-      <h1 className="text-2xl font-bold text-slate-900">My Supervision</h1>
-      <div className="space-y-4">
-        {logs.map((log: any) => {
-          const rag = log.ragStatus || "green";
-          const ragCfg = RAG_CONFIG[rag] || RAG_CONFIG.green;
-          const canReflect =
-            log.type === "remote" &&
-            !log.reflectionSubmittedAt &&
-            !log.reflection;
-          return (
-            <div key={log._id || log.id} className="rounded-xl border border-slate-200 bg-white p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-800">
-                  {log.sessionDate ? new Date(log.sessionDate).toLocaleDateString("en-GB") : "—"}
-                </span>
-                <span className={`text-xs font-semibold px-3 py-1 rounded-full ${ragCfg.className}`}>
-                  {ragCfg.label}
-                </span>
-              </div>
-              <p className="mt-2 text-sm text-slate-600">
-                Type: {SESSION_TYPE_LABELS[log.type] || log.type || "In-Person"} · Supervisor:{" "}
-                {log.supervisor?.email || log.supervisorName || getSupervisorName(log.supervisor)}
-              </p>
-              {log.reflection && (
-                <p className="mt-3 text-sm text-slate-700 bg-slate-50 rounded-lg p-3">
-                  {log.reflection}
-                </p>
-              )}
-              {canReflect && reflectionId !== (log._id || log.id) && (
-                <Button className="mt-3" size="sm" onClick={() => setReflectionId(log._id || log.id)}>
-                  Add reflection
-                </Button>
-              )}
-              {reflectionId === (log._id || log.id) && (
-                <div className="mt-3 space-y-2">
-                  <textarea
-                    className="w-full border border-slate-200 rounded-lg p-3 text-sm"
-                    rows={3}
-                    value={reflectionText}
-                    onChange={(e) => setReflectionText(e.target.value)}
-                  />
-                  <Button size="sm" onClick={() => submitReflection(log._id || log.id)}>
-                    Submit reflection
-                  </Button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-        {logs.length === 0 && !isLoading && (
-          <p className="text-sm text-slate-500">No supervision sessions recorded yet.</p>
-        )}
+    <div className="mt-3 space-y-2">
+      <label htmlFor={id} className="block text-sm font-semibold text-slate-700">My reflection</label>
+      <textarea id={id} rows={5} value={text} onChange={(e) => setText(e.target.value)} className="w-full border border-slate-200 rounded-lg p-3 text-sm" />
+      <p className="text-xs text-slate-500">Only you can read a draft. After you submit it, your reflection is locked and cannot be changed.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={saveM.isPending || !text.trim()} onClick={() => save(false)}>Save draft</Button>
+        <Button size="sm" disabled={saveM.isPending || !text.trim()} onClick={() => save(true)}>Submit reflection</Button>
       </div>
     </div>
   );
 }
 
+function Session({ clinicianId, session }: { clinicianId: string; session: any }) {
+  const [open, setOpen] = useState(false);
+  const detail = useSupervisionSession(clinicianId, open ? session._id : null);
+  const toWrite = !!session.reflectionStatus && session.reflectionStatus !== "completed";
+  return (
+    <li className="rounded-xl border border-slate-200 bg-white p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-slate-800">{fmtDate(session.scheduledDate)}</span>
+        {/* The colours of an older entry had another meaning, so it is shown without a claim about attendance. */}
+        <span className={`text-xs font-semibold px-3 py-1 rounded-full ${(session.status && RAG_CLASS[session.ragStatus]) || "bg-slate-100 text-slate-600"}`}>
+          {sessionStatusLabel(session.status)}
+        </span>
+      </div>
+      <p className="mt-2 text-sm text-slate-600">
+        {[sessionTypeLabel(session.type), `Supervisor: ${session.supervisorName || "not recorded"}`, reflectionLabel(session.reflectionStatus)].filter(Boolean).join(" · ")}
+      </p>
+      <Button className="mt-3" size="sm" variant={toWrite && !open ? "primary" : "outline"} onClick={() => setOpen(!open)}>
+        {open ? "Close" : toWrite ? "Open and write reflection" : "Open"}
+      </Button>
+      {open && (detail.data ? (
+        <>
+          <SessionContent session={detail.data} />
+          {toWrite && detail.data.reflection?.status !== "completed" && <ReflectionForm clinicianId={clinicianId} session={detail.data} />}
+        </>
+      ) : (
+        <p className="mt-3 text-sm text-slate-500">{detail.isError ? refusalText(detail.error, "The session could not be opened") : "Loading…"}</p>
+      ))}
+    </li>
+  );
+}
 
+export default function ClinicianSupervisionPage({ title = "My Supervision", types }: { title?: string; types?: string[] }) {
+  const { data: leaveData, isLoading: leaveLoading } = useClinicianLeave();
+  const clinicianId = leaveData?.clinicianId;
+  const { data, isLoading, isError } = useClinicianSupervision(clinicianId);
+
+  if (leaveLoading || isLoading) return <LoadingFallback text="Loading sessions..." />;
+  if (!clinicianId) return <p className="text-sm text-slate-600">No clinician profile linked. Contact admin to link your login.</p>;
+
+  const sessions: any[] = (data?.sessions || []).filter((s: any) => !types || types.includes(s.type));
+  return (
+    <div className="mx-auto max-w-full space-y-6 pb-12">
+      <h1 className="text-2xl font-bold text-slate-900">{title}</h1>
+      {isError ? (
+        <p className="text-sm text-slate-600">Your sessions could not be loaded. Please try again.</p>
+      ) : sessions.length === 0 ? (
+        <p className="text-sm text-slate-500">No supervision sessions recorded yet.</p>
+      ) : (
+        <ul className="space-y-4">{sessions.map((s) => <Session key={s._id} clinicianId={clinicianId} session={s} />)}</ul>
+      )}
+    </div>
+  );
+}

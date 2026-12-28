@@ -5,6 +5,7 @@ import {
 } from "../../../../hooks/useClinician";
 import { Btn, FormField, Spinner, ToggleRow } from "./shared";
 import { fmtDate } from "../../../../lib/formatters";
+import { refusalText } from "../../../../config/training";
 import { toast } from "sonner";
 
 const MOD_STATUS = ["pending", "in_progress", "completed"];
@@ -96,7 +97,7 @@ export default function CPPEPanel({ clinicianId, canManage }: CPPEPanelProps) {
       toast.success("CPPE training updated successfully");
       setDirty(false);
     } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to update CPPE training. Please try again.");
+      toast.error(refusalText(err, "Failed to update CPPE training. Please try again."));
     }
   };
 
@@ -187,13 +188,15 @@ export default function CPPEPanel({ clinicianId, canManage }: CPPEPanelProps) {
         )}
       </div>
 
-      <FormField
-        label="Notes"
-        value={state.notes}
-        onChange={(v) => set({ notes: v })}
-        textarea
-        rows={4}
-      />
+      {/* The server sends the notes only to the roles that may read them. */}
+      {canManage ? (
+        <FormField label="Notes" value={state.notes} onChange={(v) => set({ notes: v })} textarea rows={4} />
+      ) : data?.cppe?.notes ? (
+        <div>
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">Notes</p>
+          <p className="text-sm text-slate-700 whitespace-pre-wrap break-words">{data.cppe.notes}</p>
+        </div>
+      ) : null}
     </div>
   );
 }
