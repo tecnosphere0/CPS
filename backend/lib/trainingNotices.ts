@@ -217,36 +217,37 @@ const calendarSyncFailed: Finder = async (_today, people) => {
   return rows.map((r: any) => ({ subjectId: r.id, dueOn: r.since, to: people.compliance, line: `${r.name}, since ${longDate(r.since)}: ${r.error}` }));
 };
 
-const TO_STAFF = "/dashboard/clinicians?tab=supervision-log";
-const TO_CPPE = "/dashboard/clinicians?tab=cppe-status";
+/** The screens the emails lead to (frontend/src/config/training.ts). */
+const TO_TRACKER = "/dashboard/supervision";
+const TO_CPPE = "/dashboard/cppe";
 const TO_PORTAL = "/portal/clinician";
 /** `also` runs for what is about to be sent; it has to be safe to run twice. */
 interface Kind { find: Finder; subject: string; intro: string; note?: string; path: string; also?: (to: Recipient, notices: Notice[]) => Promise<void> }
 const KINDS = {
   supervision_missed: {
-    find: supervisionMissed, subject: "Supervision missed", intro: "These supervision sessions were missed, or a month ended without one:", path: TO_STAFF,
+    find: supervisionMissed, subject: "Supervision missed", intro: "These supervision sessions were missed, or a month ended without one:", path: "/dashboard/supervision-cancellations",
   },
   reflection_reminder: {
     find: reflectionReminder, subject: "Your reflection is waiting", intro: "Please complete and submit your reflection:", path: `${TO_PORTAL}/remote-supervision`,
   },
   reflection_overdue: {
     find: reflectionOverdue, subject: "Reflection overdue", intro: `These reflections were not submitted within ${REFLECTION_DAYS} days:`,
-    note: "Exclusion from the KPI should be considered.", path: TO_STAFF,
+    note: "Exclusion from the KPI should be considered.", path: "/dashboard/remote-supervision?reflection=overdue",
   },
-  mhra_alert: { find: mhraAlert, subject: "New MHRA alert", intro: "Please read this MHRA alert and acknowledge it:", path: TO_PORTAL },
+  mhra_alert: { find: mhraAlert, subject: "New MHRA alert", intro: "Please read this MHRA alert and acknowledge it:", path: `${TO_PORTAL}/mhra` },
   mhra_reminder: {
-    find: mhraReminder, subject: "MHRA alert not acknowledged yet", intro: "Please read and acknowledge. This reminder comes every day until you have:", path: TO_PORTAL,
+    find: mhraReminder, subject: "MHRA alert not acknowledged yet", intro: "Please read and acknowledge. This reminder comes every day until you have:", path: `${TO_PORTAL}/mhra`,
   },
   mhra_not_acknowledged: {
-    find: mhraNotAcknowledged, subject: `MHRA alert not acknowledged within ${MHRA_DAYS} days`, intro: "Not every clinician has acknowledged:", path: "/dashboard/clinicians",
+    find: mhraNotAcknowledged, subject: `MHRA alert not acknowledged within ${MHRA_DAYS} days`, intro: "Not every clinician has acknowledged:", path: "/dashboard/mhra",
   },
-  new_resource: { find: newResource, subject: "New in the resources library", intro: "This was added to the resources library:", path: TO_PORTAL },
+  new_resource: { find: newResource, subject: "New in the resources library", intro: "This was added to the resources library:", path: `${TO_PORTAL}/resources` },
   framework_not_submitted: {
     find: frameworkNotSubmitted, subject: "Competency framework not submitted", intro: `These new starters have not submitted their framework within ${FRAMEWORK_DAYS} days:`, path: "/dashboard/clinicians",
   },
   cppe_behind: {
     find: cppe((r) => r.behindSince, (r) => `${r.daysUsed} days used, ${r.daysExpected} expected by now`),
-    subject: "CPPE behind", intro: "These clinicians have used fewer CPPE days than expected by now:", path: TO_CPPE,
+    subject: "CPPE behind", intro: "These clinicians have used fewer CPPE days than expected by now:", path: `${TO_CPPE}?progress=behind`,
   },
   cppe_no_dates: {
     find: cppe((r) => r.noDatesSince, (r) => `${r.daysLeft} days left, course ends on ${longDate(r.courseEndsOn)}`),
@@ -258,10 +259,10 @@ const KINDS = {
   },
   calendar_sync_failed: {
     find: calendarSyncFailed, subject: "Calendar sync failed", intro: "These calendars cannot be read. The last known status is kept and their bookings are flagged:",
-    note: "While a calendar cannot be read, past bookings with its owner are not confirmed by themselves and its owner gets no notice about an absent clinician.", path: TO_STAFF,
+    note: "While a calendar cannot be read, past bookings with its owner are not confirmed by themselves and its owner gets no notice about an absent clinician.", path: TO_TRACKER,
   },
   absence_meeting: {
-    find: absenceMeeting, also: absenceInApp, subject: "A clinician you are meeting today is absent", intro: "You have a meeting today with:", path: TO_STAFF,
+    find: absenceMeeting, also: absenceInApp, subject: "A clinician you are meeting today is absent", intro: "You have a meeting today with:", path: TO_TRACKER,
   },
 } satisfies Record<string, Kind>;
 export type TrainingEvent = keyof typeof KINDS;

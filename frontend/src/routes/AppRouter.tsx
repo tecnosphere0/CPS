@@ -2,6 +2,7 @@ import { lazy, Suspense, ReactNode } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import ProtectedRoute from "../components/ProtectedRoute";
 import { COMPLIANCE_VIEW_ROLES } from "../config/clinicianRoleVisibility";
+import { TRAINING_PAGES } from "../config/training";
 import { FINANCE_DASHBOARD_ROLES } from "../data/sidebarConfig";
 import DashboardLayout from "../layouts/DashboardLayout";
 
@@ -54,6 +55,14 @@ const FinanceDashboard = lazy(() => import("../pages/finance/FinanceDashboard"))
 const XeroCodesPage = lazy(() => import("../pages/finance/XeroCodesPage"));
 const HubSpotStatusPage = lazy(() => import("../integrations/hubspot/HubSpotStatusPage"));
 const TrainingDashboard = lazy(() => import("../pages/training/TrainingDashboard"));
+const SupervisionTrackerPage = lazy(() => import("../pages/training/SupervisionTrackerPage"));
+const SupervisionSessionPage = lazy(() => import("../pages/training/SupervisionSessionPage"));
+const MissedLogPage = lazy(() => import("../pages/training/MissedLogPage"));
+const RemoteReflectionsPage = lazy(() => import("../pages/training/RemoteReflectionsPage"));
+const CompetencyFrameworkPage = lazy(() => import("../pages/training/CompetencyFrameworkPage"));
+const CppeDashboardPage = lazy(() => import("../pages/training/CppeDashboardPage"));
+const MhraAlertsPage = lazy(() => import("../pages/training/MhraAlertsPage"));
+const ResourcesPage = lazy(() => import("../pages/training/ResourcesPage"));
 const WorkforceDashboard = lazy(() => import("../pages/workforce/WorkforceDashboard"));
 const ClinicianDashboard = lazy(() => import("../pages/clinician/ClinicianDashboard"));
 
@@ -66,6 +75,8 @@ const LeaveManagementPage = lazy(() => import("../pages/super-admin/LeaveManagem
 const ClinicianSupervisionPage = lazy(() => import("../pages/clinician/ClinicianSupervisionPage"));
 const RemoteSupervisionPage = lazy(() => import("../pages/clinician/RemoteSupervisionPage"));
 const ClinicianCPPEPage = lazy(() => import("../pages/clinician/ClinicianCPPEPage"));
+const ClinicianMhraPage = lazy(() => import("../pages/clinician/ClinicianMhraPage"));
+const ClinicianCompetenciesPage = lazy(() => import("../pages/clinician/ClinicianCompetenciesPage"));
 const ClinicianCompliancePage = lazy(() => import("../pages/clinician/ClinicianCompliancePage"));
 const ClinicianCertificatesPage = lazy(() => import("../pages/clinician/ClinicianCertificatesPage"));
 
@@ -228,6 +239,14 @@ const AppRouter = () => (
           <Route path="/dashboard/staff-xero" element={<P roles={["finance", "super_admin"]}><XeroCodesPage /></P>} />
           <Route path="/dashboard/client-xero" element={<P roles={["finance", "super_admin"]}><XeroCodesPage /></P>} />
     <Route path="/dashboard/training" element={<P roles={["training", "compliance_training", "training_manager", "super_admin"]}><TrainingDashboard /></P>} />
+
+    {/* ── Module 7 — Training & Supervision ─────────────── */}
+    {([
+      [TRAINING_PAGES.tracker, SupervisionTrackerPage], [TRAINING_PAGES.session, SupervisionSessionPage], [TRAINING_PAGES.missedLog, MissedLogPage],
+      [TRAINING_PAGES.remote, RemoteReflectionsPage], [TRAINING_PAGES.competencies, CompetencyFrameworkPage], [TRAINING_PAGES.cppe, CppeDashboardPage],
+      [TRAINING_PAGES.mhra, MhraAlertsPage], [TRAINING_PAGES.resources, ResourcesPage],
+    ] as const).map(([{ path, roles }, Page]) => <Route key={path} path={path} element={<P roles={roles}><Page /></P>} />)}
+
     <Route path="/dashboard/workforce" element={<P roles={["workforce", "workforce_manager", "super_admin"]}><WorkforceDashboard /></P>} />
 
     {/* ── Clinician Portal ──────────────────────────────── */}
@@ -241,6 +260,9 @@ const AppRouter = () => (
     <Route path="/portal/clinician/supervision" element={<P roles={CLINICIAN_ROLES}><ClinicianSupervisionPage /></P>} />
     <Route path="/portal/clinician/remote-supervision" element={<P roles={CLINICIAN_ROLES}><RemoteSupervisionPage /></P>} />
     <Route path="/portal/clinician/cppe" element={<P roles={CLINICIAN_ROLES}><ClinicianCPPEPage /></P>} />
+    <Route path="/portal/clinician/mhra" element={<P roles={["clinician"]}><ClinicianMhraPage /></P>} />
+    <Route path="/portal/clinician/competencies" element={<P roles={["clinician"]}><ClinicianCompetenciesPage /></P>} />
+    <Route path="/portal/clinician/resources" element={<P roles={["clinician"]}><ResourcesPage /></P>} />
     <Route path="/portal/clinician/compliance" element={<P roles={CLINICIAN_ROLES}><ClinicianCompliancePage /></P>} />
     <Route path="/portal/clinician/certificates"
       element={<P roles={CLINICIAN_ROLES}><ClinicianCertificatesPage /></P>} />
