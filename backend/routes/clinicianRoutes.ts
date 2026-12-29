@@ -17,7 +17,7 @@ import { validateBody, validateParams, validateQuery, idParamSchema, genericList
 import { z } from "zod";
 import { createClinicianSchema, updateClinicianSchema, addClientHistorySchema, addClinicianLeaveSchema, updateClinicianLeaveSchema, addProjectMappingSchema, addSupervisionLogSchema, rejectComplianceDocSchema, assignComplianceGroupsSchema, updateCPPEDocSchema, updateOnboardingDocSchema, linkClinicianUserSchema, updateClinicianUserLoginSchema, updateSystemAccessSchema, restrictClinicianSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
-import { allowRoles } from "../middleware/roleCheck.js";
+import { allowRoles, leaveDecisionByApproverOnly } from "../middleware/roleCheck.js";
 import { requireClinicianSelf } from "../middleware/clinicianSelfAccess.js";
 import { bulkUploadCompliance, getPreStartChecklist, complianceExpiryCron, basicInfoReminderCron } from "../controllers/clinicianComplianceExtra.js";
 import { bulkComplianceSchema, setAvailabilitySchema } from "../lib/validation.js";
@@ -664,7 +664,7 @@ router.post("/:id/client-history", ...writer, validateParams(idParamSchema), val
  *       404:
  *         description: Clinician not found
  */
-router.post("/:id/leave", ...clinicianLeaveWriter, requireClinicianSelf("id"), leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
+router.post("/:id/leave", ...clinicianLeaveWriter, requireClinicianSelf("id"), leaveDecisionByApproverOnly, leaveBalanceRedactionMiddleware, validateParams(idParamSchema), validateBody(addClinicianLeaveSchema), addLeave);
 
 /**
  * @swagger

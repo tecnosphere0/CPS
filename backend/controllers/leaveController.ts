@@ -12,6 +12,7 @@ import { Request, Response, NextFunction } from "express";
 import ClinicianLeaveEntry from "../models/ClinicianLeaveEntry.js";
 import Clinician           from "../models/Clinician.js";
 import { logAudit }        from "../middleware/auditLogger.js";
+import { LEAVE_APPROVERS } from "../middleware/roleCheck.js";
 import { normalizeId }     from "../lib/ids.js";
 import { calcAllBalances, calcOtherLeave, dayCount } from "../lib/leaveCalc.js";
 import { validateAnnualLeaveBalance } from "../lib/leaveValidation.js";
@@ -330,10 +331,8 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const reqUser = (req as any).user;
-    const adminApproved =
-      body.approved === true ||
-      body.approved === "true" ||
-      ["super_admin", "director", "ops_manager"].includes(reqUser?.role);
+    // The role decides, never the body: `approved` in the request does not approve anything.
+    const adminApproved = LEAVE_APPROVERS.includes(reqUser?.role);
 
     const twoWeeksDays = 10;
     const autoApprove =
