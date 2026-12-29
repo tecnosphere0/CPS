@@ -322,7 +322,7 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
       if (block.blocked) {
         return res.status(400).json({
           code: block.code,
-          message: block.message,
+          message: (req as any).user?.role === "clinician" ? block.clinicianMessage : block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
           ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),
@@ -430,7 +430,7 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
       if (block.blocked) {
         return res.status(400).json({
           code: block.code,
-          message: block.message,
+          message: (req as any).user?.role === "clinician" ? block.clinicianMessage : block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
           ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),

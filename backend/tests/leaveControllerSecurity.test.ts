@@ -105,3 +105,23 @@ describe("a decision on leave is made by an approver only", () => {
     expect((await leaveOf(own))[0].approved).toBe(false);
   });
 });
+
+describe("the block on annual leave over the balance", () => {
+  it("does not tell the clinician the balance, and tells the manager", async () => {
+    await pending({ approved: true }); // 23 of the 28 days of ARRS: 5 are left
+    const over = { ...LONG, startDate: "2027-05-03", endDate: "2027-05-10", days: 6 };
+
+    const clinician = await as("clinician", "post", `/api/clinicians/${own}/leave`).send(over);
+    expect(clinician.status).toBe(400);
+    expect(clinician.body).toEqual({
+      code: "HARD_BLOCK", contractType: "ARRS", requestedDays: 6,
+      message: "You do not have enough ARRS annual leave. Requested: 6 day(s).",
+    });
+
+    const manager = await as("ops_manager", "post", `/api/clinicians/${own}/leave`).send(over);
+    expect(manager.status).toBe(400);
+    expect(manager.body).toMatchObject({ code: "HARD_BLOCK", remainingDays: 5 });
+    expect(manager.body.message).toContain("remaining: 5 day(s)");
+    expect(await leaveOf(own)).toHaveLength(1);
+  });
+});
