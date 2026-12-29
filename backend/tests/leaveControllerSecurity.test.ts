@@ -125,3 +125,15 @@ describe("the block on annual leave over the balance", () => {
     expect(await leaveOf(own)).toHaveLength(1);
   });
 });
+
+describe("the reason of a rejection", () => {
+  // rejection_note is what the leave screen sends; the API also accepts the other two.
+  it.each(["rejection_note", "rejectionReason", "reason"])("is saved and the clinician sees it (%s)", async (field) => {
+    const entry = await pending();
+    const res = await as("ops_manager", "patch", `/api/leaves/${entry._id}/review`).send({ action: "reject", [field]: "Too many people are off" });
+    expect(res.status).toBe(200);
+    expect((await leaveOf(own))[0]).toMatchObject({ rejected: true, approved: false, rejectionNote: "Too many people are off" });
+    const mine = await as("clinician", "get", "/api/clinicians/me/leave");
+    expect(mine.body.entries[0].rejectionNote).toBe("Too many people are off");
+  });
+});

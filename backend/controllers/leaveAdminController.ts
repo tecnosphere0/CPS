@@ -88,7 +88,7 @@ export const reviewLeave = async (req: Request, res: Response, next: NextFunctio
   try {
     const leaveId = req.params.id;
     const action = String(req.body?.action || "").toLowerCase();
-    const rejectionNote = String(req.body?.rejection_note || req.body?.rejectionNote || "").trim();
+    const rejectionNote = String(req.body?.rejection_note || req.body?.rejectionReason || req.body?.reason || "").trim();
 
     const before: any = await ClinicianLeaveEntry.findById(leaveId).lean();
     if (!before) return res.status(404).json({ message: "Leave request not found" });

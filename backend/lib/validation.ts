@@ -385,6 +385,8 @@ export const adminReviewTimesheetSchema = z.object({
 
 export const reviewLeaveSchema = z.object({
   action: z.enum(["approve", "reject"]),
+  // The name the leave screen sends and reviewLeave reads. The two below are other accepted names for it.
+  rejection_note: z.string().trim().max(1000).optional(),
   rejectionReason: z.string().trim().max(1000).optional(),
   reason: z.string().trim().max(1000).optional(),
   notes: z.string().trim().max(2000).optional(),
