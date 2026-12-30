@@ -93,10 +93,29 @@ export const dayCount = (startISO: string | null | undefined, endISO: string | n
   return Math.floor(ms / (1000 * 60 * 60 * 24)) + 1;
 };
 
+/**
+ * Working days (Monday to Friday) from one date to another, both included. Bank holidays are not taken out:
+ * the leave screen counts the same way. It reads the calendar date only, as the rota does, so the time zone
+ * of the server does not matter. Returns 0 when a date is invalid or the end is before the start.
+ */
+export const workingDays = (startISO: string | null | undefined, endISO: string | null | undefined): number => {
+  const day = (iso: string | null | undefined) => Date.parse(`${String(iso ?? "").slice(0, 10)}T00:00:00Z`) / 86_400_000;
+  const start = day(startISO);
+  const total = day(endISO) - start + 1;
+  if (!(total > 0)) return 0;
+  let count = Math.floor(total / 7) * 5;
+  for (let i = 0; i < total % 7; i++) {
+    const weekday = new Date((start + i) * 86_400_000).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) count++;
+  }
+  return count;
+};
+
 export default {
   calcLeaveBalance,
   calcAllBalances,
   calcOtherLeave,
   dayCount,
+  workingDays,
   DEFAULT_ALLOWANCE,
 };

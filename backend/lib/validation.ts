@@ -523,10 +523,10 @@ export const updateClinicianSchema = z.object({
   profileNotes: z.string().trim().max(2000).optional(),
 });
 
+// Neither schema has `days`: the server counts them from the dates, so a number in the request is dropped.
 export const addClinicianLeaveSchema = z.object({
   startDate: z.string().trim().min(1, "startDate is required").max(50),
   endDate: z.string().trim().max(50).optional(),
-  days: z.union([z.number(), z.string()]).optional(),
   leaveType: z.string().trim().max(50).optional(),
   contract: z.string().trim().max(50).optional(),
   contractType: z.string().trim().max(50).optional(),
@@ -537,7 +537,6 @@ export const addClinicianLeaveSchema = z.object({
 export const updateClinicianLeaveSchema = z.object({
   startDate: z.string().trim().max(50).optional(),
   endDate: z.string().trim().max(50).optional(),
-  days: z.union([z.number(), z.string()]).optional(),
   leaveType: z.string().trim().max(50).optional(),
   contract: z.string().trim().max(50).optional(),
   contractType: z.string().trim().max(50).optional(),

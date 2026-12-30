@@ -1,11 +1,13 @@
 /**
- * Leave: who may decide on it, what a clinician is told when the balance is used up, and the reason of a rejection.
+ * Leave: who may decide on it, how its days are counted, what a clinician is told when the balance is used up,
+ * and the reason of a rejection.
  */
 import { afterEach, beforeAll, describe, expect, it } from "@jest/globals";
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import app from "../server.js";
 import { query } from "../config/db.js";
+import { workingDays } from "../lib/leaveCalc.js";
 import { prisma } from "../lib/prisma.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianLeaveEntry from "../models/ClinicianLeaveEntry.js";
@@ -24,7 +26,7 @@ const as = (role: string, method: "get" | "post" | "put" | "patch" | "delete", u
 const leaveOf = (clinician: string): Promise<any[]> => (ClinicianLeaveEntry as any).find({ clinician }).lean();
 const pending = async (extra: Record<string, unknown> = {}): Promise<any> =>
   (ClinicianLeaveEntry as any).create({ clinician: own, leaveType: "annual", contract: "ARRS", startDate: "2027-03-01", endDate: "2027-03-31", days: 23, ...extra });
-/** Longer than two weeks, so that the system does not approve it by itself. */
+/** The whole of March 2027: 31 days, 23 of them working days. */
 const LONG = { leaveType: "annual", contract: "ARRS", startDate: "2027-03-01", endDate: "2027-03-31", days: 23 };
 
 beforeAll(async () => {
@@ -103,6 +105,89 @@ describe("a decision on leave is made by an approver only", () => {
     expect((await as(role, "put", `/api/clinicians/${own}/leave/${entry._id}`).send({ approved: true })).status).toBe(403);
     expect((await as(role, "post", `/api/clinicians/${colleague}/leave`).send({ ...LONG, approved: true })).status).toBe(403);
     expect((await leaveOf(own))[0].approved).toBe(false);
+  });
+});
+
+describe("a clinician's own request always waits for an approver", () => {
+  const statusOnRota = async (date: string) =>
+    (await query("SELECT status FROM shifts WHERE clinician_id::text = $1 AND date = $2::date", [own, date])).rows[0]?.status;
+
+  it("a month sent as 1 day is not approved, is counted in full and does not touch the rota", async () => {
+    await query("INSERT INTO shifts (clinician_id, practice_id, date, hours, status) VALUES ($1, 'P-LEAVE', '2027-03-15', 7.5, 'working')", [own]);
+    try {
+      const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, days: 1 });
+      expect(res.status).toBe(201);
+      expect(res.body.entry).toMatchObject({ approved: false, approvedBy: null, approvedAt: null, days: 23 });
+      expect(await leaveOf(own)).toMatchObject([{ approved: false, days: 23 }]);
+      expect(await statusOnRota("2027-03-15")).toBe("working");
+    } finally {
+      await query("DELETE FROM shifts WHERE clinician_id::text = $1", [own]);
+    }
+  });
+
+  it.each([
+    ["one day", "2027-03-01", "2027-03-01", 1],
+    ["ten working days", "2027-03-01", "2027-03-12", 10],
+  ])("a short request waits too, with nobody else off: %s", async (_what, startDate, endDate, days) => {
+    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, startDate, endDate, days });
+    expect(res.status).toBe(201);
+    expect(res.body.entry).toMatchObject({ approved: false, approvedBy: null, days });
+  });
+});
+
+describe("the days of leave are counted from the dates, never taken from the request", () => {
+  it.each([1, "1", 0, -5, 0.5, 300, "many"])("a clinician who sends days: %p", async (days) => {
+    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, days });
+    expect(res.status).toBe(201);
+    expect(res.body.entry.days).toBe(23);
+  });
+
+  it("a request over the balance is refused, whatever number it carries", async () => {
+    await pending({ approved: true }); // 23 of the 28 days of ARRS: 5 are left
+    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, startDate: "2027-05-03", endDate: "2027-05-10", days: 1 });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: "HARD_BLOCK", requestedDays: 6 });
+    expect(await leaveOf(own)).toHaveLength(1);
+  });
+
+  it("an approver's entry takes its true number of days from the balance", async () => {
+    const res = await as("ops_manager", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, days: 1 });
+    expect(res.status).toBe(201);
+    expect(res.body.entry).toMatchObject({ approved: true, days: 23 });
+    expect(res.body.balances.find((b: any) => b.contract === "ARRS")).toMatchObject({ used: 23, remaining: 5 });
+  });
+
+  it("a change of the dates counts again, and a number on its own changes nothing", async () => {
+    const entry = await pending();
+    const one = `/api/clinicians/${own}/leave/${entry._id}`;
+    expect((await as("ops_manager", "put", one).send({ days: 1, notes: "Checked" })).body.entry).toMatchObject({ days: 23, notes: "Checked" });
+    expect((await as("ops_manager", "put", one).send({ endDate: "2027-03-12", days: 1 })).body.entry.days).toBe(10);
+  });
+
+  it.each([
+    ["a weekend", "2027-03-06", "2027-03-07"],
+    ["an end before the start", "2027-03-31", "2027-03-01"],
+    ["a date that does not exist", "soon", "later"],
+  ])("annual leave without a working day is refused: %s", async (_what, startDate, endDate) => {
+    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, startDate, endDate, days: 5 });
+    expect(res.status).toBe(400);
+    expect(await leaveOf(own)).toEqual([]);
+  });
+
+  it.each([
+    ["2027-03-01", "2027-03-31", 23],
+    ["2027-03-05", "2027-03-08", 2], // Friday to Monday
+    ["2027-03-06", "2027-03-07", 0], // a weekend
+    ["2027-03-06", "2027-03-15", 6], // from a Saturday
+    ["2027-03-28", "2027-03-29", 1], // the night the UK clocks change
+    ["2028-02-28", "2028-03-01", 3], // a leap year
+    ["2027-01-01", "2027-12-31", 261],
+    ["2027-03-01T23:30:00+05:00", "2027-03-02T00:00:00Z", 2],
+    ["2027-03-31", "2027-03-01", 0],
+    ["", "2027-03-01", 0],
+    ["soon", "2027-03-01", 0],
+  ])("working days from %s to %s: %i", (start, end, days) => {
+    expect(workingDays(start, end)).toBe(days);
   });
 });
 

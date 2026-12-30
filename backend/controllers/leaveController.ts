@@ -3,7 +3,7 @@
  *
  * Endpoints under /api/clinicians/:id/leave
  *   GET    /                → entries + balances per contract
- *   POST   /                → add entry  (auto-calc days when not supplied)
+ *   POST   /                → add entry  (the days are counted from the dates)
  *   PUT    /:entryId        → update / approve
  *   DELETE /:entryId        → delete
  */
@@ -14,7 +14,7 @@ import Clinician           from "../models/Clinician.js";
 import { logAudit }        from "../middleware/auditLogger.js";
 import { LEAVE_APPROVERS } from "../middleware/roleCheck.js";
 import { normalizeId }     from "../lib/ids.js";
-import { calcAllBalances, calcOtherLeave, dayCount } from "../lib/leaveCalc.js";
+import { calcAllBalances, calcOtherLeave, workingDays } from "../lib/leaveCalc.js";
 import { validateAnnualLeaveBalance } from "../lib/leaveValidation.js";
 import { query } from "../config/db.js";
 import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
@@ -224,23 +224,6 @@ const loadLeavePayload = async (id: any) => {
   };
 };
 
-const rangesOverlap = (aStart: any, aEnd: any, bStart: any, bEnd: any) => {
-  const a0 = String(aStart || "").slice(0, 10);
-  const a1 = String(aEnd || aStart || "").slice(0, 10);
-  const b0 = String(bStart || "").slice(0, 10);
-  const b1 = String(bEnd || bStart || "").slice(0, 10);
-  return a0 <= b1 && b0 <= a1;
-};
-
-const hasApprovedLeaveClash = async (clinicianId: any, startDate: any, endDate: any) => {
-  const all = await ClinicianLeaveEntry.find({ approved: true, leaveType: "annual" }).lean();
-  return all.some(
-    (e: any) =>
-      String(e.clinician) !== String(clinicianId) &&
-      rangesOverlap(e.startDate, e.endDate, startDate, endDate)
-  );
-};
-
 /* ─── SELF (clinician portal) ────────────────────────────── */
 export const getMyLeave = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -294,9 +277,7 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
     if (!startDate || !endDate)
       return res.status(400).json({ message: "startDate and endDate are required" });
 
-    const days = body.days != null && body.days !== ""
-      ? Number(body.days)
-      : dayCount(startDate, endDate);
+    const days = workingDays(startDate, endDate);
 
     const leaveTypeMap: Record<string, string> = {
       "Annual Leave": "annual",
@@ -331,17 +312,9 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const reqUser = (req as any).user;
-    // The role decides, never the body: `approved` in the request does not approve anything.
-    const adminApproved = LEAVE_APPROVERS.includes(reqUser?.role);
-
-    const twoWeeksDays = 10;
-    const autoApprove =
-      !adminApproved &&
-      leaveType === "annual" &&
-      days <= twoWeeksDays &&
-      !(await hasApprovedLeaveClash(id, startDate, endDate));
-
-    const approved = adminApproved || autoApprove;
+    // Only the role of the sender approves. A clinician's own request always waits for an approver,
+    // however short it is and whatever the request says.
+    const approved = LEAVE_APPROVERS.includes(reqUser?.role);
 
     const entry = await ClinicianLeaveEntry.create({
       clinician:  id,
@@ -378,15 +351,11 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
     const all = await ClinicianLeaveEntry.find({ clinician: id }).lean();
 
     if ((req as any).user?.role === "clinician") {
-      return res.status(201).json({
-        entry,
-        autoApproved: autoApprove,
-      });
+      return res.status(201).json({ entry });
     }
 
     res.status(201).json({
       entry,
-      autoApproved: autoApprove,
       balances: calcAllBalances(all),
       other:    calcOtherLeave(all),
     });
@@ -413,19 +382,19 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
     if (body.startDate || body.endDate) {
       const s = body.startDate || before.startDate;
       const e = body.endDate   || before.endDate;
-      if (body.days == null || body.days === "") body.days = dayCount(s, e);
+      body.days = workingDays(s, e);
     }
 
     const leaveType = body.leaveType || before.leaveType || "annual";
     const contract = body.contract || before.contract || "ARRS";
-    if (leaveType === "annual" && (body.days != null || body.startDate || body.endDate)) {
+    if (leaveType === "annual" && (body.startDate || body.endDate)) {
       const all = await ClinicianLeaveEntry.find({ clinician: id }).lean();
       const others = all.filter((e: any) => String(e._id) !== String(entryId));
       const block = validateAnnualLeaveBalance(others, {
         contract,
         startDate: body.startDate || before.startDate,
         endDate: body.endDate || before.endDate,
-        days: body.days != null ? body.days : before.days,
+        days: body.days,
       });
       if (block.blocked) {
         return res.status(400).json({
