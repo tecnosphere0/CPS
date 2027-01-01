@@ -7,6 +7,7 @@ import ClinicianLeaveEntry from "../models/ClinicianLeaveEntry.js";
 import User from "../models/User.js";
 import { logAudit, logManualOverride } from "../middleware/auditLogger.js";
 import { calcAllBalances, dayCount } from "../lib/leaveCalc.js";
+import { releaseLeave } from "../lib/leaveRestore.js";
 import { syncLeaveToRota } from "./leaveController.js";
 
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
@@ -114,6 +115,7 @@ export const reviewLeave = async (req: Request, res: Response, next: NextFunctio
         detail: `Rejected leave for clinician ${before.clinician}`,
         after: safeJson(updated),
       });
+      await releaseLeave({ leaveId: String(leaveId), clinicianId: before.clinician, actorId: (req as any).user?._id });
       return res.json({ leave: updated });
     }
 

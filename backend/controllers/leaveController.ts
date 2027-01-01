@@ -24,6 +24,7 @@ import CoverRequest from "../models/CoverRequest.js";
 import Gap, { UNFILLED_STATUSES } from "../models/Gap.js";
 import { raiseUrgentCover } from "../services/rotaGapService.js";
 import { idsOfClinician } from "../lib/clinicianRestriction.js";
+import { releaseLeave, SQL_BEFORE_LEAVE } from "../lib/leaveRestore.js";
 import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
 import { resolveClinicianIdForUser } from "../lib/clinicianLink.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
@@ -135,7 +136,7 @@ export const syncLeaveToRota = async ({ clinicianId, leaveType, startDate, endDa
     const before = await readShifts(`clinician_id = ANY($1) AND date = ANY($2::date[]) AND status NOT IN ('cancelled', 'gap')`, [ids, dates]);
     const shiftIds = before.map((s: any) => s.id);
     await query(
-      `UPDATE shifts SET status = $1, hours = 0, source = $2, source_leave_id = $3, updated_at = NOW() WHERE id = ANY($4::uuid[])`,
+      `UPDATE shifts SET before_leave = ${SQL_BEFORE_LEAVE}, status = $1, hours = 0, source = $2, source_leave_id = $3, updated_at = NOW() WHERE id = ANY($4::uuid[])`,
       [rotaStatus, `${leaveType}_log`, sourceLeaveId || null, shiftIds]
     );
     const gapIds = [...before.map((s: any) => s.gap_id).filter(Boolean),
@@ -497,6 +498,7 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
       after:  safeJson(updated),
     });
 
+    if (before.approved === true || before.approved === "true") await releaseLeave({ leaveId: entryId, clinicianId: id, actorId: reqUser?._id });
     if ((updated?.approved === true || updated?.approved === "true") && ["annual", "sick", "cppe"].includes(String(updated?.leaveType || ""))) {
       await syncLeaveToRota({
         clinicianId: id,
@@ -535,6 +537,7 @@ export const deleteLeave = async (req: Request, res: Response, next: NextFunctio
       return res.status(403).json({ message: "Entry does not belong to this clinician" });
 
     await ClinicianLeaveEntry.findByIdAndDelete(entryId);
+    await releaseLeave({ leaveId: entryId, clinicianId: id, actorId: (req as any).user?._id });
 
     await logAudit(req, "DELETE_CLINICIAN_LEAVE", "ClinicianLeaveEntry", {
       resourceId: entryId,
