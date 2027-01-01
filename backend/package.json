@@ -15,9 +15,11 @@
     "routes:matrix": "tsx scripts/route-matrix.ts",
     "gdpr:anonymise": "tsx scripts/gdpr-anonymise.ts",
     "compliance:import": "tsx scripts/import-compliance-tracker.ts",
+    "compliance:move-files": "tsx scripts/move-compliance-files.ts",
     "test:prepare-db": "tsx scripts/ci-prepare-test-db.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1200.0",
     "@casl/ability": "^7.1.1",
     "@prisma/client": "^6.4.1",
     "@vercel/blob": "^2.9.0",

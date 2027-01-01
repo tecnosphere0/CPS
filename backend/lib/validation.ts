@@ -625,12 +625,12 @@ export const bulkComplianceSchema = z.object({
   })).min(1, "documents[] must not be empty").max(COMPLIANCE_BULK_MAX_FILES)),
 });
 
-/** Either our own check before an upload, or the object store's handshake (its own fields are passed on). */
+/** What the browser is about to upload. */
 export const blobUploadTokenSchema = z.object({
-  type:        z.string().max(100).optional(),
   contentType: z.string().trim().max(200).optional(),
   size:        z.coerce.number().nonnegative().optional(),
-}).passthrough();
+  fileName:    z.string().trim().max(400).optional(),
+});
 
 export const fileLinkSchema = z.object({ download: z.boolean().optional() }).default({});
 

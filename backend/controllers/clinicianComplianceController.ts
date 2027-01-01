@@ -17,13 +17,14 @@ import {
 } from "../lib/clinicianCompliance.js";
 import { catalogueEntryFor, expiryDateFor, sendRejection, syncGphcExpiry } from "../lib/complianceReview.js";
 import { normalizeId }           from "../lib/ids.js";
-import { uploadBufferToStorage, storageService } from "../services/storageService.js";
+import { directUpload, privateStorage } from "../services/privateStorage.js";
 import { complianceRole, complianceView, isComplianceManager, userIdOf } from "../lib/complianceAccess.js";
-import { COMPLIANCE_FOLDER, fileInUse, fileUrlRefusal, storedPathOf } from "../lib/complianceFiles.js";
+import { COMPLIANCE_FOLDER, adoptStoredFile, clinicianFolder, deleteStoredFile } from "../lib/complianceFiles.js";
+import { markAuditActionLogged } from "../middleware/auditContext.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
 import ComplianceDocument from "../models/ComplianceDocument.js";
 import { COMPLIANCE_MAX_FILE_MB } from "../config/clinicianConfig.js";
-import { COMPLIANCE_MAX_FILE_BYTES, COMPLIANCE_MIME_TYPES, complianceFileRefusal } from "../middleware/upload.js";
+import { COMPLIANCE_MAX_FILE_BYTES, COMPLIANCE_MIME_TYPES, complianceFileRefusal, isComplianceFileName } from "../middleware/upload.js";
 
 /* ─── helpers */
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
@@ -63,27 +64,23 @@ export async function storeFileContent(buffer: Buffer, fileName: string, content
   const refused = complianceFileRefusal(buffer, fileName);
   if (refused) return { refused };
   try {
-    const stored = await uploadBufferToStorage({ buffer, contentType, fileName, subfolder: COMPLIANCE_FOLDER });
-    return { file: { fileUrl: stored.publicUrl, fileName, storagePath: stored.path, bucket: stored.bucket, uploadedAt: new Date().toISOString() } };
+    const store = privateStorage();
+    const stored = await store.uploadBuffer(buffer, fileName, contentType, COMPLIANCE_FOLDER);
+    return { file: { fileUrl: stored.fileUrl, fileName, storagePath: stored.storedPath, bucket: store.bucket, uploadedAt: new Date().toISOString() } };
   } catch (err: any) {
     if (err?.name === "FileValidationError") return { refused: err.message };
     throw err;
   }
 }
 
-/** The file fields of a record whose file the browser sent straight to the object store. */
-export const recordedFile = (fileUrl: string, fileName: string) =>
-  ({ fileUrl, fileName: fileName.trim() || "document", storagePath: fileUrl, bucket: "blob", uploadedAt: new Date().toISOString() });
-
 /** The stored file for an upload, or the refusal to answer with. Shared by documents and certificates. */
 export async function storeComplianceFile(req: Request, clinicianId: string): Promise<{ file: any } | { refused: string }> {
   const file = (req as any).file;
   if (file?.buffer) return storeFileContent(file.buffer, file.originalname, file.mimetype);
-  // Direct-to-Blob: the browser sent the file straight to the object store and records its address here.
+  // The browser sent the file straight to the store and records it here.
   const fileUrl = String(req.body.fileUrl || "").trim();
   if (!fileUrl) return { file: null };
-  const refused = await fileUrlRefusal(fileUrl, clinicianId, complianceRole((req as any).user) === "clinician");
-  return refused ? { refused } : { file: recordedFile(fileUrl, String(req.body.fileName || "")) };
+  return adoptStoredFile(fileUrl, String(req.body.fileName || ""), clinicianId, complianceRole((req as any).user) === "clinician");
 }
 
 /** A new file starts a new review: the last decision was about the file it replaces. */
@@ -310,68 +307,34 @@ export const deleteDoc = async (req: Request, res: Response, next: NextFunction)
 
 /** The record is gone already, so a file that cannot be removed is reported and does not fail the request. */
 export async function removeStoredFile(record: any): Promise<void> {
-  const stored = storedPathOf(record);
-  if (!stored || await fileInUse(stored)) return; // another record still points at the same file
   try {
-    await storageService.deleteFile(stored);
+    await deleteStoredFile(record);
   } catch (err: any) {
     console.error("[compliance] a deleted document's file could not be removed:", err.message);
   }
 }
 
-/* ─── DIRECT-TO-BLOB CLIENT UPLOAD TOKEN ──────────────────────────────────
-   POST /api/v1/compliance/clinicians/:id/documents/blob-upload-token
-
-   Supports the large-file path (files above the ~4.5MB serverless body limit):
-   the browser uploads straight to Vercel Blob, then records the returned URL
-   via PATCH /clinicians/:id/documents/:docId (metadata-record path in upsertDoc).
-
-   Only active when STORAGE_DRIVER=blob; otherwise returns 409 so the client
-   falls back to the existing multipart (Multer) upload — local/dev unchanged.
-   RBAC + own-record are enforced by the route middleware.
-─────────────────────────────────────────────────────────────────────────── */
+/**
+ * POST /clinicians/:id/documents/blob-upload-token: how the browser sends a file. To the private store itself when
+ * that is possible ("blob"): the answer is the path and a token for that one file, and the path is then recorded as
+ * `fileUrl`. Otherwise in the request that saves the document (409, "multipart").
+ */
 export const blobUploadToken = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
-    const blobMode = driver === "blob" || driver === "vercel-blob";
-    // Object storage not enabled → tell the client to use the multipart path.
-    if (!blobMode) {
-      return res.status(409).json({ success: false, mode: "multipart", message: "Direct-to-blob upload is not enabled; use multipart upload." });
+    const { contentType = "", size = 0, fileName = "" } = req.body;
+    if (privateStorage().driver !== "blob") {
+      return res.status(409).json({ success: false, mode: "multipart", message: "Send the file in the request itself" });
     }
-
-    const id = toId(req.params.id);
-    if (!id) return res.status(400).json({ message: "Invalid clinician id" });
-
-    const body = req.body || {};
-
-    // Real Vercel client-upload handshake → delegate to the SDK's handleUpload.
-    if (typeof body.type === "string") {
-      // @ts-ignore — optional dependency, present only when the blob driver is deployed
-      const { handleUpload } = await import("@vercel/blob/client");
-      const jsonResponse = await handleUpload({
-        body,
-        request: req as any,
-        onBeforeGenerateToken: async () => ({
-          allowedContentTypes: COMPLIANCE_MIME_TYPES,
-          maximumSizeInBytes: COMPLIANCE_MAX_FILE_BYTES,
-          tokenPayload: JSON.stringify({ clinicianId: id, docId: req.params.docId || null }),
-        }),
-        onUploadCompleted: async () => { /* client records metadata via PATCH afterwards */ },
-      });
-      return res.json(jsonResponse);
+    if (!COMPLIANCE_MIME_TYPES.includes(contentType.toLowerCase())) {
+      return res.status(400).json({ success: false, message: `Content type not allowed: ${contentType || "none"}` });
     }
-
-    // Lightweight precheck (client calls this before starting an upload): validate the
-    // intended content type + size against the allowlist so bad uploads fail fast.
-    const contentType = String(body.contentType || "").toLowerCase();
-    if (contentType && !COMPLIANCE_MIME_TYPES.includes(contentType)) {
-      return res.status(400).json({ success: false, message: `Content type not allowed: ${contentType}` });
-    }
-    const size = Number(body.size || 0);
-    if (size && size > COMPLIANCE_MAX_FILE_BYTES) {
+    if (!isComplianceFileName(fileName)) return res.status(400).json({ success: false, message: "File type not allowed" });
+    if (size > COMPLIANCE_MAX_FILE_BYTES) {
       return res.status(400).json({ success: false, message: `File exceeds ${COMPLIANCE_MAX_FILE_MB}MB limit` });
     }
-    return res.json({ success: true, mode: "blob", allowedContentTypes: COMPLIANCE_MIME_TYPES, maxBytes: COMPLIANCE_MAX_FILE_BYTES });
+    const upload = await directUpload(clinicianFolder(String(req.params.id)), fileName, { contentTypes: COMPLIANCE_MIME_TYPES, maxBytes: COMPLIANCE_MAX_FILE_BYTES });
+    markAuditActionLogged(); // nothing is stored yet; the record that follows has its entry
+    return res.json({ success: true, mode: "blob", ...upload });
   } catch (err) {
     next(err);
   }

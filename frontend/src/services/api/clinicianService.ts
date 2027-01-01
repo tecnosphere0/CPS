@@ -1,6 +1,6 @@
 import apiClient from "./client";
 import { AxiosResponse } from "axios";
-import { upload as vercelBlobUpload } from "@vercel/blob/client";
+import { put } from "@vercel/blob/client";
 import type { BulkDraft } from "../../lib/complianceBulk";
 import type { ComplianceFilters } from "../../lib/complianceOverview";
 
@@ -9,73 +9,27 @@ const base = "/clinicians";
 const complianceOf = (id: string | number): string => `/v1/compliance/clinicians/${id}`;
 
 /**
- * Direct-to-Blob uploader injection point.
- *
- * The large-file (serverless > ~4.5MB) path uploads straight to Vercel Blob. The browser
- * SDK (`@vercel/blob/client` `upload`) is only wired once the frontend bundles `@vercel/blob`
- * on Vercel — until then this stays null and every upload uses the multipart path, so local/dev
- * is completely unchanged. See backend/DEPLOYMENT.md ("Frontend remainder").
+ * Sends a compliance file straight to the private store when the server allows it, past the size limit of a request
+ * on Vercel. The server chooses the path and gives a token for that one file. Returns the path, or null when the
+ * file must go in the request itself.
  */
-type BlobUploadFn = (pathname: string, file: File, opts: Record<string, unknown>) => Promise<{ url: string }>;
-let _blobUpload: BlobUploadFn | null = null;
-export const setBlobUploader = (fn: BlobUploadFn | null): void => { _blobUpload = fn; };
-
-/**
- * Bind the real Vercel Blob browser client-upload as the default uploader.
- * `upload()` runs the client→Blob handshake against the backend token endpoint
- * (handleUploadUrl) and returns the public blob URL. Bound at module load; unit tests
- * override it via setBlobUploader().
- *
- * DATA-PROTECTION: Vercel Blob client-upload issues PUBLIC (unguessable) URLs. Compliance
- * docs hold sensitive PII (passport, DBS) — public-blob access needs CPS confirmation
- * (§10 pt15 / AUTH 13). If signed/private access is required, use the S3 driver instead.
- * See backend/DEPLOYMENT.md.
- */
-export const bindDefaultBlobUploader = (): void => {
-  setBlobUploader(async (pathname, file, opts) => {
-    const res = await vercelBlobUpload(pathname, file, { access: "public", ...(opts as any) });
-    return { url: (res as { url: string }).url };
-  });
-};
-bindDefaultBlobUploader();
-
-/**
- * Sends a compliance file straight to the object store when the backend has one. Returns its address, or null
- * when the file must go in the request itself.
- */
-const sendToObjectStore = async (id: string | number, docId: string | number | null, file: File): Promise<string | null> => {
-  // 1) Ask the backend whether direct-to-blob is enabled (also validates type/size).
-  let blobMode = false;
+const sendToPrivateStore = async (id: string | number, file: File): Promise<string | null> => {
   try {
-    const pre = await apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, {
-      contentType: file.type, size: file.size, pathname: file.name,
-    });
-    blobMode = (pre as AxiosResponse)?.data?.mode === "blob";
+    const { data } = await apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, { contentType: file.type, size: file.size, fileName: file.name });
+    if (data?.mode !== "blob") return null;
+    await put(data.pathname, file, { access: "private", token: data.clientToken, contentType: file.type });
+    return data.pathname;
   } catch {
-    blobMode = false; // 409 (not enabled) or any precheck error → multipart fallback
-  }
-  if (!blobMode || !_blobUpload) return null;
-
-  // 2) Blob mode + a wired uploader → upload straight to Blob.
-  try {
-    const result = await _blobUpload(file.name, file, {
-      access: "public",
-      contentType: file.type,
-      handleUploadUrl: `${apiClient.defaults.baseURL || ""}${complianceOf(id)}/documents/blob-upload-token`,
-      clientPayload: JSON.stringify({ docId: docId ?? null }),
-    });
-    return result.url;
-  } catch {
-    return null; // multipart, so an upload never silently breaks
+    return null; // the request itself carries the file, and its answer says what is wrong
   }
 };
 
 /** Sends a compliance file, with its address or the file itself in the request that `send` makes to record it. */
 const sendComplianceFile = async (
-  id: string | number, docId: string | number | null, file: File, meta: Record<string, unknown>,
+  id: string | number, file: File, meta: Record<string, unknown>,
   send: (body: FormData | Record<string, unknown>) => Promise<AxiosResponse>
 ): Promise<AxiosResponse> => {
-  const fileUrl = await sendToObjectStore(id, docId, file);
+  const fileUrl = await sendToPrivateStore(id, file);
   if (fileUrl) return send({ ...meta, fileUrl, fileName: file.name });
 
   // Default path (local/dev, small files, any fallback): existing multipart upload.
@@ -85,8 +39,8 @@ const sendComplianceFile = async (
   return send(fd);
 };
 
-/** Files of a bulk upload that are in the object store already, so that a corrected upload does not send them again. */
-const inObjectStore = new WeakMap<File, string>();
+/** Files of a bulk upload that are in the store already, so that a corrected upload does not send them again. A path is for one clinician. */
+const inPrivateStore = new WeakMap<File, { clinicianId: string; pathname: string }>();
 
 const bulkRows = (drafts: BulkDraft[]) => drafts.map(({ file, clinicianId, catalogueId, certificateName, expiryDate }) =>
   ({ clinicianId, catalogueId, certificateName, expiryDate: expiryDate || null, fileName: file.name, size: file.size }));
@@ -126,16 +80,10 @@ export const clinicianService = {
     );
   },
 
-  /* ── Tab 3 — Direct-to-Blob large-file upload (serverless body limit) ──
-     Keeps the multipart path for local/dev + small files; uploads straight to
-     Blob only when the backend reports blob mode AND a blob uploader is wired. */
-  getBlobUploadToken: (id: string | number, payload: Record<string, unknown>): Promise<AxiosResponse> =>
-    apiClient.post(`${complianceOf(id)}/documents/blob-upload-token`, payload),
-
   uploadComplianceDocument: (
     id: string | number, docId: string | number | null, file: File, meta: Record<string, unknown> = {}
   ): Promise<AxiosResponse> =>
-    sendComplianceFile(id, docId, file, meta, (body) => clinicianService.upsertComplianceDoc(id, docId, body)),
+    sendComplianceFile(id, file, meta, (body) => clinicianService.upsertComplianceDoc(id, docId, body)),
 
   /** `expiryDate` confirms or corrects the date; null when the document has none. */
   approveComplianceDoc: (id: string | number, docId: string | number, expiryDate: string | null): Promise<AxiosResponse> =>
@@ -149,7 +97,7 @@ export const clinicianService = {
     apiClient.get(`${complianceOf(id)}/documents/${docId}/certificates`),
   uploadCertificate: (id: string, docId: string, certificateId: string | null, file: File, meta: Record<string, unknown>): Promise<AxiosResponse> => {
     const url = `${complianceOf(id)}/documents/${docId}/certificates`;
-    return sendComplianceFile(id, docId, file, meta, (body) => {
+    return sendComplianceFile(id, file, meta, (body) => {
       const config = body instanceof FormData ? { headers: { "Content-Type": "multipart/form-data" } } : undefined;
       return certificateId ? apiClient.patch(`${url}/${certificateId}`, body, config) : apiClient.post(url, body, config);
     });
@@ -183,10 +131,11 @@ export const clinicianService = {
     const documents = bulkRows(drafts);
     const addresses: string[] = [];
     for (const { file, clinicianId } of drafts) {
-      const address = inObjectStore.get(file) ?? await sendToObjectStore(clinicianId, null, file);
-      if (!address) break;
-      inObjectStore.set(file, address);
-      addresses.push(address);
+      const sent = inPrivateStore.get(file);
+      const pathname = sent?.clinicianId === clinicianId ? sent.pathname : await sendToPrivateStore(clinicianId, file);
+      if (!pathname) break;
+      inPrivateStore.set(file, { clinicianId, pathname });
+      addresses.push(pathname);
     }
     if (addresses.length === drafts.length) return apiClient.post(url, { documents: documents.map((d, i) => ({ ...d, fileUrl: addresses[i] })) });
     const fd = new FormData();

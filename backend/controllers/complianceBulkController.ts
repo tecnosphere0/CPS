@@ -9,9 +9,8 @@ import { markAuditActionLogged } from "../middleware/auditContext.js";
 import { complianceFileRefusal } from "../middleware/upload.js";
 import { planBulk, saveBulk, type BulkRow } from "../lib/complianceBulk.js";
 import { userIdOf } from "../lib/complianceAccess.js";
-import { fileUrlRefusal } from "../lib/complianceFiles.js";
-import { storageService } from "../services/storageService.js";
-import { decision, recordedFile, removeStoredFile, storeFileContent } from "./clinicianComplianceController.js";
+import { adoptStoredFile } from "../lib/complianceFiles.js";
+import { decision, removeStoredFile, storeFileContent } from "./clinicianComplianceController.js";
 
 /** POST /bulk-upload/preview: what each row would do. Nothing is stored. */
 export const previewBulkUpload = async (req: Request, res: Response, next: NextFunction) => {
@@ -38,8 +37,14 @@ export const bulkUploadCompliance = async (req: Request, res: Response, next: Ne
 
     const plans = await planBulk(rows);
     const addresses = new Set<string>();
+    const adopted: any[] = [];
     for (const [i, { view }] of plans.entries()) {
-      view.problem ??= files.length ? complianceFileRefusal(await fs.promises.readFile(files[i].path), view.fileName) : await storedFileRefusal(rows[i], addresses);
+      if (view.problem) continue;
+      if (files.length) { view.problem = complianceFileRefusal(await fs.promises.readFile(files[i].path), view.fileName); continue; }
+      const { fileUrl, fileName, clinicianId } = rows[i];
+      const found = addresses.has(fileUrl!) ? { refused: "This file is already used in another row" } : await adoptStoredFile(fileUrl!, fileName, clinicianId, false);
+      addresses.add(fileUrl!);
+      if ("refused" in found) view.problem = found.refused; else adopted[i] = found.file;
     }
     const wrong = plans.filter((p) => p.view.problem).length;
     if (wrong) {
@@ -50,7 +55,7 @@ export const bulkUploadCompliance = async (req: Request, res: Response, next: Ne
     let result;
     try {
       for (const [i, row] of rows.entries()) {
-        if (!files.length) { stored.push(recordedFile(row.fileUrl!, row.fileName)); continue; }
+        if (!files.length) { stored.push(adopted[i]); continue; }
         const content = await storeFileContent(await fs.promises.readFile(files[i].path), row.fileName, files[i].mimetype);
         if ("refused" in content) throw Object.assign(new Error(content.refused), { statusCode: 400 });
         stored.push(content.file);
@@ -76,14 +81,3 @@ export const bulkUploadCompliance = async (req: Request, res: Response, next: Ne
     next(err);
   }
 };
-
-/** Why a file that is already in the object store is not accepted: these are approved unseen, so the content is checked too. */
-async function storedFileRefusal(row: BulkRow, used: Set<string>): Promise<string | null> {
-  const url = row.fileUrl!;
-  if (used.has(url)) return "This file is already used in another row";
-  used.add(url);
-  const refused = await fileUrlRefusal(url, row.clinicianId, false);
-  if (refused) return refused;
-  const content = await storageService.readFile(storageService.storedPathFromUrl(url));
-  return content ? complianceFileRefusal(content, row.fileName) : "The uploaded file was not found";
-}

@@ -166,6 +166,8 @@ class LocalDiskStorageService implements IStorageService {
  * persistent local disk. Selected by STORAGE_DRIVER; the SDK is lazy-loaded so local/default
  * installs need neither the SDK nor its env. File-signature validation is preserved.
  *
+ * What it stores is PUBLIC to whoever has the address. Files with personal data go to services/privateStorage.ts.
+ *
  * NOTE (genuine limit): the serverless function body is ~4.5MB; our COMPLIANCE_MAX_FILE_MB=25.
  * Files above the body limit need a direct-to-blob (presigned/client) upload — see DEPLOYMENT.md.
  */
@@ -212,6 +214,11 @@ function createStorageService(): IStorageService {
 
 // Singleton storage service instance (driver selected by STORAGE_DRIVER; default = local disk)
 export const storageService: IStorageService = createStorageService();
+
+let ownDisk: IStorageService | null = null;
+/** The server's own disk, whatever STORAGE_DRIVER says. */
+export const localDiskStorage = (): IStorageService =>
+  storageService instanceof LocalDiskStorageService ? storageService : (ownDisk ??= new LocalDiskStorageService());
 
 // Drop-in replacement for legacy uploadBufferToStorage
 export async function uploadBufferToStorage(

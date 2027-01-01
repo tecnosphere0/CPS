@@ -6,10 +6,9 @@ import { Request, Response, NextFunction } from "express";
 import path from "path";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
-import { storageService } from "../services/storageService.js";
 import { detectFileSignature } from "../middleware/upload.js";
 import { complianceClinician, userIdOf } from "../lib/complianceAccess.js";
-import { signFileLink, readFileLink, logFileAccess, storedPathOf } from "../lib/complianceFiles.js";
+import { signFileLink, readFileLink, logFileAccess, readStoredFile, storedPathOf } from "../lib/complianceFiles.js";
 import { COMPLIANCE_FILE_LINK_SECONDS } from "../config/clinicianConfig.js";
 
 interface OpenedFile { clinicianId: string; docName: string; record: any }
@@ -29,8 +28,9 @@ async function openable(req: Request, documentId: string, certificateId?: string
   return { clinicianId: doc.clinician, docName: `${doc.docName}: ${certificate.name}`, record: certificate };
 }
 
+// 503: there is no private store (services/privateStorage.ts); the message is written for the user.
 const answer = (err: any, res: Response, next: NextFunction) =>
-  err.statusCode && err.statusCode < 500 ? res.status(err.statusCode).json({ message: err.message }) : next(err);
+  err.statusCode && (err.statusCode < 500 || err.statusCode === 503) ? res.status(err.statusCode).json({ message: err.message }) : next(err);
 
 /** POST .../file-link: the address the file can be opened at, for this user, for a short time. */
 export const createFileLink = async (req: Request, res: Response, next: NextFunction) => {
@@ -55,11 +55,10 @@ export const openFile = async (req: Request, res: Response, next: NextFunction) 
     if (!link || link.userId !== userId) return res.status(403).json({ code: "LINK_EXPIRED", message: "This link has expired. Open the file again from the document." });
 
     const { clinicianId, docName, record } = await openable(req, link.documentId, link.certificateId);
-    const stored = storedPathOf(record);
-    const file = stored ? await storageService.readFile(stored) : null;
+    const file = await readStoredFile(record);
     if (!file) return res.status(404).json({ message: "File not found" });
 
-    const fileName = record.fileName || path.basename(stored);
+    const fileName = record.fileName || path.basename(storedPathOf(record));
     // Nothing is sent unless the opening is on record.
     await logFileAccess({
       userId, clinicianId, docName, fileName, documentId: link.documentId, certificateId: link.certificateId,

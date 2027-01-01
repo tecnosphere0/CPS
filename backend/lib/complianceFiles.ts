@@ -11,7 +11,8 @@ import path from "path";
 import jwt from "jsonwebtoken";
 import { query } from "../config/db.js";
 import { storageService, isInternallyStoredUrl, UPLOADS_DIR } from "../services/storageService.js";
-import { isComplianceFileName } from "../middleware/upload.js";
+import { privateStorage } from "../services/privateStorage.js";
+import { complianceFileRefusal, isComplianceFileName } from "../middleware/upload.js";
 import { COMPLIANCE_ALLOWED_FILE_TYPES, COMPLIANCE_FILE_LINK_SECONDS } from "../config/clinicianConfig.js";
 
 /** Compliance files are kept in their own folder, which /uploads never serves. */
@@ -51,8 +52,33 @@ export async function logFileAccess(entry: {
   );
 }
 
-/** Where a record's file is stored: the path under uploads, or the address in the object store. */
+/** Where a record's file is stored: its path in the private store or, from before there was one, its address in the public one. */
 export const storedPathOf = (record: any): string => record.storagePath || storageService.storedPathFromUrl(record.fileUrl || "");
+
+/** The folder of one clinician: a browser may only record a file that is in it. */
+export const clinicianFolder = (clinicianId: string): string => `${COMPLIANCE_FOLDER}/${clinicianId}`;
+
+const isPrivate = (record: any): boolean => String(record.bucket ?? "").startsWith("private-");
+
+/** The store that a record's file is in. */
+function storeOf(record: any) {
+  if (!isPrivate(record)) return storageService;
+  const store = privateStorage();
+  if (store.bucket !== record.bucket) throw new Error(`The file is in "${record.bucket}" and the server is set up for "${store.bucket}"`);
+  return store;
+}
+
+/** The content of a record's file, or null when it is not there. */
+export async function readStoredFile(record: any): Promise<Buffer | null> {
+  const stored = storedPathOf(record);
+  return stored ? storeOf(record).readFile(stored) : null;
+}
+
+/** Deletes a record's file, unless another record still points at it. */
+export async function deleteStoredFile(record: any): Promise<void> {
+  const stored = storedPathOf(record);
+  if (stored && !(await fileInUse(stored))) await storeOf(record).deleteFile(stored);
+}
 
 /**
  * True when a file under /uploads belongs to compliance: it is in the compliance folder, or it was
@@ -83,15 +109,42 @@ export async function fileInUse(stored: string, exceptClinician: string | null =
 }
 
 /**
+ * The file fields of a record for a file that is in the store already, or why it is refused. Its content is checked
+ * as that of any other upload; one that is not what its name says is deleted.
+ */
+export async function adoptStoredFile(fileUrl: string, name: string, clinicianId: string, byClinician: boolean): Promise<{ file: any } | { refused: string }> {
+  const fileName = name.trim() || "document";
+  const store = privateStorage();
+  const refused = await fileUrlRefusal(fileUrl, clinicianId, byClinician);
+  if (refused) return { refused };
+  const record = store.driver === "local"
+    ? { fileUrl, storagePath: storageService.storedPathFromUrl(fileUrl), bucket: store.bucket }
+    : { fileUrl: `private:${fileUrl}`, storagePath: fileUrl, bucket: store.bucket };
+  const content = await readStoredFile(record);
+  if (!content) return { refused: "The uploaded file was not found" };
+  const wrong = complianceFileRefusal(content, fileName);
+  if (wrong) {
+    if (isPrivate(record)) await deleteStoredFile(record);
+    return { refused: wrong };
+  }
+  return { file: { ...record, fileName, uploadedAt: new Date().toISOString() } };
+}
+
+/**
  * Why a request may not record `fileUrl` as this clinician's file, or null when it may. Whoever may open
  * a record may open its file, so a record must not be pointed at a file that is someone else's.
  */
-export async function fileUrlRefusal(fileUrl: string, clinicianId: string, byClinician: boolean): Promise<string | null> {
+async function fileUrlRefusal(fileUrl: string, clinicianId: string, byClinician: boolean): Promise<string | null> {
+  // In an object store: the path that directUpload gave for this clinician, and nothing else.
+  if (privateStorage().driver !== "local") {
+    const name = fileUrl.startsWith(`${clinicianFolder(clinicianId)}/`) ? fileUrl.slice(clinicianFolder(clinicianId).length + 1) : "";
+    if (!/^[0-9a-f-]{36}\.[a-z]{3,4}$/.test(name) || !isComplianceFileName(name)) return "fileUrl must be a file that was uploaded for this clinician";
+    return (await fileInUse(fileUrl, clinicianId)) ? "This file belongs to another clinician" : null;
+  }
   if (!isInternallyStoredUrl(fileUrl)) return "fileUrl must reference an internally-stored file";
   if (!isComplianceFileName(fileUrl.split(/[?#]/)[0])) return `File type not allowed. Allowed types: ${COMPLIANCE_ALLOWED_FILE_TYPES.join(", ")}`;
   // Without an object store a browser never holds the address of a file it has just uploaded.
-  const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
-  if (byClinician && driver === "local") return "Upload the file itself; fileUrl is not accepted";
+  if (byClinician) return "Upload the file itself; fileUrl is not accepted";
   // The driver decides what an address looks like, so both forms are looked up.
   const forms = [fileUrl, fileUrl.split("/uploads/").pop()!.split(/[?#]/)[0]].map((form) => {
     try { return decodeURIComponent(form); } catch { return form; }
