@@ -20,6 +20,8 @@ export const REFLECTION_REMINDER_DAYS = [3, 6];
 
 /** TRN 06: from this day after an alert was sent, the clinician is reminded daily and Compliance and Training is told once (decided, pt7). */
 export const MHRA_DAYS = 7;
+/** TRN 06: a clinician who starts later is given the alerts of this many days. PROVISIONAL: the documents do not say it. */
+export const MHRA_STARTER_DAYS = 90;
 
 /** TRN 14: a new starter's framework that is not submitted by this day is reported (decided, pt5). */
 export const FRAMEWORK_DAYS = 14;

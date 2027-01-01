@@ -63,8 +63,11 @@ export const updateAlert = handle(async (req, res) => {
   res.json({ alert: toApi(changed.after) });
 });
 
+/** DELETE /mhra-alerts/:alertId, for one sent by mistake. Once a clinician has acknowledged it, it is evidence and stays (TRN 16); the database refuses it too. */
 export const deleteAlert = handle(async (req, res) => {
   const { rows: acknowledgements } = await query(`SELECT to_jsonb(k) - 'alert_id' AS row FROM mhra_acknowledgements k WHERE alert_id = $1`, [req.params.alertId]);
+  const given = acknowledgements.filter((r: any) => r.row.acknowledged_at).length;
+  if (given) throw refusal(409, `${given} ${given === 1 ? "clinician has" : "clinicians have"} acknowledged this alert, so it cannot be deleted`);
   const row = await deleteOne("mhra_alerts", String(req.params.alertId));
   if (!row) throw refusal(404, "Alert not found");
   await removeFile(row.storage_path);

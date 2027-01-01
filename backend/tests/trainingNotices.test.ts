@@ -18,6 +18,7 @@ import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
 import { DAILY_NOTICES, sendTrainingNotices, type TrainingEvent } from "../lib/trainingNotices.js";
 import { UPLOADS_DIR, storageService } from "../services/storageService.js";
 import { emailServiceDelegate } from "../utils/sendEmail.js";
+import { removeTestData } from "./helpers/trainingData.js";
 
 /**
  * Module 07 / Step 4: the daily job, the reminders to clinicians and the alerts to management (TRN 05, TRN 06, TRN 07,
@@ -97,6 +98,7 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
     process.env.NODE_ENV = "test";
     process.env.CRON_SECRET = "cps_test_cron_secret_32_characters_ok_123";
     await setupTestDb();
+    await query(`DELETE FROM supervision_months_checked`); // so the job looks at one month, whenever this runs
     app.set("trust proxy", 1);
     for (const [role, name] of Object.entries({ compliance_training: "training", workforce: "workforce", ops_manager: "ops", director: "director" })) {
       tok[role] = (await request(app).post("/api/auth/login").send({ email: `${name}@coreprescribing.co.uk`, password: testPassword })).body.token;
@@ -121,11 +123,11 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
     for (const [m] of mail.mock.calls) screens[m.event] = m.path;
     jest.restoreAllMocks();
     const mine = `SELECT id::uuid FROM app_records WHERE model = 'Clinician' AND data->>'email' LIKE 'step4.%'`;
-    await query(`DELETE FROM mhra_alerts WHERE title LIKE 'Alert %'`);
     await query(`DELETE FROM resources WHERE title LIKE 'Notice resource%'`);
     for (const table of ["competency_framework_requests", "cppe_records"]) await query(`DELETE FROM ${table} WHERE clinician_id IN (${mine})`);
     // A session with a locked original cannot be deleted; its clinician is no longer active after this.
-    await query(`DELETE FROM supervisions s WHERE clinician_id IN (${mine}) AND NOT EXISTS (SELECT 1 FROM supervision_documents d WHERE d.supervision_id = s.id)`);
+    await removeTestData(`DELETE FROM mhra_alerts WHERE title LIKE 'Alert %'`,
+      `DELETE FROM supervisions s WHERE clinician_id IN (${mine}) AND NOT EXISTS (SELECT 1 FROM supervision_documents d WHERE d.supervision_id = s.id)`);
     await query(`UPDATE app_records SET data = data || '{"status":"inactive"}' WHERE model = 'Clinician' AND data->>'email' LIKE 'step4.%'`);
   });
   afterAll(async () => {
@@ -256,6 +258,25 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
 
       await query(`UPDATE mhra_acknowledgements SET acknowledged_at = now() WHERE alert_id = $1`, [id]);
       expect(await daysSent("mhra_reminder", late.email, title, [10, 11])).toEqual([]);
+    });
+
+    it("REGRESSION: who starts later gets the alerts of the last 90 days, once, with 7 days of their own; older ones and leavers do not", async () => {
+      const [recent, old] = [await addAlert(0), await addAlert(0)];
+      const created = (id: string, daysAgo: number) => query(`UPDATE mhra_alerts SET created_at = $2 WHERE id = $1`, [id, new Date(at(-daysAgo))]);
+      await created(recent.id, 89);
+      await created(old.id, 90);
+      const [starter, later, left] = [await makeClinician({ startDate: day(0) }), await makeClinician({ startDate: day(1) }), await makeClinician({ status: "inactive" })];
+      expect((await runJob()).alertsToStarters).toBeGreaterThanOrEqual(1);
+      const given = async (c: Person) => (await query(`SELECT alert_id FROM mhra_acknowledgements WHERE clinician_id = $1 AND alert_id = ANY($2::uuid[])`, [c.id, [recent.id, old.id]])).rows.map((r: any) => r.alert_id);
+      expect([await given(starter), await given(later), await given(left)]).toEqual([[recent.id], [], []]);
+      expect(about("mhra_alert", starter.email, recent.title)).toHaveLength(1);
+      expect(about("mhra_reminder", starter.email, recent.title)).toEqual([]);
+      const [entry] = await prisma.auditLog.findMany({ where: { action: "CIRCULATE_MHRA_ALERT", entityId: recent.id } }) as any[];
+      expect(entry.after.clinicians).toContain(starter.id);
+      expect((await runJob()).alertsToStarters).toBe(0);
+      expect(about("mhra_alert", starter.email, recent.title)).toHaveLength(1);
+      await query(`UPDATE mhra_acknowledgements SET circulated_at = $2 WHERE clinician_id = $1`, [starter.id, new Date(at(0))]); // the clock of these tests
+      expect(await daysSent("mhra_reminder", starter.email, recent.title, [6, 7])).toEqual([7]);
     });
 
     it("on one day a clinician gets the alert or the reminder, never both", async () => {
@@ -458,6 +479,22 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
       mail.mockImplementation(async () => {});
       await sendTrainingNotices(at(0), ["reflection_reminder"]);
       expect([a, b].map((c) => mails("reflection_reminder", c.email).length)).toEqual([1, 0]);
+    });
+
+    it("REGRESSION: an email that was started and not finished goes again after some minutes, and one that was sent does not", async () => {
+      const [stopped, busy, sent] = [await makeClinician(), await makeClinician(), await makeClinician()];
+      for (const c of [stopped, busy, sent]) await addReflection(c, day(-3));
+      const run = () => sendTrainingNotices(at(0), ["reflection_reminder"]);
+      await run();
+      const claimed = (c: Person, minutesAgo: number, done: boolean) => query(
+        `UPDATE training_notices_sent SET sent_at = now() - make_interval(mins => $2), done_at = CASE WHEN $3 THEN now() END WHERE recipient_id = $1`, [c.id, minutesAgo, done]);
+      await claimed(stopped, 11, false); // the server stopped while it was sending
+      await claimed(busy, 5, false);     // another server is sending it
+      await claimed(sent, 11, true);
+      mail.mockClear();
+      await run();
+      await run();
+      expect([stopped, busy, sent].map((c) => mails("reflection_reminder", c.email).length)).toEqual([1, 0, 0]);
     });
 
     it("what there was no time for is counted, and goes with the next run", async () => {

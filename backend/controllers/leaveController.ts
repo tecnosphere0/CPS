@@ -19,7 +19,7 @@ import { query } from "../config/db.js";
 import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
 import { resolveClinicianIdForUser } from "../lib/clinicianLink.js";
 import { assertClinicianAccess } from "../lib/clinicianAccess.js";
-import { sendAtOnce } from "../lib/trainingNotices.js";
+import { tellAboutAbsence } from "../lib/trainingNotices.js";
 import { sanitizeLeavePayload } from "../lib/leaveSerializer.js";
 
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
@@ -86,7 +86,7 @@ export const syncLeaveToRota = async ({ clinicianId, leaveType, startDate, endDa
   }
 
   // Rule 20 (TRN 11): who has a meeting with the clinician today is told at once. Later days wait for the job at 07:00.
-  await sendAtOnce("absence_meeting", cid);
+  await tellAboutAbsence(cid);
 };
 
 const loadLeavePayload = async (id: any) => {

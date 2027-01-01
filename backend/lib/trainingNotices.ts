@@ -4,7 +4,7 @@
  *
  * Each notice is found from the records as they are now, and `training_notices_sent` says what already went to whom.
  * So a second run on the same day sends nothing, and what a day without a run or a failing mail server left out goes
- * with the next run. Somebody gets one email for each kind of notice, with a line for each record it is about. An email
+ * with the next run. So does an email that was started by a process that stopped before it was sent (`done_at`). Somebody gets one email for each kind of notice, with a line for each record it is about. An email
  * has no reasons, notes or clinical content in it.
  *
  * A clinician gets nothing before their first day, once they have left, or while they are away. Only Module 08 knows who
@@ -16,6 +16,7 @@ import { FRAMEWORK_DAYS, MHRA_DAYS, MISSED_NOTICE_DAYS, REFLECTION_DAYS, REFLECT
 import Clinician from "../models/Clinician.js";
 import User from "../models/User.js";
 import { sendTrainingNoticeEmail } from "../utils/sendEmail.js";
+import { afterReply } from "./afterReply.js";
 import { isCurrentClinician, ukDay } from "./clinicianCompliance.js";
 import { complianceRole } from "./complianceAccess.js";
 import { newCount, sender, type SendCount } from "./complianceReminders.js";
@@ -246,7 +247,7 @@ const KINDS = {
     find: frameworkNotSubmitted, subject: "Competency framework not submitted", intro: `These new starters have not submitted their framework within ${FRAMEWORK_DAYS} days:`, path: "/dashboard/clinicians",
   },
   cppe_behind: {
-    find: cppe((r) => r.behindSince, (r) => `${r.daysUsed} days used, ${r.daysExpected} expected by now`),
+    find: cppe((r) => r.behindSince, (r) => `${r.daysUsed} days used, ${r.daysExpected} expected by now${r.daysBeforeMissing ? " (any days from before they were counted here are not entered)" : ""}`),
     subject: "CPPE behind", intro: "These clinicians have used fewer CPPE days than expected by now:", path: `${TO_CPPE}?progress=behind`,
   },
   cppe_no_dates: {
@@ -269,15 +270,24 @@ export type TrainingEvent = keyof typeof KINDS;
 /** Those of the job at 06:00. Rule 20 has its own hour (TRN 11). */
 export const DAILY_NOTICES = (Object.keys(KINDS) as TrainingEvent[]).filter((event) => event !== "absence_meeting");
 
-/** Keeps what was not sent to this person yet, and records it as sent. */
+/** An email that was started this long ago and is not marked as done was never sent. */
+const UNFINISHED_MINUTES = 10;
+
+/** Keeps what was not sent to this person yet, and records that it is being sent. */
 async function claim(event: TrainingEvent, to: Recipient, notices: Notice[]): Promise<Notice[]> {
   const { rows } = await query(
-    `INSERT INTO training_notices_sent (event, subject_id, recipient_id, due_on)
-     SELECT $1, n.subject, $2, n.due FROM unnest($3::uuid[], $4::date[]) AS n(subject, due) ON CONFLICT DO NOTHING RETURNING subject_id, due_on::text AS due`,
+    `INSERT INTO training_notices_sent AS sent (event, subject_id, recipient_id, due_on)
+     SELECT DISTINCT $1, n.subject, $2::uuid, n.due FROM unnest($3::uuid[], $4::date[]) AS n(subject, due)
+     ON CONFLICT (event, subject_id, recipient_id, due_on) DO UPDATE SET sent_at = now()
+       WHERE sent.done_at IS NULL AND sent.sent_at < now() - interval '${UNFINISHED_MINUTES} minutes' RETURNING subject_id, due_on::text AS due`,
     [event, to.id, notices.map((n) => n.subjectId), notices.map((n) => n.dueOn)]);
   const mine = new Set(rows.map((r: any) => `${r.subject_id}|${r.due}`));
   return notices.filter((n) => mine.has(`${n.subjectId}|${n.dueOn}`));
 }
+/** The email left. When this fails it can go a second time, which is better than not at all. */
+const done = (event: TrainingEvent, to: Recipient, notices: Notice[]) => query(
+  `UPDATE training_notices_sent SET done_at = now() WHERE event = $1 AND recipient_id = $2 AND (subject_id, due_on) IN (SELECT * FROM unnest($3::uuid[], $4::date[]))`,
+  [event, to.id, notices.map((n) => n.subjectId), notices.map((n) => n.dueOn)]).catch((err) => console.error("[training] an email was sent and could not be marked as sent:", err.message));
 const release = (event: TrainingEvent, to: Recipient, notices: Notice[]) => query(
   `DELETE FROM training_notices_sent WHERE event = $1 AND recipient_id = $2 AND (subject_id, due_on) IN (SELECT * FROM unnest($3::uuid[], $4::date[]))`,
   [event, to.id, notices.map((n) => n.subjectId), notices.map((n) => n.dueOn)]);
@@ -321,6 +331,7 @@ export async function sendTrainingNotices(
           async () => {
             await also?.(to, fresh);
             await sendTrainingNoticeEmail({ ...text, event, name: to.name, email: to.email, lines: fresh.map((n) => n.line) });
+            await done(event, to, fresh);
           },
         );
       }
@@ -333,9 +344,23 @@ export async function sendTrainingNotices(
 const REQUEST_MS = 20_000;
 
 /**
- * For the request that made the record: its emails go at once. A failure does not undo the record; the daily job tries again.
- * For `absence_meeting` it is the clinician whose absence was recorded; one that starts later waits for its own 07:00.
+ * Rule 20 for an absence that was just recorded and includes today; one that starts later waits for its own 07:00. The
+ * notification inside the system is stored before this returns. The emails are sent after the reply, so nobody waits for the
+ * mail server with their leave request, and a run of the jobs later that day sends what was not finished.
  */
+export async function tellAboutAbsence(clinicianId: string): Promise<void> {
+  try {
+    const today = ukDay();
+    for (const notice of (await absenceMeeting(today, await peopleOn(today))).filter((n) => n.subjectId === clinicianId)) {
+      for (const to of notice.to) await absenceInApp(to, [notice]);
+    }
+  } catch (err: any) {
+    console.error("[training] the notification of an absence could not be stored:", err.message); // the emails try it again
+  }
+  afterReply("the email about an absence", sendAtOnce("absence_meeting", clinicianId));
+}
+
+/** For the request that made the record: its emails go at once. A failure does not undo the record; the daily job tries again. */
 export async function sendAtOnce(event: TrainingEvent, subjectId?: string): Promise<(SendCount & { left: number }) | null> {
   try {
     return (await sendTrainingNotices(Date.now(), [event], REQUEST_MS, subjectId)).sent[event]!;
