@@ -6,6 +6,9 @@ export const escapeHtml = (v: any): string =>
 
 export const mailIsConfigured = (): boolean => Boolean(process.env.EMAIL_HOST);
 
+/** A mail catcher on the computer of a developer has no certificate. Every other server has to encrypt. */
+const isThisComputer = (host: string | undefined): boolean => ["localhost", "127.0.0.1", "::1"].includes(String(host || "").toLowerCase());
+
 export interface Mail { to: string[]; subject: string; html: string; attachments?: { filename: string; content: Buffer; contentType: string }[] }
 
 export interface Delivery {
@@ -21,10 +24,14 @@ export interface Delivery {
  * a missing answer is returned as `unconfirmed`.
  */
 export async function sendMail({ to, ...mail }: Mail, { answerWithinMs }: { answerWithinMs?: number } = {}): Promise<Delivery> {
+  const port = Number.parseInt(process.env.EMAIL_PORT || "587", 10);
   const transporter = nodemailer.createTransport({
     host: process.env.EMAIL_HOST,
-    port: Number.parseInt(process.env.EMAIL_PORT || "587", 10),
-    secure: false,
+    port,
+    // Port 465 is encrypted from the start. On any other port the connection has to change to TLS before anything is
+    // sent: without requireTLS the names on a rota would go out in the open when the server does not offer it.
+    secure: port === 465,
+    requireTLS: port !== 465 && !isThisComputer(process.env.EMAIL_HOST),
     auth: process.env.EMAIL_USER ? { user: process.env.EMAIL_USER, pass: process.env.EMAIL_PASS } : undefined,
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,

@@ -34,15 +34,29 @@ export const addMonths = (date: string, months: number): string => {
   return new Date(Date.UTC(y, m - 1 + months, Math.min(d, lastDay))).toISOString().slice(0, 10);
 };
 
-/** The moment a clock in the UK shows this date and time (midnight without a time). */
-export const londonInstant = (date: string, time?: string | null): number => {
-  const asUtc = Date.parse(`${date}T${String(time || "00:00").slice(0, 5)}:00Z`);
-  const shown = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/London", dateStyle: "short", timeStyle: "medium" }).format(asUtc);
-  return asUtc - (Date.parse(`${shown.replace(" ", "T")}Z`) - asUtc);
+/** How far the clock in the UK is ahead of UTC at a moment, in milliseconds. */
+const londonOffset = (at: number): number => {
+  const shown = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/London", dateStyle: "short", timeStyle: "medium" }).format(at);
+  return Date.parse(`${shown.replace(" ", "T")}Z`) - at;
 };
 
-/** Hours from now until a shift starts, and whether it is over. One without times lasts the whole day. */
+/**
+ * The moment a clock in the UK shows this date and time (midnight without a time). An hour that comes twice, when
+ * summer time ends, is its first one; a time that is skipped when it starts is as long after the change.
+ */
+export const londonInstant = (date: string, time?: string | null): number => {
+  const asUtc = Date.parse(`${date}T${String(time || "00:00").slice(0, 5)}:00Z`);
+  // The clocks change at 01:00 UTC. Read as UTC, 01:00 to 01:59 on such a day is already past the change, so the
+  // offset is taken an hour earlier; everywhere else that is the same one.
+  return asUtc - londonOffset(asUtc - 3_600_000);
+};
+
+/** Hours from now until a shift starts, rounded for the screen, and whether it is over. One without times lasts the whole day. */
 export const startsIn = (date: string, start?: string | null, end?: string | null, now = Date.now()) => ({
   hours: Math.round(((londonInstant(date, start) - now) / 3_600_000) * 10) / 10,
   over: londonInstant(date, end || "23:59") <= now,
 });
+
+/** Whether a shift starts at most this many hours from now, to the minute. */
+export const startsWithin = (hours: number, date: string, start?: string | null, now = Date.now()): boolean =>
+  londonInstant(date, start) - now <= hours * 3_600_000;
