@@ -39,7 +39,7 @@ export async function rotaTestWorld(subnet: string) {
   const ids = { ann: "", bob: "", ownPcn: "", own: "", otherPcn: "", other: "", direct: "" };
   /** Before each test. Ann is the clinician who can log in; "own" is a practice of the ops manager; "direct" is a client nobody is responsible for. */
   const reset = async () => {
-    await query(`TRUNCATE ${TABLES} CASCADE`);
+    await query(`TRUNCATE ${TABLES}, external_rate_limits CASCADE`);
     await query(`DELETE FROM app_records WHERE model = ANY($1) OR (model = 'client' AND data->>'recordType' = 'ContactHistory')`, [RECORDS]);
     testNo++;
     started = new Date();

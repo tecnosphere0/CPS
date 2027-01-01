@@ -137,6 +137,56 @@ describe("Module 05 / Step 6 — clinician view, external read and timesheets", 
     });
   });
 
+  describe("ROT 14 — limits", () => {
+    const keys = [["Reporting", "good-key"], ["Second", "second-key"]];
+    const read = (key: string, params = "", from = "10.9.8.1") =>
+      request(w.app).get(`/api/v1/external/rota?from=2027-02-01&to=2027-02-28${params}`).set("X-Forwarded-For", from).set("Authorization", `Bearer ${key}`);
+    beforeEach(async () => {
+      process.env.EXTERNAL_API_KEYS = JSON.stringify(keys.map(([name, key]) => ({ name, key_sha256: sha(key), scopes: ["read:rota"] })));
+      process.env.EXTERNAL_RATE_LIMIT = "3";
+      await w.query(`TRUNCATE external_rate_limits`);
+    });
+    afterEach(() => {
+      process.env.EXTERNAL_API_KEYS = env.EXTERNAL_API_KEYS;
+      delete process.env.EXTERNAL_RATE_LIMIT;
+    });
+
+    it("a key gets so many requests in 15 minutes, from wherever they come; another key has its own", async () => {
+      const first = await read("good-key");
+      expect([first.status, first.headers["ratelimit-limit"], first.headers["ratelimit-remaining"]]).toEqual([200, "3", "2"]);
+      for (const from of ["10.9.8.2", "10.9.8.3"]) expect((await read("good-key", "", from)).status).toBe(200);
+      for (const from of ["10.9.8.4", "10.9.8.5"]) {
+        const refused = await read("good-key", "", from);
+        expect(refused.status).toBe(429);
+        expect(Number(refused.headers["retry-after"])).toBeGreaterThan(800);
+        expect(refused.body.data).toBeNull();
+      }
+      expect((await read("second-key")).status).toBe(200);
+      expect(await w.audit("RATE_LIMIT_EXCEEDED")).toHaveLength(1);
+
+      await w.query(`UPDATE external_rate_limits SET window_start = now() - INTERVAL '15 minutes 1 second'`);
+      expect((await read("good-key")).headers["ratelimit-remaining"]).toBe("2");
+    });
+
+    it("gives the shifts in pages, each one once", async () => {
+      process.env.EXTERNAL_RATE_LIMIT = "100";
+      for (let n = 1; n <= 5; n++) await w.shift({ date: `2027-02-0${n}` });
+      await w.shift({ date: "2027-02-01", clinician_id: w.ids.bob }); // the same day and time
+      const page = async (params: string) => (await read("good-key", params)).body.data;
+      const all = await page("");
+      expect(all).toMatchObject({ total: 6, page: 1, page_size: 200, pages: 1 });
+      const seen: any[] = [];
+      for (const n of [1, 2, 3]) {
+        const data = await page(`&page=${n}&page_size=2`);
+        expect(data).toMatchObject({ total: 6, page: n, page_size: 2, pages: 3 });
+        seen.push(...data.shifts);
+      }
+      expect(seen).toEqual(all.shifts);
+      expect((await page("&page=4&page_size=2")).shifts).toEqual([]);
+      for (const wrong of ["&page=0", "&page_size=501", "&page_size=x"]) expect((await read("good-key", wrong)).status).toBe(400);
+    });
+  });
+
   describe("ROT 16 — confirmed shifts for the timesheet", () => {
     it("gives the confirmed shifts with cover coding, a clinician only their own, and leaves the timesheet alone", async () => {
       await w.shift({ booking_status: "confirmed" });

@@ -351,7 +351,10 @@ export const rotaSettingsSchema = z.object({ send_day: z.number().int().min(1).m
 
 const MAX_EXTERNAL_DAYS = 186;
 
-export const externalRotaQuerySchema = z.object({ from: isoDate, to: isoDate, client_id: recordId.optional() })
+export const externalRotaQuerySchema = z.object({
+  from: isoDate, to: isoDate, client_id: recordId.optional(),
+  page: z.coerce.number().int().min(1).max(100000).default(1), page_size: z.coerce.number().int().min(1).max(500).default(200),
+})
   .refine((q) => q.to >= q.from, { message: "to must be on or after from", path: ["to"] })
   .refine((q) => daysBetween(q.from, q.to) < MAX_EXTERNAL_DAYS, { message: `at most ${MAX_EXTERNAL_DAYS} days at a time`, path: ["to"] });
 
@@ -562,6 +565,8 @@ export const bulkRotaSchema = z.object({
   .refine((b) => b.status === "gap" || b.clinician_id, { message: "clinician_id is required unless status is gap", path: ["clinician_id"] });
 
 export const confirmRotaSchema = z.object({ client_id: recordId, month, year, by: z.enum(["ops", "workforce"]).optional() });
+
+export const confirmShiftsSchema = z.object({ client_id: recordId, month, year });
 
 export const sendRotaSchema = z.object({ month, year });
 
