@@ -111,7 +111,7 @@ export async function sessionFor(req: Request, sessionId: string): Promise<any> 
 }
 
 const WORKFORCE_FIELDS = ["_id", "clinicianId", "clinicianName", "supervisorId", "supervisorName", "scheduledDate", "emptyMonth", "type", "status", "ragStatus", "ragManual",
-  "autoConfirmed", "calendarStatus", "calendarDay", "calendarFailed"];
+  "autoConfirmed", "source", "calendarStatus", "calendarDay", "calendarFailed"];
 const OPS_FIELDS = [...WORKFORCE_FIELDS, "statusReason", "reflectionStatus", "reflectionSharedOn", "reflectionOverdueOn"];
 const FULL_FIELDS = [...OPS_FIELDS, "reflectionSubmittedAt", "hasNotes", "hasForm", "formCompletedAt", "hasOriginal", "createdAt", "updatedAt"];
 
@@ -148,10 +148,8 @@ export async function logOpening(
     [userIdOf((req as any).user), session.clinician_id, session.id, documentId, items, download ? "download" : "open"]);
 }
 
-/** The audit entry of a session. The text of a reflection is in it once it is submitted; a draft is its writer's own. */
+/** The audit entry of a session. Its notes and its reflection are in it as a length and a hash only. */
 export function auditSession(req: Request, action: string, detail: string, { before, after }: { before?: any; after?: any }): Promise<void> {
-  const shown = (row: any) => (row?.reflection_text && row.reflection_status !== "completed"
-    ? { ...row, reflection_text: `(a draft of ${row.reflection_text.length} characters)` } : row);
   const row = after ?? before;
-  return auditChange(req, action, "Supervision", { id: row.id, clinicianId: row.clinician_id, detail, before: shown(before), after: shown(after) });
+  return auditChange(req, action, "Supervision", { id: row.id, clinicianId: row.clinician_id, detail, before, after });
 }

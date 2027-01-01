@@ -1,8 +1,8 @@
 /**
  * lib/supervisionCalendar.ts: what the supervisors' calendars say about the sessions recorded here (TRN 02).
  *
- * The calendar never sets a status or a colour. It confirms a recorded session, or contradicts it, and then a person
- * decides. The meetings come from integrations/microsoft; while that is not connected every answer here is "nothing known".
+ * A meeting to come gives a booking (lib/calendarBookings.ts). Whether a session was attended or missed never comes from a
+ * calendar: it confirms a recorded session, or contradicts it, and then a person decides. The meetings come from integrations/microsoft; while that is not connected every answer here is "nothing known".
  */
 import { query } from "../config/db.js";
 import { CALENDAR_DAYS, calendarDriver } from "../integrations/microsoft/microsoft.config.js";
@@ -33,7 +33,7 @@ export const CALENDAR_DAY = `(SELECT min(k.day) FROM calendar_meetings k WHERE k
 /** The first meeting with this clinician, from last week on, for which no session is recorded: somebody can add it. */
 export const UNRECORDED_MEETING = (clinician: string, today: string) => `(
   SELECT jsonb_build_object('day', k.day, 'supervisorId', k.supervisor_id) FROM calendar_meetings k
-   WHERE k.clinician_id = ${clinician} AND k.removed_at IS NULL AND k.day >= ${today} - ${CALENDAR_DAYS.back} AND k.supervision_id IS NULL
+   WHERE k.clinician_id = ${clinician} AND k.removed_at IS NULL AND k.day >= ${today} - ${CALENDAR_DAYS.back} AND k.supervision_id IS NULL AND k.dismissed_at IS NULL
      AND NOT EXISTS (SELECT 1 FROM supervisions o WHERE o.clinician_id = k.clinician_id AND o.scheduled_date = k.day)
    ORDER BY k.day, k.starts_at LIMIT 1)`;
 

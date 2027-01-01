@@ -28,7 +28,7 @@ import { emailServiceDelegate } from "../utils/sendEmail.js";
  * requirement are tested in the other training, supervision and cppe test files. Test data only; no mail is sent.
  *
  * What another module or CPS still has to supply is named in the title of the row:
- *   - calendars come from the mock, not from Microsoft 365 (section 10 pt24);
+ *   - calendars come from the mock, not from Microsoft 365 (section 10 pt24); supervisionCalendar.test.ts reads the same from a local server that answers as Microsoft Graph does;
  *   - approved CPPE days are given to `leaveModule` by the test, because Module 08 is not there;
  *   - absences come from the leave log of Module 03 until Module 08 is there.
  */
@@ -41,7 +41,9 @@ const EMAILS: Record<string, string> = {
   super_admin: "superadmin", compliance_training: "training", director: "director", ops_manager: "ops", workforce: "workforce", finance: "finance", clinician: "clinician",
 };
 const ROLES = Object.keys(EMAILS);
-const NOW = Date.now();
+let NOW = Date.now();
+/** Wednesday 9 December 2026. The colour is that of this month, so the rows about it have a day in the middle of one. */
+const MID_MONTH = Date.parse("2026-12-09T12:00:00Z");
 const day = (offset: number) => new Date(Date.parse(ukDay(NOW)) + offset * 86_400_000).toISOString().slice(0, 10);
 const at = (offset: number) => Date.parse(`${day(offset)}T12:00:00Z`);
 const before = (date: string) => new Date(Date.parse(date) - 86_400_000).toISOString().slice(0, 10);
@@ -109,6 +111,8 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
     const quiet = jest.spyOn(console, "error").mockImplementation(() => {});
     try { return await syncCalendars(NOW, new MockCalendarClient({ [owner.email]: calendar })); } finally { quiet.mockRestore(); }
   };
+  /** From here to the end of the test it is that day. */
+  const midMonth = () => { NOW = MID_MONTH; jest.spyOn(Date, "now").mockReturnValue(NOW); };
   const imported = async (owner: Person) => (await query(`SELECT clinician_id, day::text FROM calendar_meetings WHERE supervisor_id = $1 AND removed_at IS NULL ORDER BY day`, [owner.id])).rows;
   /** Module 08 answers with these days of this clinician. */
   const approveDays = (c: Person, dates: string[]) => jest.spyOn(leaveModule, "approvedCppeDays").mockImplementation(async () => dates.map((date) => ({ clinicianId: c.id, date, hours: null })));
@@ -117,6 +121,7 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
   beforeAll(async () => {
     process.env.CRON_SECRET = "cps_test_cron_secret_32_characters_ok_123";
     await setupTestDb();
+    await query(`DELETE FROM supervision_months_checked`); // so the job looks at one month, whenever this runs
     app.set("trust proxy", 1);
     for (const role of ROLES) {
       const email = `${EMAILS[role]}@coreprescribing.co.uk`;
@@ -137,6 +142,7 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
   });
   afterEach(async () => {
     jest.restoreAllMocks();
+    NOW = Date.now();
     await query(`DELETE FROM supervisor_calendar_sync`);
     await query(`DELETE FROM calendar_meetings`);
   });
@@ -148,17 +154,21 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
     await prisma.$disconnect();
   });
 
-  it("row 1 (TRN 01): a supervision booked for next week, also in the calendar, is amber [calendar: mock]", async () => {
-    const [boss, c, onlyInCalendar] = [await staff("compliance_training"), await person(), await person()];
+  it.each(["attended", "missed", null])("row 1 (TRN 01): a supervision booked for next week is amber, recorded here or only in the calendar; last month: %s [calendar: mock]", async (lastMonth) => {
+    midMonth();
+    const boss = await staff("compliance_training");
+    const [c, onlyInCalendar] = [await person({ supervisor: boss.id }), await person({ supervisor: boss.id })];
+    if (lastMonth) for (const p of [c, onlyInCalendar]) await addSession(p, day(-30), { status: lastMonth, ...(lastMonth === "missed" && { statusReason: "Test" }) });
+    expect([(await tracked(c)).ragStatus, (await tracked(onlyInCalendar)).ragStatus]).toEqual([null, null]);
     const { _id } = await addSession(c, day(7), { supervisorId: boss.id });
     await sync(boss, [meeting(7, [boss, c]), meeting(7, [boss, onlyInCalendar])]);
-    expect(await session(_id)).toMatchObject({ status: "booked", ragStatus: "amber", calendarStatus: "in_calendar" });
-    expect(await tracked(c)).toMatchObject({ ragStatus: "amber", nextSession: { scheduledDate: day(7) } });
-    // A colour never comes from the calendar alone (TRN 02): the tracker says that the meeting has no session yet.
-    expect(await tracked(onlyInCalendar)).toMatchObject({ ragStatus: null, unrecordedMeeting: { day: day(7) } });
+    expect(await session(_id)).toMatchObject({ status: "booked", ragStatus: "amber", calendarStatus: "in_calendar", source: "person" });
+    for (const p of [c, onlyInCalendar]) expect(await tracked(p)).toMatchObject({ ragStatus: "amber", nextSession: { scheduledDate: day(7), status: "booked" } });
+    expect((await tracked(onlyInCalendar)).nextSession.source).toBe("calendar");
   });
 
   it("row 2 (TRN 01): the meeting date passes, not cancelled: green automatically, marked as not confirmed by a person", async () => {
+    midMonth();
     const c = await person();
     const { _id } = await addSession(c, day(-1), { status: "booked" });
     expect((await session(_id)).ragStatus).toBe("amber");
@@ -168,6 +178,7 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
   });
 
   it("row 3 (TRN 01, TRN 08): missed without a reason is refused; with one it is red and in the missed log", async () => {
+    midMonth();
     const c = await person();
     const { _id } = await addSession(c, day(-2), { status: "booked" });
     const mark = (body: any) => training("patch", `/supervisions/${_id}/status`).send(body);
@@ -203,6 +214,7 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
   });
 
   it("row 7 (TRN 02): Microsoft unavailable: the last status stays, the record is flagged, compliance_training is alerted [calendar: mock]", async () => {
+    midMonth();
     const [boss, c] = [await staff("compliance_training"), await person()];
     const { _id } = await addSession(c, day(5), { supervisorId: boss.id });
     await sync(boss, [meeting(5, [boss, c])]);
@@ -215,6 +227,7 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
   });
 
   it("row 8 (TRN 02): the calendar and a manual change disagree: the manual change stays [calendar: mock]", async () => {
+    midMonth();
     const [boss, c] = [await staff("compliance_training"), await person()];
     const { _id } = await addSession(c, day(-1), { supervisorId: boss.id, status: "missed", statusReason: "Did not join" });
     const byHand = await addSession(c, day(-2), { supervisorId: boss.id, status: "booked" });
@@ -357,7 +370,7 @@ describe("Module 07 / Step 7: section 8 acceptance", () => {
     const c = await person();
     await enrol(c, day(-60));
     approveDays(c, [day(-30), day(-20), day(10)]);
-    expect((await ok(as("director", "get", `/clinicians/${c.id}/cppe`))).cppe).toMatchObject({ maxDays: 28, daysUsed: 2, daysBooked: 1, daysLeft: 26 });
+    expect((await ok(as("director", "get", `/clinicians/${c.id}/cppe`))).cppe).toMatchObject({ maxDays: 28, daysUsed: 2, daysBooked: 1, daysLeft: 25 });
   });
 
   it("row 23 (TRN 09): more than 28 CPPE days is flagged [days given by the test: Module 08]", async () => {

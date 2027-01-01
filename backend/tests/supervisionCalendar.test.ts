@@ -8,12 +8,14 @@ import path from "path";
 import request from "supertest";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
-import { query } from "../config/db.js";
+import { query, transaction } from "../config/db.js";
 import { CalendarError, CalendarMeeting, GraphCalendarClient, MockCalendarClient, calendarClient } from "../integrations/microsoft/microsoft.client.js";
 import { syncCalendars } from "../integrations/microsoft/microsoft.sync.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 import Clinician from "../models/Clinician.js";
 import User from "../models/User.js";
+import { afterReplyDone } from "../lib/afterReply.js";
+import { bookFromCalendar } from "../lib/calendarBookings.js";
 import { ukDay, ukHour } from "../lib/clinicianCompliance.js";
 import { confirmPastSessions, supervisionTracker } from "../lib/supervisionStatus.js";
 import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
@@ -28,7 +30,9 @@ const testPassword = process.env.TEST_PASSWORD;
 if (!testPassword) throw new Error("TEST_PASSWORD required");
 
 const V1 = "/api/v1/training";
-const NOW = Date.now();
+/** Wednesday 9 December 2026: all that is a few days away is in the same month, and tomorrow is a working day. */
+const NOW = Date.parse("2026-12-09T12:00:00Z");
+const RUN = Date.now();
 const day = (offset: number) => new Date(Date.parse(ukDay(NOW)) + offset * 86_400_000).toISOString().slice(0, 10);
 const at = (offset: number) => Date.parse(`${day(offset)}T12:00:00Z`);
 
@@ -46,12 +50,12 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
 
   interface Person { id: string; email: string; name: string }
   const makeUser = async (role = "compliance_training"): Promise<Person> => {
-    const email = `step5.${role}.${++n}.${NOW}@example.test`;
+    const email = `step5.${role}.${++n}.${RUN}@example.test`;
     const user = await (User as any).create({ fullName: `Step5 ${role} ${n}`, email, role, isActive: true });
     return { id: user._id, email, name: user.fullName };
   };
   const makeClinician = async (fields: any = {}): Promise<Person> => {
-    const email = `step5.clinician.${++n}.${NOW}@example.test`;
+    const email = `step5.clinician.${++n}.${RUN}@example.test`;
     const c = await (Clinician as any).create({ fullName: `Calendar Clinician ${n}`, status: "active", email, ...fields });
     await ensureClinicianRow(c._id);
     return { id: c._id, email, name: c.fullName };
@@ -90,8 +94,13 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
     }
     compliance = (await makeUser()).email;
   });
-  beforeEach(() => { mail = jest.spyOn(emailServiceDelegate, "sendTrainingNoticeEmail").mockImplementation(async () => {}); });
+  const clock = (time: number) => { jest.spyOn(Date, "now").mockReturnValue(time); };
+  beforeEach(() => {
+    clock(NOW);
+    mail = jest.spyOn(emailServiceDelegate, "sendTrainingNoticeEmail").mockImplementation(async () => {});
+  });
   afterEach(async () => {
+    await afterReplyDone();
     jest.restoreAllMocks();
     delete process.env.MICROSOFT_CALENDAR_DRIVER;
     const mine = `SELECT id FROM app_records WHERE model = 'Clinician' AND data->>'email' LIKE 'step5.%'`;
@@ -119,7 +128,7 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       const missed = await book(c, null, -2, { status: "missed", status_reason: "Test", rag_status: "red" });
       const cancelled = await book(c, null, -3, { status: "cancelled", status_reason: "Test", rag_status: null });
       const recorded = await book(c, null, -40, { status: "attended", rag_status: "green" });
-      expect(await tracked(c)).toMatchObject({ ragStatus: "red", toConfirm: 1, autoConfirmed: 0 });
+      expect(await tracked(c)).toMatchObject({ ragStatus: "amber", toConfirm: 1, autoConfirmed: 0 });
       await confirm();
       expect(await stored(past)).toEqual({ status: "attended", rag_status: "green", auto: true });
       expect(await stored(recorded)).toEqual({ status: "attended", rag_status: "green", auto: false });
@@ -174,13 +183,13 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
   });
 
   describe("the sync (TRN 02)", () => {
-    it("a meeting belongs to the clinician whose address is in it, each occurrence of a series apart, and no session comes of it", async () => {
+    it("a meeting belongs to the clinician whose address is in it, each occurrence of a series apart; in the calendar of somebody who is not their supervisor it books nothing", async () => {
       const [boss, c] = [await makeUser(), await makeClinician()];
       const series = [7, 14, 21].map((d) => meeting(d, [boss, c], { seriesId: "series-1" }));
-      expect(await sync([boss, series])).toEqual({ connected: true, read: 1, failed: 0, unknown: 0 });
+      expect(await sync([boss, series])).toEqual({ connected: true, read: 1, failed: 0, unknown: 0, booked: 0, moved: 0, cancelled: 0 });
       expect((await meetingsOf(boss)).map((m: any) => [m.clinician_id, m.day, m.series_id])).toEqual([7, 14, 21].map((d) => [c.id, day(d), "series-1"]));
       expect((await query(`SELECT 1 FROM supervisions WHERE clinician_id = $1`, [c.id])).rows).toEqual([]);
-      // The calendar alone gives no colour. The meeting is shown, so that somebody can record it.
+      // The meeting is shown, so that somebody can record it.
       expect(await tracked(c)).toMatchObject({ ragStatus: null, nextSession: null, unrecordedMeeting: { day: day(7), supervisorId: boss.id } });
     });
 
@@ -189,7 +198,7 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       await sync([boss, [meeting(1, [boss, c, "someone@practice.example"]), meeting(2, [boss, "someone@practice.example"]), meeting(3, [boss]), meeting(4, [boss, c], { cancelled: true })]]);
       expect(await meetingsOf(boss)).toEqual([]);
       expect((await query(`SELECT column_name FROM information_schema.columns WHERE table_name = 'calendar_meetings' ORDER BY 1`)).rows.map((r: any) => r.column_name))
-        .toEqual(["clinician_id", "day", "ends_at", "event_id", "removed_at", "series_id", "starts_at", "supervision_id", "supervisor_id"]);
+        .toEqual(["clinician_id", "day", "dismissed_at", "ends_at", "event_id", "removed_at", "series_id", "session_day", "starts_at", "supervision_id", "supervisor_id"]);
     });
 
     it("an address that two clinicians have is not guessed", async () => {
@@ -207,7 +216,7 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       expect((await meetingsOf(boss)).map((m: any) => m.day)).toEqual(["2027-07-15"]);
     });
 
-    it("it confirms a booking, and notices when the meeting is moved or cancelled; the booking itself stays", async () => {
+    it("it confirms a booking, which then moves with its meeting; when the meeting is cancelled a person's booking stays", async () => {
       const [boss, c] = [await makeUser(), await makeClinician()];
       const [kept, moved, removed, alone] = [await book(c, boss, 5), await book(c, boss, 6), await book(c, boss, 7), await book(c, boss, 8)];
       const [m5, m6, m7] = [5, 6, 7].map((d) => meeting(d, [boss, c]));
@@ -216,7 +225,8 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       await sync([boss, [m5, m6, m7]]);
       expect((await states()).map(([status]) => status)).toEqual(["in_calendar", "in_calendar", "in_calendar", "not_found"]);
       await sync([boss, [m5, { ...m6, startsAt: `${day(20)}T10:00:00.000Z`, endsAt: `${day(20)}T11:00:00.000Z` }, { ...m7, cancelled: true }]]);
-      expect(await states()).toEqual([["in_calendar", day(5)], ["moved", day(20)], ["removed", null], ["not_found", null]]);
+      expect(await states()).toEqual([["in_calendar", day(5)], ["in_calendar", day(20)], ["removed", null], ["not_found", null]]);
+      expect((await query(`SELECT scheduled_date::text AS day FROM supervisions WHERE id = $1`, [moved])).rows).toEqual([{ day: day(20) }]);
       expect((await Promise.all([kept, moved, removed, alone].map(stored))).map((s) => [s.status, s.rag_status])).toEqual(Array(4).fill(["booked", "amber"]));
     });
 
@@ -272,13 +282,195 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
     });
 
     it("without a connection the job reads nothing and says so; every job needs the secret", async () => {
-      expect(await ok(cron("calendar-sync"))).toEqual({ success: true, connected: false, read: 0, failed: 0, unknown: 0, notices: null });
+      const nothing = { success: true, connected: false, read: 0, failed: 0, unknown: 0, booked: 0, moved: 0, cancelled: 0, autoConfirmed: 0 };
+      clock(Date.parse("2026-12-09T06:30:00Z"));
+      expect(await ok(cron("calendar-sync"))).toEqual({ ...nothing, notices: null });
+      clock(Date.parse("2026-12-09T07:00:00Z")); // from 07:00 on it also sends what rule 20 still owes
+      expect(await ok(cron("calendar-sync"))).toEqual({ ...nothing, notices: { absence_meeting: expect.any(Object) } });
       expect((await ok(as("director", "get", "/supervision-tracker"))).calendarSync).toEqual({ connected: false, calendars: [] });
       process.env.MICROSOFT_CALENDAR_DRIVER = "mock";
       const env = process.env.NODE_ENV;
       process.env.NODE_ENV = "production";
       try { expect(calendarClient()).toBeNull(); } finally { process.env.NODE_ENV = env; }
       for (const name of ["daily", "absence-notices", "calendar-sync"]) expect((await request(app).post(`${V1}/cron/${name}`)).status).toBe(401);
+    });
+  });
+
+  describe("a meeting to come books the session (TRN 01, TRN 02)", () => {
+    /** A supervisor, and a clinician they supervise. */
+    const pair = async (fields: any = {}) => { const boss = await makeUser(); return [boss, await makeClinician({ supervisor: boss.id, ...fields })] as const; };
+    const sessions = async (c: Person) =>
+      (await query(`SELECT id, scheduled_date::text AS day, type, status, rag_status AS rag, source FROM supervisions WHERE clinician_id = $1 ORDER BY scheduled_date, created_at`, [c.id])).rows;
+    const on = (m: CalendarMeeting, offset: number): CalendarMeeting => ({ ...m, startsAt: `${day(offset)}T10:00:00.000Z`, endsAt: `${day(offset)}T11:00:00.000Z` });
+    const amber = (offset: number) => ({ day: day(offset), type: "monthly", status: "booked", rag: "amber", source: "calendar" });
+    const status = (id: string, body: any) => ok(as("compliance_training", "patch", `/supervisions/${id}/status`).send(body));
+    const audit = async (id: string) => (await prisma.auditLog.findMany({ where: { entityId: id }, orderBy: { createdAt: "asc" } }) as any[]).map((e) => e.action);
+
+    it("REGRESSION: it is an amber booking on the tracker, also for a clinician with history, once, and in the audit log", async () => {
+      const [boss, c] = await pair();
+      await book(c, null, -35, { status: "attended", rag_status: "green" });
+      const m = meeting(7, [boss, c]);
+      expect(await sync([boss, [m]])).toMatchObject({ read: 1, booked: 1, moved: 0, cancelled: 0 });
+      const [, made] = await sessions(c);
+      expect(made).toMatchObject(amber(7));
+      expect(await tracked(c)).toMatchObject({ ragStatus: "amber", ragFrom: { _id: made.id, source: "calendar" }, nextSession: { _id: made.id, scheduledDate: day(7) }, unrecordedMeeting: null });
+      expect(await seen(made.id)).toMatchObject({ source: "calendar", calendarStatus: "in_calendar", supervisorId: boss.id });
+      expect(await sync([boss, [m]])).toMatchObject({ booked: 0, moved: 0, cancelled: 0 });
+      expect(await sessions(c)).toHaveLength(2);
+      expect(await audit(made.id)).toEqual(["BOOK_SUPERVISION_FROM_CALENDAR"]);
+    });
+
+    it("the booking moves with the meeting, also when the appointment was made anew, and into another month", async () => {
+      const [boss, c] = await pair();
+      const m = meeting(7, [boss, c]);
+      await sync([boss, [m]]);
+      const [{ id }] = await sessions(c);
+      expect(await sync([boss, [on(m, 9)]])).toMatchObject({ booked: 0, moved: 1 });
+      expect(await sessions(c)).toEqual([{ id, ...amber(9) }]);
+      expect(await sync([boss, [meeting(12, [boss, c])]])).toMatchObject({ booked: 0, moved: 1, cancelled: 0 }); // another event
+      expect(await sessions(c)).toEqual([{ id, ...amber(12) }]);
+      expect(await audit(id)).toEqual(["BOOK_SUPERVISION_FROM_CALENDAR", "MOVE_SUPERVISION_FROM_CALENDAR", "MOVE_SUPERVISION_FROM_CALENDAR"]);
+      const n = meeting(8, [boss, c]);
+      await sync([boss, [n]]);
+      await sync([boss, [on(n, 30)]]);
+      expect(await sessions(c)).toEqual([{ id, ...amber(30) }]);
+      expect((await tracked(c))!.ragStatus).toBeNull(); // that is January
+    });
+
+    it("a cancelled meeting cancels the booking it made, without a colour; when it is back the booking is too", async () => {
+      const [boss, c] = await pair();
+      const m = meeting(7, [boss, c]);
+      await sync([boss, [m]]);
+      const [{ id }] = await sessions(c);
+      expect(await sync([boss, [{ ...m, cancelled: true }]])).toMatchObject({ cancelled: 1 });
+      expect(await sessions(c)).toEqual([{ id, ...amber(7), status: "cancelled", rag: null }]);
+      expect((await tracked(c))!.ragStatus).toBeNull();
+      expect((await seen(id)).statusReason).toContain("cancelled in the supervisor's calendar");
+      expect(await sync([boss, [m]])).toMatchObject({ booked: 1 });
+      expect(await sessions(c)).toEqual([{ id, ...amber(7) }]);
+    });
+
+    it("REGRESSION: whatever the calendar says, a status, a colour or a day that a person set stays", async () => {
+      const [boss, ...people] = [await makeUser(), ...(await Promise.all(Array.from({ length: 6 }, () => makeClinician())))];
+      for (const c of people) await (Clinician as any).findByIdAndUpdate(c.id, { supervisor: boss.id });
+      const [attended, missed, manual, cancelled, moved, booked] = people;
+      const ids = {
+        attended: await book(attended, boss, -2, { status: "attended", rag_status: "green" }),
+        missed: await book(missed, boss, -2, { status: "missed", status_reason: "Did not come", rag_status: "red" }),
+        manual: await book(manual, boss, 5, { rag_status: "red", rag_manual: true }),
+        cancelled: await book(cancelled, boss, 5, { status: "cancelled", status_reason: "On leave", rag_status: null }),
+        moved: await book(moved, boss, 5),
+        booked: await book(booked, boss, 5),
+      };
+      const meetings = [meeting(-2, [boss, attended]), meeting(-2, [boss, missed]), ...[manual, cancelled, moved, booked].map((c) => meeting(5, [boss, c]))];
+      const read = async () => (await query(`SELECT id, scheduled_date::text AS day, status, rag_status, rag_manual, source FROM supervisions WHERE clinician_id = ANY($1::uuid[]) ORDER BY id`, [people.map((c) => c.id)])).rows;
+      await sync([boss, meetings]);
+      await ok(as("compliance_training", "put", `/supervisions/${ids.moved}`).send({ scheduledDate: day(8) }));
+      const before = await read();
+      expect(before).toHaveLength(people.length);
+      // As they are, all cancelled, and back again.
+      for (const calendar of [meetings, meetings.map((m) => ({ ...m, cancelled: true })), meetings]) {
+        expect(await sync([boss, calendar])).toMatchObject({ booked: 0, moved: 0, cancelled: 0 });
+        expect(await read()).toEqual(before);
+      }
+      // A day further in the calendar: only the bookings go with it, with their colour. The one a person moved does not.
+      await sync([boss, meetings.map((m) => on(m, m.startsAt.startsWith(day(5)) ? 6 : -1))]);
+      const where = Object.fromEntries((await read()).map((r: any) => [r.id, [r.day, r.status, r.rag_status]]));
+      expect(where).toEqual({
+        [ids.attended]: [day(-2), "attended", "green"], [ids.missed]: [day(-2), "missed", "red"], [ids.manual]: [day(6), "booked", "red"],
+        [ids.cancelled]: [day(5), "cancelled", null], [ids.moved]: [day(8), "booked", "amber"], [ids.booked]: [day(6), "booked", "amber"],
+      });
+    });
+
+    it("a booking of the calendar that a person changes is theirs: a cancelled meeting does not cancel it any more", async () => {
+      const [boss, c] = await pair();
+      const m = meeting(7, [boss, c]);
+      await sync([boss, [m]]);
+      const [{ id }] = await sessions(c);
+      await ok(as("compliance_training", "put", `/supervisions/${id}`).send({ type: "remote" }));
+      expect(await sync([boss, [{ ...m, cancelled: true }]])).toMatchObject({ cancelled: 0 });
+      expect(await sessions(c)).toEqual([{ id, ...amber(7), type: "remote", source: "person" }]);
+      expect(await seen(id)).toMatchObject({ calendarStatus: "removed" });
+    });
+
+    it("REGRESSION: a meeting is no proof of attendance: its booking stays amber when the day has passed, until a person marks it", async () => {
+      const [boss, c] = await pair({ startDate: day(0) }); // no month before this one
+      const m = meeting(2, [boss, c]);
+      await sync([boss, [m]]);
+      const [{ id }] = await sessions(c);
+      clock(at(5));
+      const calendar = new MockCalendarClient({ [boss.email]: [m] });
+      await syncCalendars(at(5), calendar);
+      await ok(cron("daily"));
+      expect(await stored(id)).toEqual({ status: "booked", rag_status: "amber", auto: false });
+      expect((await supervisionTracker({ role: "director" }, day(5))).find((r) => r.clinicianId === c.id)).toMatchObject({ ragStatus: "amber", toConfirm: 1 });
+      for (const wrong of [`status = 'attended', rag_status = 'green'`, `status = 'missed', status_reason = 'x', rag_status = 'red'`, `rag_manual = true`]) {
+        await expect(query(`UPDATE supervisions SET ${wrong} WHERE id = $1`, [id])).rejects.toThrow("supervisions_source_check");
+      }
+      await status(id, { status: "attended" });
+      await syncCalendars(at(5), calendar);
+      expect(await sessions(c)).toEqual([{ id, ...amber(2), status: "attended", rag: "green", source: "person" }]);
+    });
+
+    it("one booking for each month: the first meeting of a weekly series; none where the month has its supervision", async () => {
+      const [boss, c] = await pair();
+      const weekly = [7, 14, 21, 28, 35].map((d) => meeting(d, [boss, c], { seriesId: "weekly" })); // 16, 23 and 30 December, 6 and 13 January
+      expect(await sync([boss, weekly])).toMatchObject({ booked: 2 });
+      expect((await sessions(c)).map((s: any) => s.day)).toEqual([day(7), day(28)]);
+      const held = await makeClinician({ supervisor: boss.id });
+      await book(held, boss, -3, { status: "attended", rag_status: "green" });
+      const missed = await makeClinician({ supervisor: boss.id });
+      await book(missed, boss, -3, { status: "missed", status_reason: "Test", rag_status: "red" });
+      expect(await sync([boss, [...weekly, meeting(7, [boss, held]), meeting(7, [boss, missed])]])).toMatchObject({ booked: 1 });
+      expect(await tracked(held)).toMatchObject({ ragStatus: "green" });
+      expect(await tracked(missed)).toMatchObject({ ragStatus: "amber", nextSession: { scheduledDate: day(7) } }); // booked again after the missed one
+    });
+
+    it("nothing is booked for a meeting that has passed, after the last day, or that a person deleted", async () => {
+      const [boss, past] = await pair();
+      const leaving = await makeClinician({ supervisor: boss.id, endDate: day(5) });
+      await sync([boss, [meeting(-1, [boss, past]), meeting(7, [boss, leaving])]]);
+      expect([await sessions(past), await sessions(leaving)]).toEqual([[], []]);
+
+      const c = await makeClinician({ supervisor: boss.id });
+      const m = meeting(7, [boss, c]);
+      await sync([boss, [m]]);
+      await ok(request(app).delete(`${V1}/supervisions/${(await sessions(c))[0].id}`).set("Authorization", `Bearer ${tok.super_admin}`).set("X-Forwarded-For", "10.12.250.1"));
+      await sync([boss, [m]]);
+      expect(await sessions(c)).toEqual([]);
+    });
+
+    it("two syncs at the same time book it once, and a sync that fails half way books nothing", async () => {
+      const [boss, c] = await pair();
+      const m = meeting(7, [boss, c]);
+      process.env.MICROSOFT_CALENDAR_MAILBOXES = boss.email;
+      await Promise.all([1, 2, 3].map(() => syncCalendars(NOW, new MockCalendarClient({ [boss.email]: [m] }))));
+      expect(await sessions(c)).toHaveLength(1);
+      const other = await makeClinician({ supervisor: boss.id });
+      await expect(transaction(async (run) => {
+        await run(`INSERT INTO calendar_meetings (supervisor_id, event_id, clinician_id, starts_at, ends_at, day) VALUES ($1, 'x', $2, $3, $3, $4)`, [boss.id, other.id, new Date(at(7)), day(7)]);
+        expect(await bookFromCalendar(run, boss.id, day(0))).toHaveLength(1);
+        throw new Error("stopped");
+      })).rejects.toThrow("stopped");
+      expect(await sessions(other)).toEqual([]);
+    });
+
+    it("REGRESSION: a guest does not make a known supervision disappear; a client meeting is still not imported", async () => {
+      const [boss, c] = await pair();
+      const guest = "guest@practice.example";
+      const weekly = meeting(7, [boss, c], { seriesId: "s" });
+      await sync([boss, [weekly]]);
+      expect(await sync([boss, [{ ...weekly, people: [...weekly.people, guest] }]])).toMatchObject({ booked: 0, cancelled: 0 });
+      expect(await sessions(c)).toMatchObject([amber(7)]);
+      // Booked here by a person, and in the calendar with a guest from the start.
+      const d = await makeClinician({ supervisor: boss.id });
+      const id = await book(d, boss, 8);
+      const withGuest = meeting(8, [boss, d, guest]);
+      await sync([boss, [weekly, withGuest]]);
+      expect(await seen(id)).toMatchObject({ calendarStatus: "in_calendar" });
+      // Not known as a supervision, or next to the supervision of that day: a client meeting.
+      await sync([boss, [weekly, meeting(7, [boss, c, guest]), meeting(9, [boss, c, guest]), withGuest]]);
+      expect((await meetingsOf(boss)).map((m: any) => [m.event_id, m.day])).toEqual([[weekly.eventId, day(7)], [withGuest.eventId, day(8)]]);
     });
   });
 
@@ -316,6 +508,30 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       expect(asked[1].url).toContain("/v1.0/users/boss%40example.test/calendarView?startDateTime=2027-01-01");
       expect(asked[1].url).not.toContain("subject");
       expect(asked[1].headers).toMatchObject({ authorization: "Bearer the-token", prefer: expect.stringContaining(`outlook.timezone="UTC"`) });
+    });
+
+    it("from Microsoft's own answer to the tracker: a series over two pages books, a client meeting does not, and an outage keeps all of it", async () => {
+      const boss = await makeUser();
+      const c = await makeClinician({ supervisor: boss.id });
+      await book(c, null, -35, { status: "attended", rag_status: "green" });
+      const graph = (id: string, offset: number, guests: string[] = []) => ({
+        id, seriesMasterId: "series", isCancelled: false, organizer: { emailAddress: { address: boss.email.toUpperCase() } },
+        start: { dateTime: `${day(offset)}T10:00:00.0000000`, timeZone: "UTC" }, end: { dateTime: `${day(offset)}T11:00:00.0000000`, timeZone: "UTC" },
+        attendees: [c.email, ...guests].map((address) => ({ type: "required", emailAddress: { address } })),
+      });
+      process.env.MICROSOFT_CALENDAR_MAILBOXES = boss.email;
+      const quiet = jest.spyOn(console, "error").mockImplementation(() => {});
+      const run = () => syncCalendars(NOW, new GraphCalendarClient({ tenantId: "t", clientId: "c", clientSecret: "s" }, { loginUrl: `${base}/login`, graphUrl: `${base}/v1.0`, wait: async () => {} }));
+      answers = [TOKEN, json(200, { value: [graph("w1", 7), { ...graph("client", 3, ["manager@practice.example"]), seriesMasterId: null }], "@odata.nextLink": `${base}/v1.0/next` }), json(200, { value: [graph("w2", 14)] })];
+      expect(await run()).toMatchObject({ read: 1, failed: 0, booked: 1 });
+      expect((await meetingsOf(boss)).map((m: any) => [m.event_id, m.day])).toEqual([["w1", day(7)], ["w2", day(14)]]);
+      expect(await tracked(c)).toMatchObject({ ragStatus: "amber", nextSession: { scheduledDate: day(7), source: "calendar" }, calendarFailed: false });
+      expect(asked.every((r) => !/messages|mailFolders/i.test(r.url!))).toBe(true);
+
+      answers = [TOKEN, ...Array(4).fill(json(503, {}))];
+      expect(await run()).toMatchObject({ read: 0, failed: 1, cancelled: 0 });
+      expect(await tracked(c)).toMatchObject({ ragStatus: "amber", nextSession: { scheduledDate: day(7) }, calendarFailed: true });
+      quiet.mockRestore();
     });
 
     it("after a limit it waits as long as Microsoft says, and otherwise longer each time", async () => {
@@ -418,8 +634,8 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       expect(told(boss, c)).toEqual([]);
       const call = async (hour: number) => {
         const time = Array.from({ length: 30 }, (_, h) => Date.parse(`${day(0)}T00:00:00Z`) + (h - 3) * 3_600_000).find((t) => ukDay(t) === day(0) && ukHour(t) === hour)!;
-        const clock = jest.spyOn(Date, "now").mockReturnValue(time);
-        try { return await ok(cron(JOB, "get")); } finally { clock.mockRestore(); }
+        clock(time);
+        try { return await ok(cron(JOB, "get")); } finally { clock(NOW); }
       };
       expect((await call(6)).skipped).toContain("07:00");
       expect(told(boss, c)).toEqual([]);
@@ -433,10 +649,30 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       const add = (c: Person, leaveType: string, offset: number) => ok(as("super_admin", "post", `/api/clinicians/${c.id}/leave`).send({ leaveType, startDate: day(offset), endDate: day(offset) }), 201);
       await add(today, "sick", 0);
       await add(later, "annual", 1);
+      await afterReplyDone();
       expect([today, later].map((c) => told(boss, c).length)).toEqual([1, 0]);
       expect((await query(`SELECT DISTINCT data->>'userId' AS id FROM app_records WHERE model = 'notification' AND data->>'clinicianId' = $1`, [today.id])).rows).toEqual([{ id: boss.id }]);
       await sendTrainingNotices(at(1), ["absence_meeting"]);
       expect([today, later].map((c) => told(boss, c).length)).toEqual([1, 1]);
+    });
+
+    it("REGRESSION: the leave request does not wait for a slow mail server; the notification is there and the email is sent after the reply", async () => {
+      const [boss, c] = [await makeUser(), await makeClinician()];
+      await book(c, boss, 0);
+      let release = () => {};
+      const slow = new Promise<void>((done) => { release = done; });
+      mail.mockImplementation(() => slow);
+      const sentAt = async () => (await query(`SELECT done_at IS NOT NULL AS done FROM training_notices_sent WHERE event = 'absence_meeting' AND recipient_id = $1`, [boss.id])).rows;
+      try {
+        // It is answered while the mail server has not.
+        await ok(as("super_admin", "post", `/api/clinicians/${c.id}/leave`).send({ leaveType: "sick", startDate: day(0), endDate: day(0) }), 201);
+        for (const model of ["notification", "action_item"]) expect(await inApp(model, boss, c)).toHaveLength(1);
+        expect((await sentAt()).every((r: any) => !r.done)).toBe(true);
+      } finally { release(); }
+      await afterReplyDone();
+      expect(await sentAt()).toEqual([{ done: true }]);
+      expect(told(boss, c)).toHaveLength(1);
+      for (const model of ["notification", "action_item"]) expect(await inApp(model, boss, c)).toHaveLength(1);
     });
 
     it("a mail server that is down does not stop the leave; the notification is there, and the email follows once", async () => {
@@ -445,6 +681,7 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       const quiet = jest.spyOn(console, "error").mockImplementation(() => {});
       mail.mockImplementation(async () => { throw new Error("down"); });
       await ok(as("super_admin", "post", `/api/clinicians/${c.id}/leave`).send({ leaveType: "sick", startDate: day(0), endDate: day(0) }), 201);
+      await afterReplyDone();
       quiet.mockRestore();
       expect(await inApp("notification", boss, c)).toHaveLength(1);
       mail.mockClear();

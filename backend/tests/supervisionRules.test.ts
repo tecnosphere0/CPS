@@ -61,6 +61,7 @@ describe("Module 07 / Step 3: supervision rules", () => {
     process.env.NODE_ENV = "test";
     process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
     await setupTestDb();
+    await query(`DELETE FROM supervision_months_checked`);
     app.set("trust proxy", 1); // for X-Forwarded-For, see `as`
     for (const [role, name] of Object.entries(EMAILS)) {
       const email = `${name}@coreprescribing.co.uk`;
@@ -72,69 +73,94 @@ describe("Module 07 / Step 3: supervision rules", () => {
   });
   afterAll(async () => { await prisma.$disconnect(); });
 
-  describe("the colour of a clinician comes from what was recorded (TRN 01, TRN 02)", () => {
-    it.each([["attended", "green"], ["missed", "red"]])("%s is %s", async (status, colour) => {
+  // The day is given, so that no test depends on where in the month it runs.
+  describe("the colour of a clinician is that of their session of this month (TRN 01, TRN 02)", () => {
+    const TODAY = "2026-11-18";
+    const now = async (clinician: string) => (await trackedOn(clinician, TODAY))!;
+
+    it.each([["attended", "green"], ["booked", "amber"], ["missed", "red"]])("%s is %s, in that month only", async (status, colour) => {
       const c = await newClinician(`Tracker ${status}`);
-      const session = await add(c, inDays(-3), status);
-      expect(await tracked(c)).toMatchObject({ ragStatus: colour, ragFrom: { _id: session._id, scheduledDate: inDays(-3), status }, lastSession: { _id: session._id } });
+      const session = await add(c, "2026-11-10", status);
+      expect(await now(c)).toMatchObject({ ragStatus: colour, ragFrom: { _id: session._id, scheduledDate: "2026-11-10", status }, lastSession: { _id: session._id } });
+      for (const otherMonth of ["2026-10-31", "2026-12-01"]) expect(await trackedOn(c, otherMonth)).toMatchObject({ ragStatus: null, ragFrom: null });
+      for (const sameMonth of ["2026-11-01", "2026-11-30"]) expect((await trackedOn(c, sameMonth))!.ragStatus).toBe(colour);
+    });
+
+    it.each(["attended", "missed"])("REGRESSION acceptance row 1: with an earlier month %s, a session booked for next week is amber", async (earlier) => {
+      const c = await newClinician(`Tracker history ${earlier}`);
+      await add(c, "2026-10-14", earlier);
+      expect(await now(c)).toMatchObject({ ragStatus: null, lastSession: { scheduledDate: "2026-10-14" } });
+      const next = await add(c, "2026-11-25", "booked");
+      expect(await now(c)).toMatchObject({ ragStatus: "amber", ragFrom: { _id: next._id }, nextSession: { _id: next._id, scheduledDate: "2026-11-25" } });
+    });
+
+    it("the month is that of the UK: 23:30 UTC on 30 June is July", async () => {
+      const c = await newClinician("Tracker clock");
+      await add(c, "2026-06-20", "attended");
+      await add(c, "2026-07-10", "booked");
+      const colourAt = async (time: string) => (await trackedOn(c, ukDay(Date.parse(time))))!.ragStatus;
+      expect([await colourAt("2026-06-30T22:30:00Z"), await colourAt("2026-06-30T23:30:00Z")]).toEqual(["green", "amber"]);
     });
 
     it("cancelled is neutral: it does not count, and alone it gives no colour", async () => {
       const c = await newClinician("Tracker cancelled");
-      const cancelled = await add(c, inDays(-2), "cancelled");
-      expect(await tracked(c)).toMatchObject({ ragStatus: null, ragFrom: null, lastSession: { _id: cancelled._id, status: "cancelled", ragStatus: null } });
-      await add(c, inDays(-30), "missed");
-      expect((await tracked(c)).ragStatus).toBe("red");
-      await add(c, inDays(-20), "attended");
-      expect((await tracked(c)).ragStatus).toBe("green");
+      const cancelled = await add(c, "2026-11-16", "cancelled");
+      expect(await now(c)).toMatchObject({ ragStatus: null, ragFrom: null, lastSession: { _id: cancelled._id, status: "cancelled", ragStatus: null } });
+      await add(c, "2026-11-04", "missed");
+      expect((await now(c)).ragStatus).toBe("red");
     });
 
-    it("booked leaves the colour as it was; with nothing recorded yet it is amber", async () => {
-      const c = await newClinician("Tracker booked");
-      expect(await tracked(c)).toMatchObject({ ragStatus: null, lastSession: null, nextSession: null, toConfirm: 0 });
-      const next = await add(c, inDays(7), "booked");
-      await add(c, inDays(37), "booked");
-      expect(await tracked(c)).toMatchObject({ ragStatus: "amber", nextSession: { _id: next._id, scheduledDate: inDays(7) }, lastSession: null });
-      const earlier = await add(c, inDays(-40), "missed");
-      expect((await tracked(c)).ragStatus).toBe("red");
-      await ok(mark(earlier._id, "attended"));
-      expect((await tracked(c)).ragStatus).toBe("green");
+    it("more than one session in the month: held counts before booked, and booked before missed, whatever was entered last", async () => {
+      const c = await newClinician("Tracker several");
+      await add(c, "2026-11-04", "missed");
+      expect((await now(c)).ragStatus).toBe("red");
+      const again = await add(c, "2026-11-12", "booked"); // booked again after the missed one
+      expect((await now(c)).ragStatus).toBe("amber");
+      await ok(mark(again._id, "attended"));
+      await add(c, "2026-11-27", "booked"); // one more does not take the green away
+      expect(await now(c)).toMatchObject({ ragStatus: "green", ragFrom: { _id: again._id } });
+      await add(c, "2026-11-02", "missed");
+      expect((await now(c)).ragStatus).toBe("green");
     });
 
-    it("a booked session whose day has passed waits for the daily job (section 10 pt3) or for a person", async () => {
+    it("a booking of a later month is the next session and gives no colour yet", async () => {
+      const c = await newClinician("Tracker later");
+      const next = await add(c, "2026-12-02", "booked");
+      expect(await now(c)).toMatchObject({ ragStatus: null, nextSession: { _id: next._id }, lastSession: null, toConfirm: 0 });
+      expect((await trackedOn(c, "2026-12-01"))!.ragStatus).toBe("amber");
+    });
+
+    it("a booked session whose day has passed stays amber until the job (section 10 pt3) or a person marks it", async () => {
       const c = await newClinician("Tracker unconfirmed");
-      await add(c, inDays(-35), "missed");
-      const past = await add(c, inDays(-1), "booked");
-      expect(await tracked(c)).toMatchObject({ ragStatus: "red", toConfirm: 1, nextSession: null, lastSession: { _id: past._id, status: "booked", ragStatus: "amber" } });
+      const past = await add(c, "2026-11-17", "booked");
+      expect(await now(c)).toMatchObject({ ragStatus: "amber", toConfirm: 1, nextSession: null, lastSession: { _id: past._id, status: "booked", ragStatus: "amber" } });
       await ok(mark(past._id, "attended"));
-      expect(await tracked(c)).toMatchObject({ ragStatus: "green", toConfirm: 0 });
+      expect(await now(c)).toMatchObject({ ragStatus: "green", toConfirm: 0 });
     });
 
-    it("the latest day counts, whatever was entered last; today counts and a later day does not yet", async () => {
-      const c = await newClinician("Tracker order");
-      await add(c, inDays(0), "attended");
-      await add(c, inDays(-10), "missed");
-      expect((await tracked(c)).ragStatus).toBe("green");
-      await add(c, inDays(1), "missed");
-      expect((await tracked(c)).ragStatus).toBe("green");
-      expect((await trackedOn(c, inDays(1)))!.ragStatus).toBe("red");
-    });
-
-    it("a colour changed by hand counts instead, until the session gets another status", async () => {
+    it("a colour set by hand counts instead of the status, over a booking, until a later session is held or it is taken away", async () => {
       const c = await newClinician("Tracker manual");
-      const session = await add(c, inDays(-2), "cancelled");
+      const session = await add(c, "2026-11-06", "cancelled");
       await ok(as("workforce", "patch", `/supervisions/${session._id}/rag`).send({ ragStatus: "red", reason: "Third time" }));
-      expect(await tracked(c)).toMatchObject({ ragStatus: "red", ragFrom: { _id: session._id, ragManual: true } });
-      await ok(mark(session._id, "attended"));
-      expect(await tracked(c)).toMatchObject({ ragStatus: "green", ragFrom: { ragManual: false } });
+      expect(await now(c)).toMatchObject({ ragStatus: "red", ragFrom: { _id: session._id, ragManual: true } });
+      const next = await add(c, "2026-11-13", "booked");
+      expect((await now(c)).ragStatus).toBe("red");
+      await ok(mark(next._id, "attended"));
+      expect(await now(c)).toMatchObject({ ragStatus: "green", ragFrom: { _id: next._id, ragManual: false } });
+      await ok(as("compliance_training", "patch", `/supervisions/${next._id}/rag`).send({ ragStatus: "amber", reason: "Half of it" }));
+      expect((await now(c)).ragStatus).toBe("amber");
+      await ok(as("compliance_training", "patch", `/supervisions/${next._id}/status`).send({ status: "attended", resetRag: true }));
+      expect((await now(c)).ragStatus).toBe("green");
     });
 
-    it("an entry of the earlier log gives no colour: its red meant concerns", async () => {
+    it("REGRESSION: entries of the log from before Module 07 give no colour and are named as what they are, not as nothing", async () => {
       const c = await newClinician("Tracker old log");
       await ensureClinicianRow(c);
-      await query(`INSERT INTO supervisions (clinician_id, scheduled_date, rag_status) VALUES ($1, $2, 'red')`, [c, inDays(-5)]);
-      expect(await sessionsOf(c)).toHaveLength(1);
-      expect(await tracked(c)).toMatchObject({ ragStatus: null, ragFrom: null, lastSession: null });
+      for (const date of ["2026-11-05", "2026-09-05"]) await query(`INSERT INTO supervisions (clinician_id, scheduled_date, rag_status, rag_manual) VALUES ($1, $2, 'red', true)`, [c, date]);
+      expect(await sessionsOf(c)).toHaveLength(2);
+      expect(await now(c)).toMatchObject({ ragStatus: null, ragFrom: null, lastSession: null, olderEntries: { count: 2, last: "2026-11-05" } });
+      const without = await newClinician("Tracker no log");
+      expect((await now(without)).olderEntries).toBeNull();
     });
 
     it("it has every current clinician, for an ops_manager their own staff, and nothing that was written", async () => {
@@ -253,10 +279,13 @@ describe("Module 07 / Step 3: supervision rules", () => {
       expect(await inLog(row._id, "?month=2026-11")).toBeTruthy();
       expect(await inLog(row._id, "?month=2026-12")).toBeUndefined();
       expect(await trackedOn(c, DEC_1)).toMatchObject({ ragStatus: "red", ragFrom: { _id: row._id, emptyMonth: "2026-11", scheduledDate: null } });
+      expect((await trackedOn(c, "2027-01-01"))!.ragStatus).toBeNull(); // it is history by then; the job marks December itself
       const total = async (filter: string) => (await ok(as("director", "get", `/supervisions?clinician=${c}&${filter}`))).total;
       expect([await total("from=2026-11-30"), await total("to=2026-11-29")]).toEqual([1, 0]); // it is known on the last day of the month
 
-      const next = await add(c, "2026-12-03", "attended");
+      const next = await add(c, "2026-12-03", "booked");
+      expect((await trackedOn(c, DEC_1))!.ragStatus).toBe("amber"); // the new month has its session
+      await ok(mark(next._id, "attended"));
       expect((await trackedOn(c, "2026-12-03"))!.ragStatus).toBe("green");
       const link = (from: string, to: string) => as("compliance_training", "put", `/missed-log/${from}/rebooking`).send({ rebookedSessionId: to });
       await ok(link(row._id, next._id));
@@ -272,10 +301,10 @@ describe("Module 07 / Step 3: supervision rules", () => {
       const late = await add(c, "2026-11-20", "attended");
       expect(await inLog(row._id)).toBeUndefined();
       expect((await sessionsOf(c)).map((s: any) => s._id)).toEqual([late._id]);
-      expect((await tracked(c)).ragStatus).toBe("green");
+      expect((await trackedOn(c, DEC_1))!.ragStatus).toBeNull();
       await ok(as("compliance_training", "put", `/supervisions/${late._id}`).send({ scheduledDate: "2026-10-20" }));
       expect(await inLog(row._id)).toBeTruthy();
-      expect((await tracked(c)).ragStatus).toBe("red");
+      expect((await trackedOn(c, DEC_1))!.ragStatus).toBe("red");
     });
 
     it("a corrected start or end date takes it away", async () => {
@@ -300,10 +329,12 @@ describe("Module 07 / Step 3: supervision rules", () => {
       expect((await manage("delete", "")).status).toBe(409);
 
       await ok(as("workforce", "patch", `/supervisions/${row._id}/rag`).send({ ragStatus: "amber", reason: "Agreed with the clinician" }));
-      expect((await tracked(c)).ragStatus).toBe("amber");
+      expect((await trackedOn(c, DEC_1))!.ragStatus).toBe("amber");
       expect((await mark(row._id, "cancelled")).status).toBe(400); // no reason
       await ok(mark(row._id, "cancelled", "On leave all month"));
-      expect((await tracked(c)).ragStatus).toBeNull();
+      expect((await trackedOn(c, DEC_1))!.ragStatus).toBe("amber"); // a person chose it
+      await ok(as("super_admin", "patch", `/supervisions/${row._id}/status`).send({ status: "cancelled", statusReason: "On leave all month", resetRag: true }));
+      expect((await trackedOn(c, DEC_1))!.ragStatus).toBeNull();
       expect(await inLog(row._id)).toMatchObject({ status: "cancelled", reason: "On leave all month" });
       await run(DEC_1); // and the job leaves it alone
       expect(await months(c)).toMatchObject([{ status: "cancelled", status_reason: "On leave all month" }]);
@@ -314,6 +345,7 @@ describe("Module 07 / Step 3: supervision rules", () => {
       const job = (authorization = "") => request(app).post("/api/v1/training/cron/daily").set("Authorization", authorization);
       const before = process.env.CRON_SECRET;
       const mail = jest.spyOn(emailServiceDelegate, "sendTrainingNoticeEmail").mockImplementation(async () => {});
+      await query(`DELETE FROM supervision_months_checked`); // whatever the months above were, the job looks at the last one
       try {
         delete process.env.CRON_SECRET;
         for (const nothing of ["", "Bearer undefined", "Bearer "]) expect((await job(nothing)).status).toBe(401); // not set up: closed
@@ -328,6 +360,21 @@ describe("Module 07 / Step 3: supervision rules", () => {
         mail.mockRestore();
         if (before === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = before;
       }
+    });
+
+    it("REGRESSION: months that passed without a run of the job are made up for, each once, and not further back than a year", async () => {
+      const c = await newClinician("Passed over", longServing);
+      await add(c, "2026-09-09", "attended");
+      const check = async (month: string, today: string) => {
+        await query(`DELETE FROM supervision_months_checked`);
+        await query(`INSERT INTO supervision_months_checked (month) VALUES ($1)`, [month]);
+        await run(today);
+        return (await months(c)).map((m: any) => m.month);
+      };
+      expect(await check("2026-07-01", "2026-11-05")).toEqual(["2026-08", "2026-10"]); // September had a session
+      expect((await run("2026-11-06")).marked).toBe(0);
+      expect((await check("2024-01-01", "2026-11-05"))[0]).toBe("2025-11");
+      await query(`DELETE FROM supervision_months_checked`);
     });
 
     it.each([

@@ -35,17 +35,20 @@ const PDF = { filename: "original.pdf", contentType: "application/pdf" };
 const pdf = (text = "test document") => Buffer.from(`%PDF-1.4 ${text}`);
 const NOBODY = "00000000-0000-4000-8000-000000000000";
 const inDays = (offset: number) => new Date(Date.parse(ukDay()) + offset * 86_400_000).toISOString().slice(0, 10);
+/** What the audit log has of a text: how long it is and a hash, never the text. */
+const sealed = (text: string) => ({ characters: text.length, hash: expect.stringMatching(/^[0-9a-f]{16,}$/) });
 
 describe("Module 07 / Step 2: training API", () => {
   const tok: Record<string, string> = {};
   const uid: Record<string, string> = {};
   let own = "";    // the test clinician; ops_manager is their ops lead
   let other = "";  // someone else's
+  let calls = 0;
 
   const as = (role: string, method: Method, url: string) =>
-    // Each role calls from its own address, so that the request limit of one is not used up by the others.
+    // Every request comes from another address, so that the request limit does not stop the tests.
     request(app)[method](url.startsWith("/api") ? url : `${V1}${url}`)
-      .set("Authorization", `Bearer ${tok[role]}`).set("X-Forwarded-For", `10.0.7.${ROLES.indexOf(role) + 1}`);
+      .set("Authorization", `Bearer ${tok[role]}`).set("X-Forwarded-For", `10.7.${calls >> 8}.${calls++ & 255}`);
   const ok = async (sent: any, status = 200) => {
     const res = await sent;
     expect([res.status, res.status === status ? "" : res.body]).toEqual([status, ""]);
@@ -143,6 +146,8 @@ describe("Module 07 / Step 2: training API", () => {
       ["see the CPPE list",                  "get",    () => `/cppe`,                                           undefined, STATUS],
       ["see own staff's CPPE",               "get",    () => `/clinicians/${own}/cppe`,                         undefined, [...STATUS, "clinician"]],
       ["see others' CPPE",                   "get",    () => `/clinicians/${other}/cppe`,                       undefined, [...CONTENT, "workforce"]],
+      ["see the CPPE limits",                "get",    () => `/cppe/settings`,                                  undefined, STATUS],
+      ["change the CPPE limits",             "put",    () => `/cppe/settings`,                                  { maxDays: 28 }, MANAGERS],
       ["change CPPE",                        "put",    () => `/clinicians/${own}/cppe`,                         { enrolled: true }, MANAGERS],
       ["see the MHRA alerts",                "get",    () => `/mhra-alerts`,                                    undefined, [...CONTENT, "clinician"]],
       ["create an MHRA alert",               "post",   () => `/mhra-alerts`,                                    undefined, MANAGERS],
@@ -200,7 +205,7 @@ describe("Module 07 / Step 2: training API", () => {
 
     it("workforce sees the RAG status and nothing written about the session", async () => {
       const seen = await read(session._id, "workforce");
-      expect(Object.keys(seen).sort()).toEqual(["_id", "autoConfirmed", "calendarDay", "calendarFailed", "calendarStatus", "clinicianId", "clinicianName", "emptyMonth", "ragManual", "ragStatus", "scheduledDate", "status", "supervisorId", "supervisorName", "type"]);
+      expect(Object.keys(seen).sort()).toEqual(["_id", "autoConfirmed", "calendarDay", "calendarFailed", "calendarStatus", "clinicianId", "clinicianName", "emptyMonth", "ragManual", "ragStatus", "scheduledDate", "source", "status", "supervisorId", "supervisorName", "type"]);
       const lists = await Promise.all(["/supervisions", `/clinicians/${own}/supervisions`].map((url) => ok(as("workforce", "get", url))));
       expect(JSON.stringify([seen, lists])).not.toContain("SECRET");
     });
@@ -404,7 +409,9 @@ describe("Module 07 / Step 2: training API", () => {
       const { _id } = await newSession({ notes: "Wrong clinician" });
       await ok(as("super_admin", "delete", `/supervisions/${_id}`));
       expect(await row(_id)).toBeUndefined();
-      expect((await audits("DELETE_SUPERVISION", _id))[0].before).toMatchObject({ notes: "Wrong clinician" });
+      const [entry] = await audits("DELETE_SUPERVISION", _id);
+      expect(entry.before).toMatchObject({ notes: sealed("Wrong clinician"), scheduledDate: inDays(-10) });
+      expect(JSON.stringify(entry)).not.toContain("Wrong clinician");
       const kept = await newSession({ type: "remote" });
       await addOriginal(kept._id);
       expect((await as("super_admin", "delete", `/supervisions/${kept._id}`)).status).toBe(409);
@@ -432,6 +439,80 @@ describe("Module 07 / Step 2: training API", () => {
 
       await ok(as("compliance_training", "patch", `/supervisions/${missed._id}/status`).send({ status: "attended" })); // marked by mistake
       expect((await log("director")).map((e: any) => e.sessionId)).not.toContain(missed._id);
+    });
+
+    it("REGRESSION: what is locked or is evidence is not deleted with its session, by a super_admin or in the database", async () => {
+      const remove = (id: string) => as("super_admin", "delete", `/supervisions/${id}`);
+      const form = (id: string, method: Method, body: any = {}) => as("compliance_training", method, `/supervisions/${id}/form`).send(body);
+
+      const reflected = await newSession({ type: "remote" });
+      await ok(as("clinician", "put", `/supervisions/${reflected._id}/reflection`).send({ text: "Handed in", submit: true }));
+      const withCases = await newSession();
+      await ok(form(withCases._id, "post"), 201);
+      await ok(form(withCases._id, "put", { clinicalCases: "Case" }));
+      for (const [s, why] of [[reflected, "submitted reflection"], [withCases, "supervision form"]] as const) {
+        const res = await remove(s._id);
+        expect([res.status, res.body.message]).toEqual([409, expect.stringContaining(why)]);
+        await expect(query(`DELETE FROM supervisions WHERE id = $1`, [s._id])).rejects.toThrow("is locked");
+        expect(await row(s._id)).toBeTruthy();
+      }
+      const missed = await newSession({ status: "missed", statusReason: "Did not join" });
+      expect((await remove(missed._id)).status).toBe(409);
+      expect((await query(`SELECT 1 FROM supervision_missed_log WHERE supervision_id = $1`, [missed._id])).rows).toHaveLength(1);
+
+      const emptyForm = await newSession();
+      await ok(form(emptyForm._id, "post"), 201);
+      const draft = await newSession({ type: "remote" });
+      await ok(as("clinician", "put", `/supervisions/${draft._id}/reflection`).send({ text: "A draft" }));
+      for (const s of [emptyForm, draft]) await ok(remove(s._id));
+    });
+
+    it("REGRESSION: a session that is still to come cannot be attended or missed, on any way in", async () => {
+      for (const body of [{ status: "attended" }, { status: "missed", statusReason: "Test" }]) {
+        expect((await as("compliance_training", "post", `/clinicians/${own}/supervisions`).send({ scheduledDate: inDays(1), type: "monthly", ...body })).status).toBe(409);
+        const next = await newSession({ scheduledDate: inDays(1) });
+        expect((await as("compliance_training", "patch", `/supervisions/${next._id}/status`).send(body)).status).toBe(409);
+        expect(await row(next._id)).toMatchObject({ status: "booked", rag_status: "amber" });
+        const today = await newSession({ scheduledDate: inDays(0), ...body });
+        expect(today.status).toBe(body.status);
+        expect((await as("compliance_training", "put", `/supervisions/${today._id}`).send({ scheduledDate: inDays(1) })).status).toBe(409);
+      }
+      const cancelled = await newSession({ scheduledDate: inDays(1), status: "cancelled", statusReason: "Away" });
+      expect(cancelled).toMatchObject({ status: "cancelled", ragStatus: null });
+    });
+
+    it("REGRESSION: a past session added without a status counts as attended and says that nobody confirmed it", async () => {
+      const assumed = await newSession();
+      expect(assumed).toMatchObject({ status: "attended", ragStatus: "green", autoConfirmed: true });
+      expect((await newSession({ status: "attended" })).autoConfirmed).toBe(false);
+      const { session } = await ok(as("compliance_training", "patch", `/supervisions/${assumed._id}/status`).send({ status: "attended" }));
+      expect(session.autoConfirmed).toBe(false);
+    });
+
+    it("REGRESSION: another status leaves a colour that was set by hand, unless it is taken away on purpose, which is audited", async () => {
+      const { _id } = await newSession();
+      await ok(as("workforce", "patch", `/supervisions/${_id}/rag`).send({ ragStatus: "red", reason: "Left after 5 minutes" }));
+      const mark = async (body: any) => (await ok(as("compliance_training", "patch", `/supervisions/${_id}/status`).send(body))).session;
+      expect(await mark({ status: "missed", statusReason: "Left early" })).toMatchObject({ status: "missed", ragStatus: "red", ragManual: true });
+      expect(await mark({ status: "attended" })).toMatchObject({ status: "attended", ragStatus: "red", ragManual: true });
+      expect(await audits("MANUAL_OVERRIDE", _id)).toHaveLength(1);
+      expect(await mark({ status: "attended", resetRag: true })).toMatchObject({ status: "attended", ragStatus: "green", ragManual: false });
+      expect((await audits("MANUAL_OVERRIDE", _id))[0]).toMatchObject({ userId: uid.compliance_training, before: { ragStatus: "red", ragManual: true }, after: { ragStatus: "green", ragManual: false } });
+    });
+
+    it("REGRESSION: a period of the missed log ends today, and a rebooking is a later session that is booked or was held", async () => {
+      const ahead = await newSession({ scheduledDate: inDays(5), status: "cancelled", statusReason: "Away" });
+      const log = async (filter: string) => (await ok(as("director", "get", `/missed-log?${filter}`))).entries.map((e: any) => e.sessionId);
+      for (const period of ["3m", "ytd"]) expect([period, (await log(`period=${period}`)).includes(ahead._id)]).toEqual([period, false]);
+      for (const filter of [`clinician=${own}`, `month=${inDays(5).slice(0, 7)}`]) expect(await log(filter)).toContain(ahead._id);
+
+      const missed = await newSession({ scheduledDate: inDays(-6), status: "missed", statusReason: "Test" });
+      const link = (rebookedSessionId: string) => as("compliance_training", "put", `/missed-log/${missed._id}/rebooking`).send({ rebookedSessionId });
+      const earlier = await newSession({ scheduledDate: inDays(-7), status: "attended" });
+      const alsoMissed = await newSession({ scheduledDate: inDays(-2), status: "missed", statusReason: "Test" });
+      expect((await link(earlier._id)).body.message).toContain("earlier");
+      expect((await link(alsoMissed._id)).body.message).toContain("booked or attended");
+      for (const good of [await newSession({ scheduledDate: inDays(-6), status: "attended" }), await newSession({ scheduledDate: inDays(3) })]) await ok(link(good._id));
     });
 
     it("the views of the missed log start on the right day; the year starts on 1 December", () => {
@@ -551,13 +632,38 @@ describe("Module 07 / Step 2: training API", () => {
       expect((await ok(as("director", "get", formUrl(first)))).form).toMatchObject({ clinicalCases: "SECRET-CASE", answers: { wellbeing: "Good", hours: 30 } });
       expect((await openings(first._id)).map((o: any) => [o.user_id, o.item])).toEqual([[uid.director, "form"]]);
       const [entry] = await audits("UPDATE_SUPERVISION_FORM", first._id);
-      expect(entry.after).toMatchObject({ clinicalCases: "(11 characters)", content: { answers: { hours: 30 } } });
-      expect(JSON.stringify(entry)).not.toContain("SECRET-CASE");
+      expect(entry.after).toMatchObject({ clinicalCases: sealed("SECRET-CASE") });
+      expect(JSON.stringify(entry)).not.toMatch(/SECRET-CASE|Good/);
+      const [created] = await audits("CREATE_SUPERVISION_FORM", first._id);
+      expect(JSON.stringify(created)).not.toMatch(/2099999|Own Clinician","/); // REGRESSION: not the GPhC number, nor the details around it
       expect((await as("super_admin", "delete", `/competencies/${competency._id}`)).status).toBe(409); // in use
 
       const remote = await newSession({ type: "remote" });
       expect((await as("compliance_training", "post", formUrl(remote)).send({})).status).toBe(409);
       expect((await as("compliance_training", "put", `/supervisions/${first._id}`).send({ type: "remote" })).status).toBe(409);
+    });
+
+    it("REGRESSION rule 10: only what was achieved in an earlier session becomes reviewed, also when nobody said which session it was", async () => {
+      const c = (await (Clinician as any).create({ fullName: "Rule 10", supervisor: uid.compliance_training, status: "active" }))._id;
+      const [early, late] = [await newSession({ scheduledDate: inDays(-40) }, c), await newSession({ scheduledDate: inDays(-10) }, c)];
+      const make = async (name: string, dateDemonstrated: string) => {
+        const { competency } = await ok(as("compliance_training", "post", "/competencies").send({ name }), 201);
+        await ok(as("compliance_training", "put", `/clinicians/${c}/competencies/${competency._id}`).send({ status: "achieved_this_session", dateDemonstrated }));
+        return competency._id;
+      };
+      const [inEarly, inLate, between] = [await make("Rule 10 early", inDays(-40)), await make("Rule 10 late", inDays(-10)), await make("Rule 10 between", inDays(-20))];
+      const seen = async () => {
+        const { competencies } = await ok(as("director", "get", `/clinicians/${c}/competencies`));
+        return [inEarly, inLate, between].map((id) => competencies.find((k: any) => k.competencyId === id)).map((k: any) => [k.status, k.sessionId]);
+      };
+      expect(await seen()).toEqual([["achieved_this_session", early._id], ["achieved_this_session", late._id], ["achieved_this_session", null]]);
+      // The form of the later session first: what was achieved in that very session stays.
+      await ok(as("compliance_training", "post", `/supervisions/${late._id}/form`).send({}), 201);
+      const after = [["reviewed_previously", early._id], ["achieved_this_session", late._id], ["reviewed_previously", null]];
+      expect(await seen()).toEqual(after);
+      // A form for the earlier session, made afterwards, does not touch what came later.
+      await ok(as("compliance_training", "post", `/supervisions/${early._id}/form`).send({}), 201);
+      expect(await seen()).toEqual(after);
     });
 
     it("the master list has no doubles, and an unused entry can be deleted", async () => {
@@ -586,7 +692,8 @@ describe("Module 07 / Step 2: training API", () => {
       expect((await answer({ answers })).status).toBe(409);
       expect((await ok(as("compliance_training", "post", `${url}/review`).send({}))).frameworkRequest.reviewedBy).toBe(uid.compliance_training);
       expect((await as("compliance_training", "post", `${url}/review`).send({})).status).toBe(409);
-      expect((await audits("SUBMIT_COMPETENCY_FRAMEWORK", frameworkRequest._id))[0]).toMatchObject({ before: { submittedAt: null }, after: { answers } });
+      expect((await audits("SUBMIT_COMPETENCY_FRAMEWORK", frameworkRequest._id))[0]).toMatchObject({ before: { submittedAt: null }, after: { answers: { characters: expect.any(Number), hash: expect.any(String) } } });
+      expect(JSON.stringify(await audits("SUBMIT_COMPETENCY_FRAMEWORK", frameworkRequest._id))).not.toContain("Confident");
     });
   });
 
@@ -610,10 +717,16 @@ describe("Module 07 / Step 2: training API", () => {
       expect(await seen("clinician")).toMatchObject({ acknowledgedAt, title: "Recall of batch 7" });
       expect(await seen("clinician")).not.toHaveProperty("acknowledgedPct");
 
-      await query(`DELETE FROM mhra_acknowledgements WHERE alert_id = $1 AND clinician_id = $2`, [alert._id, own]); // not sent to them
-      for (const path of ["acknowledge", "file-link"]) expect((await as("clinician", "post", `${url}/${path}`).send({})).status).toBe(404);
-      await ok(as("super_admin", "delete", url));
-      expect((await audits("DELETE_MHRA_ALERT", alert._id))[0].before.acknowledgements).toHaveLength(ids.length - 1);
+      // REGRESSION: that acknowledgement is evidence, so the alert and the clinician's line in it stay.
+      expect((await as("super_admin", "delete", url)).body.message).toContain("1 clinician has acknowledged");
+      await expect(query(`DELETE FROM mhra_alerts WHERE id = $1`, [alert._id])).rejects.toThrow("is locked");
+      expect(await seen("clinician")).toMatchObject({ acknowledgedAt });
+
+      const { alert: wrong } = await ok(as("compliance_training", "post", "/mhra-alerts").field("title", "Sent by mistake").field("alertDate", "2026-12-20").attach("file", pdf("mhra"), PDF), 201);
+      await query(`DELETE FROM mhra_acknowledgements WHERE alert_id = $1 AND clinician_id = $2`, [wrong._id, own]); // not sent to them
+      for (const path of ["acknowledge", "file-link"]) expect((await as("clinician", "post", `/mhra-alerts/${wrong._id}/${path}`).send({})).status).toBe(404);
+      await ok(as("super_admin", "delete", `/mhra-alerts/${wrong._id}`));
+      expect((await audits("DELETE_MHRA_ALERT", wrong._id))[0].before.acknowledgements).toHaveLength(ids.length - 1);
       expect((await as("compliance_training", "post", "/mhra-alerts").field("title", "No document").field("alertDate", "2026-12-20")).status).toBe(400);
     });
 
@@ -635,11 +748,11 @@ describe("Module 07 / Step 2: training API", () => {
 
   describe("the audit entry has the values before and after (AUTH 09, TRN 16)", () => {
     it("a session's own status is not written over by the outcome of the request", async () => {
-      const { _id } = await newSession({ scheduledDate: inDays(3) });
+      const { _id } = await newSession({ scheduledDate: inDays(0) });
       expect((await audits("CREATE_SUPERVISION", _id))[0]).toMatchObject({ entity: "Supervision", userId: uid.compliance_training, after: { status: "booked", ragStatus: "amber" } });
       await ok(as("compliance_training", "patch", `/supervisions/${_id}/status`).send({ status: "missed", statusReason: "Did not join" }));
       expect((await audits("SET_SUPERVISION_STATUS", _id))[0]).toMatchObject({
-        before: { status: "booked", ragStatus: "amber", statusReason: null, scheduledDate: inDays(3) },
+        before: { status: "booked", ragStatus: "amber", statusReason: null, scheduledDate: inDays(0) },
         after: { status: "missed", ragStatus: "red", statusReason: "Did not join", clinician_id: own },
       });
     });
@@ -653,15 +766,21 @@ describe("Module 07 / Step 2: training API", () => {
       })]);
     });
 
-    it("a draft reflection stays out of the audit log, and the submitted text is in it", async () => {
-      const { _id } = await newSession({ type: "remote" });
+    it("REGRESSION: no note, reflection or action item is in the audit log or in a personal data export of it, draft or submitted", async () => {
+      const { _id } = await newSession({ type: "remote", notes: "PRIVATE-NOTE 1", actionItems: [{ text: "PRIVATE-ITEM" }] });
       await ok(as("clinician", "put", `/supervisions/${_id}/reflection`).send({ text: "PRIVATE-DRAFT" }));
-      await ok(as("compliance_training", "put", `/supervisions/${_id}`).send({ notes: "N" }));
-      await ok(as("clinician", "put", `/supervisions/${_id}/reflection`).send({ text: "Handed in", submit: true }));
+      await ok(as("compliance_training", "put", `/supervisions/${_id}`).send({ notes: "PRIVATE-NOTE 2" }));
+      await ok(as("clinician", "put", `/supervisions/${_id}/reflection`).send({ text: "PRIVATE-TEXT", submit: true }));
       const entries = await prisma.auditLog.findMany({ where: { entityId: _id } }) as any[];
       expect(entries.map((e) => e.action).sort()).toEqual(["CREATE_SUPERVISION", "SAVE_REFLECTION_DRAFT", "SUBMIT_REFLECTION", "UPDATE_SUPERVISION"]);
-      expect(JSON.stringify(entries)).not.toContain("PRIVATE-DRAFT");
-      expect((await audits("SUBMIT_REFLECTION", _id))[0]).toMatchObject({ before: { reflectionStatus: "in_progress" }, after: { reflectionStatus: "completed", reflectionText: "Handed in" } });
+      expect(JSON.stringify(entries)).not.toContain("PRIVATE-");
+      expect((await audits("SUBMIT_REFLECTION", _id))[0]).toMatchObject({ before: { reflectionStatus: "in_progress" }, after: { reflectionStatus: "completed", reflectionText: sealed("PRIVATE-TEXT") } });
+      const [{ before, after }] = await audits("UPDATE_SUPERVISION", _id);
+      expect([before.notes, after.notes]).toEqual([sealed("PRIVATE-NOTE 1"), sealed("PRIVATE-NOTE 2")]);
+      expect(before.notes.hash).not.toBe(after.notes.hash); // so a change can be seen
+      // The export of the supervisor has what they did, and not what is in the clinician's session.
+      const exported = await ok(as("super_admin", "get", `/api/auth/users/${uid.compliance_training}/export`));
+      expect(JSON.stringify(exported)).not.toContain("PRIVATE-");
     });
 
     it("CPPE and documents, without the place a file is stored", async () => {

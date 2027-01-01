@@ -14,8 +14,9 @@ import {
 } from "../lib/supervisions.js";
 import { confirmPastSessions, markOverdueReflections, recordEmptyMonths, supervisionTracker } from "../lib/supervisionStatus.js";
 import { calendarSyncStatus } from "../lib/supervisionCalendar.js";
-import { DAILY_NOTICES, sendAtOnce, sendTrainingNotices } from "../lib/trainingNotices.js";
+import { DAILY_NOTICES, sendTrainingNotices, type TrainingEvent } from "../lib/trainingNotices.js";
 import { leaveModule } from "../lib/leaveModule.js";
+import { circulateToStarters } from "../lib/mhraAlerts.js";
 import { syncCalendars } from "../integrations/microsoft/microsoft.sync.js";
 import { ABSENCE_NOTICE_HOUR, TRAINING_JOB_HOUR } from "../config/trainingConfig.js";
 import { safeEqualSecret } from "../lib/safeEqualSecret.js";
@@ -55,7 +56,8 @@ async function checkSupervisor(supervisorId: string): Promise<void> {
 /** GET /supervision-tracker: each clinician's colour, the last and the next session (TRN 01), and the state of the calendar sync (TRN 02). */
 export const getTracker = handle(async (req, res) => {
   const [clinicians, calendarSync] = await Promise.all([supervisionTracker(userOf(req)), calendarSyncStatus()]);
-  res.json({ clinicians, total: clinicians.length, calendarSync });
+  // The colours are those of this month.
+  res.json({ clinicians, total: clinicians.length, month: ukDay().slice(0, 7), calendarSync });
 });
 
 /**
@@ -79,6 +81,7 @@ export const dailyTrainingJob = job(TRAINING_JOB_HOUR, async (req, now) => ({
   autoConfirmed: await confirmPastSessions(req, ukDay(now)),
   emptyMonths: await recordEmptyMonths(req, ukDay(now)),
   reflectionsOverdue: await markOverdueReflections(req, ukDay(now)),
+  alertsToStarters: await circulateToStarters(req, ukDay(now)),
   notices: await sendTrainingNotices(now, DAILY_NOTICES),
 }));
 
@@ -92,10 +95,16 @@ export const absenceNoticeJob = job(ABSENCE_NOTICE_HOUR, async (_req, now) => ({
   notices: await sendTrainingNotices(now, ["absence_meeting"]),
 }));
 
-/** Every 30 minutes (TRN 02): the calendars are read. When one cannot be, Compliance and Training is told at once, one time for each failure. */
-export const calendarSyncJob = job(0, async (_req, now) => {
-  const sync = await syncCalendars(now);
-  return { ...sync, notices: sync.failed ? await sendAtOnce("calendar_sync_failed") : null };
+/**
+ * Every 30 minutes (TRN 02): the calendars are read, and then the bookings whose day has gone by are marked, so they do not
+ * wait for 06:00. When a calendar cannot be read, Compliance and Training is told at once, one time for each failure. From
+ * 07:00 on it also sends what rule 20 still owes: an email that was not finished, or a meeting that is new.
+ */
+export const calendarSyncJob = job(0, async (req, now) => {
+  const sync = await syncCalendars(now, undefined, req);
+  const autoConfirmed = await confirmPastSessions(req, ukDay(now));
+  const due: TrainingEvent[] = [...(sync.failed ? ["calendar_sync_failed" as const] : []), ...(ukHour(now) >= ABSENCE_NOTICE_HOUR ? ["absence_meeting" as const] : [])];
+  return { ...sync, autoConfirmed, notices: due.length ? (await sendTrainingNotices(now, due)).sent : null };
 });
 
 /** GET /supervisions */
@@ -116,6 +125,11 @@ export const getSession = handle(async (req, res) => {
   res.json({ session: view });
 });
 
+/** A session that is still to come can be booked or cancelled. Whether it was attended or missed is known from its day on. */
+function notInTheFuture(status: string, scheduledDate: string | null): void {
+  if (["attended", "missed"].includes(status) && scheduledDate && scheduledDate > ukDay()) throw refusal(409, `This session is on ${scheduledDate}, so it cannot be ${status} yet`);
+}
+
 /** POST /clinicians/:id/supervisions. The colour follows the status; another colour is a manual change, with a reason. */
 export const createSession = handle(async (req, res) => {
   const clinicianId = String(req.params.id);
@@ -125,14 +139,17 @@ export const createSession = handle(async (req, res) => {
   await checkSupervisor(supervisorId);
   await ensureClinicianRow(clinicianId);
   const status = req.body.status ?? (scheduledDate >= ukDay() ? "booked" : "attended");
+  notInTheFuture(status, scheduledDate);
+  // Nobody said that a past session was attended. It counts as that, like a booking that went by, with the same marker.
+  const assumed = !req.body.status && status === "attended";
   const row = await insertOne("supervisions", {
     clinician_id: clinicianId, supervisor_id: supervisorId, scheduled_date: scheduledDate, type,
-    status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status],
+    status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status], auto_confirmed_at: assumed ? now() : null,
     notes: notes ?? "", legacy_fields: JSON.stringify(actionItems ? { actionItems } : {}),
     reflection_status: REFLECTION_TYPES.includes(type) ? "pending" : null,
     created_by: userIdOf(userOf(req)),
   });
-  await auditSession(req, "CREATE_SUPERVISION", `Supervision of ${clinician.fullName} on ${scheduledDate} added as ${status}`, { after: row });
+  await auditSession(req, "CREATE_SUPERVISION", `Supervision of ${clinician.fullName} on ${scheduledDate} added as ${status}${assumed ? ", which nobody has confirmed" : ""}`, { after: row });
   res.status(201).json({ session: (await sessionReply(req, row.id)).view });
 });
 
@@ -150,6 +167,7 @@ export const updateSession = handle(async (req, res) => {
     && !session.reflection_submitted_at && !session.reflection_text && !session.reflection_doc_name;
   // The system marked it because its day had gone by. On a day still to come it is a booking again.
   const bookedAgain = session.auto_confirmed && scheduledDate >= ukDay();
+  if (scheduledDate && !bookedAgain) notInTheFuture(session.status, scheduledDate);
   const changed = await changeOne({
     table: "supervisions", where: "t.id = $1", params: [sessionId],
     set: {
@@ -161,6 +179,8 @@ export const updateSession = handle(async (req, res) => {
       // The clinician can already open an original that is there, so their 7 days start now.
       ...(asksForReflection && !session.reflection_status && { reflection_status: "pending", ...(session.has_original && { reflection_shared_on: ukDay() }) }),
       ...(unasked && { reflection_status: null, reflection_shared_on: null }),
+      // Theirs from now on: the calendar does not cancel it, and it counts as attended once its day has gone by.
+      ...((scheduledDate || type || supervisorId) && { source: "person" }),
       updated_at: now(),
     },
     merge: actionItems ? { legacy_fields: { actionItems } } : {},
@@ -170,19 +190,35 @@ export const updateSession = handle(async (req, res) => {
   res.json({ session: (await sessionReply(req, sessionId)).view });
 });
 
-/** PATCH /supervisions/:sessionId/status. A trigger in the database writes the missed log entry (TRN 08). */
+/**
+ * PATCH /supervisions/:sessionId/status. A trigger in the database writes the missed log entry (TRN 08). A colour a person
+ * chose stays (TRN 01), unless the request says `resetRag`: then the colour follows the status again, which is audited as
+ * the manual change it is. The colour of an entry from before Module 07 was not such a choice, so it is replaced.
+ */
 export const setSessionStatus = handle(async (req, res) => {
   const sessionId = String(req.params.sessionId);
   const session = await sessionFor(req, sessionId);
-  const { status, statusReason } = req.body;
+  const { status, statusReason, resetRag } = req.body;
   if (!["missed", "cancelled"].includes(status)) mustBeSession(session);
   if (!session.empty_month && (!session.scheduled_date || !session.type)) throw refusal(409, "This older entry has no date or type yet: add them first");
+  notInTheFuture(status, session.scheduled_date);
+  const chosen = session.rag_manual && session.status !== null;
   const changed = await changeOne({
     table: "supervisions", where: "t.id = $1", params: [sessionId],
-    set: { status, status_reason: statusReason ?? null, rag_status: RAG_OF_STATUS[status], rag_manual: false, auto_confirmed_at: null, updated_at: now() },
+    set: {
+      status, status_reason: statusReason ?? null, auto_confirmed_at: null, source: "person", updated_at: now(),
+      ...(!(chosen && !resetRag) && { rag_status: RAG_OF_STATUS[status], rag_manual: false }),
+    },
   });
   if (!changed) throw refusal(404, "Session not found");
-  await auditSession(req, "SET_SUPERVISION_STATUS", `Supervision marked ${status}${statusReason ? `: ${statusReason}` : ""}`, changed);
+  await auditSession(req, "SET_SUPERVISION_STATUS",
+    `Supervision marked ${status}${statusReason ? `: ${statusReason}` : ""}${chosen && !resetRag ? "; the colour set by hand stays" : ""}`, changed);
+  if (chosen && resetRag) {
+    await logManualOverride({
+      resource: "Supervision", resourceId: sessionId, reason: "The colour set by hand was taken away; it follows the status again", req: req as any,
+      before: { ragStatus: changed.before.rag_status, ragManual: true }, after: { ragStatus: changed.after.rag_status, ragManual: false, clinicianId: changed.after.clinician_id },
+    });
+  }
   res.json({ session: (await sessionReply(req, sessionId)).view });
 });
 
@@ -192,7 +228,7 @@ export const setSessionRag = handle(async (req, res) => {
   await sessionFor(req, sessionId);
   const { ragStatus, reason } = req.body;
   const changed = await changeOne({
-    table: "supervisions", where: "t.id = $1", params: [sessionId], set: { rag_status: ragStatus, rag_manual: true, updated_at: now() },
+    table: "supervisions", where: "t.id = $1", params: [sessionId], set: { rag_status: ragStatus, rag_manual: true, source: "person", updated_at: now() },
   });
   if (!changed) throw refusal(404, "Session not found");
   const { before, after } = changed;
@@ -205,11 +241,21 @@ export const setSessionRag = handle(async (req, res) => {
   res.json({ session: (await sessionReply(req, sessionId)).view });
 });
 
-/** DELETE /supervisions/:sessionId. A session with an original stays: a locked original is never deleted (TRN 16). */
+/**
+ * DELETE /supervisions/:sessionId, for an entry made by mistake. What is locked or is evidence stays, for a super_admin too
+ * (TRN 16): an original, a submitted reflection, a form with something in it, and an entry of the missed and cancelled log.
+ * The database refuses the first three as well.
+ */
 export const deleteSession = handle(async (req, res) => {
   const sessionId = String(req.params.sessionId);
   const session = await sessionFor(req, sessionId);
   if (session.empty_month) throw refusal(409, "The daily job would mark this month again. Mark it cancelled with the reason instead");
+  if (session.reflection_status === "completed") throw refusal(409, "This session has a submitted reflection, which is locked, and cannot be deleted");
+  const form = await readOne("supervision_forms", "t.supervision_id = $1", [sessionId]);
+  if (form && (form.completed_at || text(form.clinical_cases) || Object.keys(form.content.answers ?? {}).length)) throw refusal(409, "This session has a supervision form and cannot be deleted");
+  if (["missed", "cancelled"].includes(session.status)) throw refusal(409, `This session is in the log as ${session.status}. If that is wrong, mark it as booked or attended first`);
+  // Its meeting can still be in the calendar: the next sync must not book it again.
+  await query(`UPDATE calendar_meetings SET dismissed_at = now() WHERE supervision_id = $1`, [sessionId]);
   const row = await unless(REFERRED_TO, 409, "This session has a locked original document and cannot be deleted", deleteOne("supervisions", sessionId));
   if (!row) throw refusal(404, "Session not found");
   await removeFile(row.reflection_storage_path);
@@ -268,8 +314,8 @@ export function periodStart(period: string, today: string): string {
 }
 
 /**
- * GET /missed-log. An entry counts while its session is missed or cancelled; one cancelled ahead of its date is in every
- * view. A month without a session is in it with `emptyMonth` and no date.
+ * GET /missed-log. An entry counts while its session is missed or cancelled. A period ends today; a session that was
+ * cancelled ahead of its date is in the month it was planned for, and in the list without a period. A month without a session is in it with `emptyMonth` and no date.
  */
 export const getMissedLog = handle(async (req, res) => {
   const { period, month, clinician } = req.query as Record<string, string | undefined>;
@@ -286,16 +332,16 @@ export const getMissedLog = handle(async (req, res) => {
        LEFT JOIN users u ON u.id = s.supervisor_id
        LEFT JOIN supervisions n ON n.id = m.rebooked_supervision_id
       WHERE ${STANDS}
-        AND ($1::date IS NULL OR ${DAY} >= $1::date)
+        AND ($1::date IS NULL OR ${DAY} BETWEEN $1::date AND $5::date)
         AND ($2::text IS NULL OR to_char(${DAY}, 'YYYY-MM') = $2)
         AND ($3::uuid IS NULL OR s.clinician_id = $3::uuid)
         AND ($4::text IS NULL OR ${OPS_LEAD} = $4)
       ORDER BY ${DAY} DESC, s.id`,
-    [period ? periodStart(period, ukDay()) : null, month ?? null, clinician ?? null, roleOf(user) === "ops_manager" ? userIdOf(user) : null]);
+    [period ? periodStart(period, ukDay()) : null, month ?? null, clinician ?? null, roleOf(user) === "ops_manager" ? userIdOf(user) : null, ukDay()]);
   res.json({ entries: rows, total: rows.length });
 });
 
-/** PUT /missed-log/:sessionId/rebooking: links the new session, or takes the link away. */
+/** PUT /missed-log/:sessionId/rebooking: links the new session, or takes the link away. It is a session that takes the place of this one, so not an earlier one and not one that was not held either. */
 export const setRebooking = handle(async (req, res) => {
   const sessionId = String(req.params.sessionId);
   const { rebookedSessionId } = req.body;
@@ -304,6 +350,8 @@ export const setRebooking = handle(async (req, res) => {
   if (rebookedSessionId) {
     const next = rebookedSessionId === sessionId ? null : await readOne("supervisions", "t.id = $1 AND t.clinician_id = $2", [rebookedSessionId, session.clinician_id]);
     if (!next || next.empty_month) throw refusal(400, "The new session must be another session of the same clinician");
+    if (!["booked", "attended"].includes(next.status)) throw refusal(400, "The new session must be booked or attended");
+    if (next.scheduled_date < (session.scheduled_date ?? session.empty_month)) throw refusal(400, "The new session must not be earlier than the one it replaces");
   }
   const changed = await changeOne({
     table: "supervision_missed_log", key: ["supervision_id"], where: "t.supervision_id = $1", params: [sessionId],
