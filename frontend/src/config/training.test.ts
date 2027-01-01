@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  TRAINING_PAGES, calendarNote, cppeDays, cppeFlags, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel, statusesFor, trainingAccess,
+  TRAINING_PAGES, calendarNote, cppeDays, cppeFlags, olderEntriesText, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel, statusesFor, trainingAccess,
 } from "./training";
 import { sidebarConfig } from "../data/sidebarConfig";
 import { fmtDate } from "../lib/formatters";
@@ -61,18 +61,25 @@ describe("Module 07: who may do what on the screens (section 4)", () => {
     expect(cppeFlags({ status: "enrolled", startDate: "2026-01-01", overLimit: null, maxDays: 28 })).toEqual([]);
     expect(cppeFlags({ status: "enrolled", startDate: null, overLimit: true, maxDays: 28, courseEnded: true, noDatesSince: "2026-12-01" }))
       .toEqual(["No start date", "More than 28 days", "Course time is over", "No CPPE date for more than a month"]);
+    expect(cppeFlags({ status: "enrolled", startDate: "2026-01-01", daysBeforeMissing: true })).toEqual(["Days used before they were counted here are not entered"]);
   });
 
   it("an older entry is not given a type or an attendance it never had", () => {
-    expect([sessionTypeLabel(null), sessionStatusLabel(null)]).toEqual(["Type not recorded", "Older entry"]);
+    expect([sessionTypeLabel(null), sessionStatusLabel(null)]).toEqual(["Type not recorded", "Older entry, attendance not recorded"]);
+    expect(olderEntriesText({ count: 2, last: "2026-09-05" })).toBe(`2 older entries from before the tracker, without a status. The last is of ${fmtDate("2026-09-05")}`);
+    expect(olderEntriesText({ count: 1, last: null })).toBe("1 older entry from before the tracker, without a status");
     expect([sessionTypeLabel("remote"), sessionStatusLabel("missed")]).toEqual(["Remote", "Missed"]);
   });
 
   it("a month without a session is named by its month, and cannot be marked as booked or attended", () => {
     expect(["2026-11", "2027-01"].map((emptyMonth) => sessionTitle({ emptyMonth, scheduledDate: null }))).toEqual(["November 2026", "January 2027"]);
     expect(sessionTitle({ emptyMonth: null, scheduledDate: "2026-11-05" })).toBe(fmtDate("2026-11-05"));
-    expect(statusesFor({ emptyMonth: "2026-11" }).map(([key]) => key)).toEqual(["missed", "cancelled"]);
-    expect(statusesFor({ emptyMonth: null }).map(([key]) => key)).toEqual(["booked", "attended", "missed", "cancelled"]);
+    expect(statusesFor({ emptyMonth: "2026-11" }, "2026-12-09").map(([key]) => key)).toEqual(["missed", "cancelled"]);
+    for (const scheduledDate of ["2026-12-08", "2026-12-09"]) expect(statusesFor({ scheduledDate }, "2026-12-09").map(([key]) => key)).toEqual(["booked", "attended", "missed", "cancelled"]);
+  });
+
+  it("a session that is still to come cannot be marked as attended or missed", () => {
+    expect(statusesFor({ scheduledDate: "2026-12-10" }, "2026-12-09").map(([key]) => key)).toEqual(["booked", "cancelled"]);
   });
 
   it("a refusal says which field is wrong", () => {

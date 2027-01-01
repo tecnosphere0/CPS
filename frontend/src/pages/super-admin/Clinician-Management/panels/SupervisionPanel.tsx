@@ -13,7 +13,7 @@ import SessionChoiceModal, { type SessionChoice } from "../../../../components/t
 import { attempt, Flag, Rag } from "../../../../components/training/parts";
 import { useConfirm } from "../../../../contexts/ConfirmContext";
 import {
-  SESSION_TYPES, calendarContradicts, calendarNote, reflectionLabel, refusalText, sessionPath, sessionStatusLabel, sessionTitle, sessionTypeLabel, trainingAccess,
+  FROM_CALENDAR, SESSION_TYPES, calendarContradicts, calendarNote, reflectionLabel, refusalText, sessionPath, sessionStatusLabel, sessionTitle, sessionTypeLabel, trainingAccess,
 } from "../../../../config/training";
 
 interface ActionItem { text: string; dueDate?: string | null; done?: boolean }
@@ -109,7 +109,7 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
           {[["green", "bg-green-50 text-green-700 border-green-200"], ["amber", "bg-amber-50 text-amber-700 border-amber-200"], ["red", "bg-red-50 text-red-700 border-red-200"]].map(([rag, cls]) => (
             <div key={rag} className={`rounded-xl border p-3 text-center ${cls}`}>
               <p className="text-[10px] font-bold uppercase tracking-wider">{rag}</p>
-              <p className="text-2xl font-extrabold mt-0.5">{sessions.filter((s) => s.ragStatus === rag).length}</p>
+              <p className="text-2xl font-extrabold mt-0.5">{sessions.filter((s) => s.status && s.ragStatus === rag).length}</p>
             </div>
           ))}
         </div>
@@ -123,11 +123,11 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
             <li key={s._id} className="p-3 rounded-xl border border-slate-100">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
-                  <Rag status={s.ragStatus} autoConfirmed={s.autoConfirmed} />
+                  <Rag status={s.status ? s.ragStatus : null} autoConfirmed={s.autoConfirmed} />
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-800">{sessionTitle(s)}</p>
                     <p className="text-xs text-slate-500 mt-0.5 break-words">
-                      {[sessionTypeLabel(s.type), sessionStatusLabel(s.status), s.supervisorName && `Supervisor: ${s.supervisorName}`, s.ragManual && s.status && "RAG set by hand", s.calendarStatus === "in_calendar" && calendarNote(s)].filter(Boolean).join(" · ")}
+                      {[sessionTypeLabel(s.type), sessionStatusLabel(s.status), s.supervisorName && `Supervisor: ${s.supervisorName}`, s.status ? s.ragManual && "RAG set by hand" : s.ragStatus && `${s.ragStatus[0].toUpperCase()}${s.ragStatus.slice(1)} in the earlier log`, s.source === "calendar" && FROM_CALENDAR, s.calendarStatus === "in_calendar" && calendarNote(s)].filter(Boolean).join(" · ")}
                     </p>
                     {(s.calendarFailed || calendarContradicts(s)) && <Flag>{calendarNote(s)}</Flag>}
                     {(s.statusReason || reflectionLabel(s.reflectionStatus)) && (
@@ -187,7 +187,7 @@ export default function SupervisionPanel({ clinicianId, role, supervisorId = "" 
             <FormField label="Type" value={form.type} onChange={(type) => set({ type })} options={SESSION_TYPES} required />
           </div>
           <FormField label="Supervisor" value={form.supervisorId} onChange={(id) => set({ supervisorId: id })} options={supervisors.map((s): [string, string] => [s._id, s.name])} />
-          {!form._id && <p className="text-xs text-slate-500">A session from today on is saved as booked, an earlier one as attended. Use "Mark as" for a missed or cancelled one.</p>}
+          {!form._id && <p className="text-xs text-slate-500">A session from today on is saved as booked. An earlier one is saved as attended, not confirmed by a person: use "Confirm attended", or "Mark as" for a missed or cancelled one.</p>}
           <FormField label="Session notes" value={form.notes} onChange={(notes) => set({ notes })} textarea rows={4} />
 
           <div>

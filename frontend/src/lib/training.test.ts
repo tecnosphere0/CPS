@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { byCategory, countByMonth, countRag, logFilter, needsAttention, trackerRows, trainingToDo, ukToday } from "./training";
+import { byCategory, canReplace, countByMonth, countRag, logFilter, needsAttention, trackerRows, trainingToDo, ukToday } from "./training";
 
 const row = (values: object = {}) => ({ clinicianName: "Ann Lee", supervisorId: "s1", ragStatus: "green", toConfirm: 0, autoConfirmed: 0, unrecordedMeeting: null, calendarFailed: false, ...values });
 const all = { rag: "all", search: "", supervisor: "", attention: false };
+
+describe("rebooking a missed session (TRN 08)", () => {
+  const session = (values: object) => ({ _id: "new", status: "booked", scheduledDate: "2026-12-10", ...values });
+  it("only a session that is booked or was held, and is not earlier, can take its place", () => {
+    const entry = { sessionId: "missed", date: "2026-12-10", emptyMonth: null };
+    for (const good of [{}, { status: "attended" }, { scheduledDate: "2027-01-05" }]) expect([good, canReplace(session(good), entry)]).toEqual([good, true]);
+    for (const wrong of [{ _id: "missed" }, { status: "missed" }, { status: "cancelled" }, { status: null }, { scheduledDate: "2026-12-09" }, { scheduledDate: null }]) expect([wrong, canReplace(session(wrong), entry)]).toEqual([wrong, false]);
+    expect(canReplace(session({ scheduledDate: "2026-11-01" }), { sessionId: "missed", date: null, emptyMonth: "2026-11" })).toBe(true);
+  });
+});
 
 describe("the supervision tracker (TRN 01, TRN 02)", () => {
   it("counts each clinician once, and one without a status is not given a colour", () => {

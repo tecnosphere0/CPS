@@ -31,7 +31,7 @@ const Panel = ({ id, title, to, link, query, children }: { id: string; title: st
   </section>
 );
 
-const RAG_PARTS: [RagKey, string, string][] = [["green", "Green", "bg-green-600"], ["amber", "Amber", "bg-amber-500"], ["red", "Red", "bg-red-600"], ["none", "Nothing recorded", "bg-slate-300"]];
+const RAG_PARTS: [RagKey, string, string][] = [["green", "Green", "bg-green-600"], ["amber", "Amber", "bg-amber-500"], ["red", "Red", "bg-red-600"], ["none", "No session this month", "bg-slate-300"]];
 /** One bar for all clinicians, with the numbers in words next to the colours. */
 function RagOverview({ clinicians }: { clinicians: any[] }) {
   const counts = countRag(clinicians);
@@ -76,7 +76,7 @@ const TrainingDashboard: React.FC = () => {
         sub: `${summary.enrolled} enrolled${summary.behind && summary.notKnown ? `, ${summary.notKnown} not known` : ""}` })) },
     ]}>
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <Panel id="rag" title="Supervision status" to={TRAINING_PAGES.tracker.path} link="Tracker" query={tracker}><RagOverview clinicians={tracker.data?.clinicians ?? []} /></Panel>
+        <Panel id="rag" title="Supervision this month" to={TRAINING_PAGES.tracker.path} link="Tracker" query={tracker}><RagOverview clinicians={tracker.data?.clinicians ?? []} /></Panel>
         <Panel id="overdue" title="Overdue reflections" to={`${TRAINING_PAGES.remote.path}?reflection=overdue`} link={overdue.data && overdue.data.total > 5 ? `All ${overdue.data.total}` : "Remote supervision"} query={overdue}>
           {overdue.data?.sessions.length ? (
             <ul className="divide-y divide-slate-100">

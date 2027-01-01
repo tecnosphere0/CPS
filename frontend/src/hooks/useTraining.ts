@@ -18,6 +18,8 @@ export const useResources = () => useQuery({ queryKey: QK.TRAINING("resources"),
 export const useCppeList = (filter: Record<string, string> = {}) =>
   useQuery({ queryKey: QK.TRAINING("cppe", filter), queryFn: () => trainingService.cppe(filter), placeholderData: keepPreviousData });
 
+export const useCppeSettings = () => useQuery({ queryKey: QK.TRAINING("cppe-settings"), queryFn: () => trainingService.cppeSettings().then((r) => r.settings) });
+
 /** A change; the lists are read again after it, and with a clinician their sessions too. */
 export function useTrainingChange<T = void>(change: (input: T) => Promise<any>, clinicianId?: string) {
   const qc = useQueryClient();

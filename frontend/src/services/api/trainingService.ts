@@ -59,4 +59,6 @@ export const trainingService = {
 
   /* ── CPPE (TRN 10) ── */
   cppe: (filter: object = {}) => read<{ records: any[]; total: number; summary: any }>("/cppe", filter),
+  cppeSettings:     () => read<{ settings: { maxDays: number; courseMonths: number } }>("/cppe/settings"),
+  saveCppeSettings: (data: { maxDays: number; courseMonths: number }) => answer(apiClient.put(`${base}/cppe/settings`, data)),
 };

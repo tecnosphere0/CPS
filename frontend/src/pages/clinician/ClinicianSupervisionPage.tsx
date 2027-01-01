@@ -8,7 +8,7 @@ import SessionContent from "../../components/clinician/SessionContent";
 import { FileInput } from "../../components/training/parts";
 import { uploadProblem } from "../../lib/complianceDocuments";
 import { fmtDate } from "../../lib/formatters";
-import { NOT_CONFIRMED, RAG_COLOURS, reflectionLabel, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel } from "../../config/training";
+import { FROM_CALENDAR, NOT_CONFIRMED, RAG_COLOURS, reflectionLabel, refusalText, sessionStatusLabel, sessionTitle, sessionTypeLabel } from "../../config/training";
 
 const RAG_CLASS: Record<string, string> = {
   green: "bg-green-100 text-green-700",
@@ -68,7 +68,7 @@ function Session({ clinicianId, session }: { clinicianId: string; session: any }
       <p className="mt-2 text-sm text-slate-600">
         {[
           sessionTypeLabel(session.type), `Supervisor: ${session.supervisorName || "not recorded"}`,
-          colour && `RAG: ${colour}`, session.autoConfirmed && NOT_CONFIRMED, reflectionLabel(session.reflectionStatus),
+          colour && `RAG: ${colour}`, session.autoConfirmed && NOT_CONFIRMED, session.source === "calendar" && FROM_CALENDAR, reflectionLabel(session.reflectionStatus),
         ].filter(Boolean).join(" · ")}
       </p>
       <Button className="mt-3" size="sm" variant={toWrite && !open ? "primary" : "outline"} onClick={() => setOpen(!open)}>

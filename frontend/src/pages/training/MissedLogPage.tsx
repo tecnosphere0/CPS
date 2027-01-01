@@ -9,7 +9,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useClinicianSupervision } from "../../hooks/useClinicianSupervision";
 import { useMissedLog, useTrainingChange } from "../../hooks/useTraining";
 import { fmtDate } from "../../lib/formatters";
-import { countByMonth, LOG_VIEWS, logFilter } from "../../lib/training";
+import { canReplace, countByMonth, LOG_VIEWS, logFilter } from "../../lib/training";
 import { trainingService } from "../../services/api";
 import { Btn } from "../super-admin/Clinician-Management/panels/shared";
 
@@ -20,7 +20,7 @@ function Rebook({ entry, onClose }: { entry: any; onClose: () => void }) {
   const { data, error } = useClinicianSupervision(entry.clinicianId);
   const [chosen, setChosen] = useState<string>(entry.rebookedSessionId ?? "");
   const saveM = useTrainingChange((sessionId: string | null) => trainingService.setRebooking(entry.sessionId, sessionId));
-  const options = (data?.sessions ?? []).filter((s: any) => s._id !== entry.sessionId && s.scheduledDate)
+  const options = (data?.sessions ?? []).filter((s: any) => canReplace(s, entry))
     .map((s: any): [string, string] => [s._id, `${sessionTitle(s)}: ${sessionTypeLabel(s.type)}, ${sessionStatusLabel(s.status).toLowerCase()}`]);
   const save = async () => {
     if (await attempt(saveM.mutateAsync(chosen || null), chosen ? "Marked as rebooked" : "Marked as needs rebooking", "The change was not saved")) onClose();

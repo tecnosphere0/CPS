@@ -2,13 +2,16 @@
  * CppeDashboardPage.tsx: CPPE progress (TRN 10): start date, days used and left, months remaining and status. The limits,
  * the days and "on track" are worked out by the API; a number it does not know is shown as "Not known".
  */
+import { useState } from "react";
 import { GraduationCap } from "lucide-react";
 import DataTable, { type ColumnDef } from "../../components/ui/DataTable";
-import { cardCls, Choose, CountButtons, Flag, PageHead, PersonLink, Problem, TextInput, useAddressValues } from "../../components/training/parts";
-import { CPPE_PROGRESS, CPPE_STATUSES, cppeDays, cppeFlags, cppeProgressLabel, cppeStatusLabel } from "../../config/training";
+import { attempt, cardCls, Choose, CountButtons, Flag, PageHead, PersonLink, Problem, TextInput, useAddressValues } from "../../components/training/parts";
+import { CPPE_PROGRESS, CPPE_STATUSES, cppeDays, cppeFlags, cppeProgressLabel, cppeStatusLabel, trainingAccess } from "../../config/training";
 import { useAuth } from "../../context/AuthContext";
-import { useCppeList } from "../../hooks/useTraining";
+import { useCppeList, useCppeSettings, useTrainingChange } from "../../hooks/useTraining";
 import { fmtDate } from "../../lib/formatters";
+import { trainingService } from "../../services/api";
+import { Btn } from "../super-admin/Clinician-Management/panels/shared";
 
 const TONE: Record<string, string> = { on_track: "text-green-700", behind: "text-red-700", not_known: "text-slate-700" };
 
@@ -20,6 +23,37 @@ const Days = ({ record }: { record: any }) => (
     )}
   </span>
 );
+
+/** The limits for everybody (TRN 09). A clinician with limits of their own keeps those. */
+function Limits({ edit }: { edit: boolean }) {
+  const { data } = useCppeSettings();
+  const [form, setForm] = useState<{ maxDays: string; courseMonths: string } | null>(null);
+  const saveM = useTrainingChange(trainingService.saveCppeSettings);
+  if (!data) return null;
+  if (!form) {
+    return (
+      <p className="flex flex-wrap items-center gap-3 text-sm text-slate-600">
+        The limits: {data.maxDays} days of CPPE in {data.courseMonths} months.
+        {edit && <Btn size="sm" variant="ghost" onClick={() => setForm({ maxDays: String(data.maxDays), courseMonths: String(data.courseMonths) })}>Change the limits</Btn>}
+      </p>
+    );
+  }
+  const values = { maxDays: Number(form.maxDays), courseMonths: Number(form.courseMonths) };
+  const valid = Number.isInteger(values.maxDays) && values.maxDays >= 1 && values.maxDays <= 366 && Number.isInteger(values.courseMonths) && values.courseMonths >= 1 && values.courseMonths <= 120;
+  return (
+    <form className={`${cardCls} space-y-3`} onSubmit={async (e) => { e.preventDefault(); if (valid && await attempt(saveM.mutateAsync(values), "Limits changed", "The limits were not saved")) setForm(null); }}>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <TextInput label="Days of CPPE, at most" type="number" min={1} max={366} inputMode="numeric" required value={form.maxDays} onChange={(maxDays) => setForm({ ...form, maxDays })} />
+        <TextInput label="Length of the course in months" type="number" min={1} max={120} inputMode="numeric" required value={form.courseMonths} onChange={(courseMonths) => setForm({ ...form, courseMonths })} />
+      </div>
+      <p className="text-sm text-slate-600">This counts at once for every clinician without a limit of their own.</p>
+      <div className="flex gap-2">
+        <Btn variant="ghost" onClick={() => setForm(null)}>Cancel</Btn>
+        <Btn type="submit" disabled={!valid || saveM.isPending}>Save</Btn>
+      </div>
+    </form>
+  );
+}
 
 export default function CppeDashboardPage() {
   const { user } = useAuth();
@@ -51,7 +85,8 @@ export default function CppeDashboardPage() {
           <CountButtons label="CPPE status" value={selected} choices={[
             ["all", "All clinicians", s?.clinicians], ["enrolled", "Enrolled", s?.enrolled], ["on_track", "On track", s?.onTrack, "text-green-700"], ["behind", "Behind", s?.behind, "text-red-700"], ["not_known", "Progress not known", s?.notKnown],
           ]} onChange={(key) => change(key === "all" ? { status: "", progress: "" } : key === "enrolled" ? { status: key, progress: "" } : { status: "", progress: key })} />
-          {!!s?.notKnown && <p className="text-sm text-slate-600">Progress is not known while the approved CPPE days are not counted yet (Leave Management) or the days used before are not filled in on the clinician's CPPE tab.</p>}
+          {!!s?.notKnown && <p className="text-sm text-slate-600">Progress is not known while the approved CPPE days are not counted yet (Leave Management).</p>}
+          <Limits edit={trainingAccess(user?.role).manage} />
           <div className={`${cardCls} grid grid-cols-1 gap-3 sm:grid-cols-3`}>
             <TextInput label="Months remaining, at most" type="number" min={0} max={120} inputMode="numeric" value={value("months")} onChange={(next) => change({ months: next })} placeholder="Any" />
             <Choose label="Status" value={status} onChange={(next) => change({ status: next })} options={CPPE_STATUSES} all="All statuses" />

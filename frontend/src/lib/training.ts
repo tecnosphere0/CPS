@@ -27,6 +27,10 @@ export const LOG_VIEWS: [string, string][] = [
 /** What the API is asked for: a period or a month, never both. A month that is not chosen yet asks for nothing. */
 export const logFilter = (view: string, month: string): Record<string, string> | null => (view !== "month" ? { period: view } : month ? { month } : null);
 
+/** The sessions that can take the place of a missed or cancelled one: booked or held, and not before it. */
+export const canReplace = (session: any, entry: { sessionId: string; date?: string | null; emptyMonth?: string | null }): boolean =>
+  session._id !== entry.sessionId && ["booked", "attended"].includes(session.status) && !!session.scheduledDate && session.scheduledDate >= (entry.date || `${entry.emptyMonth}-01`);
+
 /** The entries of each month, the latest first. */
 export function countByMonth(entries: Array<{ date?: string | null; emptyMonth?: string | null; status: string }>): Array<{ month: string; missed: number; cancelled: number }> {
   const months = new Map<string, { month: string; missed: number; cancelled: number }>();

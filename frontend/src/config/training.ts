@@ -39,9 +39,12 @@ export const SESSION_STATUSES: [string, string][] = [
 ];
 export const RAG_COLOURS: [string, string][] = [["green", "Green"], ["amber", "Amber"], ["red", "Red"]];
 
-/** A month without a session was not a session: it can stay missed or be cancelled with a reason, and nothing else. */
-export const statusesFor = (session?: { emptyMonth?: string | null } | null) =>
-  session?.emptyMonth ? SESSION_STATUSES.filter(([key]) => key === "missed" || key === "cancelled") : SESSION_STATUSES;
+/**
+ * A month without a session was not a session: it can stay missed or be cancelled with a reason, and nothing else. One
+ * that is still to come cannot be attended or missed yet. `today` is the day in the UK.
+ */
+export const statusesFor = (session: { emptyMonth?: string | null; scheduledDate?: string | null } | null | undefined, today: string) =>
+  SESSION_STATUSES.filter(([key]) => (session?.emptyMonth ? ["missed", "cancelled"] : session?.scheduledDate && session.scheduledDate > today ? ["booked", "cancelled"] : ["booked", "attended", "missed", "cancelled"]).includes(key));
 
 const REFLECTION_LABELS: Record<string, string> = {
   pending: "Reflection to be written", in_progress: "Reflection in draft", completed: "Reflection submitted", overdue: "Reflection overdue",
@@ -50,7 +53,12 @@ const labelIn = (list: [string, string][], value?: string | null) => list.find((
 
 export const sessionTypeLabel = (type?: string | null) => labelIn(SESSION_TYPES, type) ?? "Type not recorded";
 /** An entry of the earlier log has no status: attendance was not recorded then. */
-export const sessionStatusLabel = (status?: string | null) => labelIn(SESSION_STATUSES, status) ?? "Older entry";
+export const sessionStatusLabel = (status?: string | null) => labelIn(SESSION_STATUSES, status) ?? "Older entry, attendance not recorded";
+/** A clinician without a colour this month, when the log from before the tracker has entries of them. */
+export const olderEntriesText = ({ count, last }: { count: number; last: string | null }) =>
+  `${count} older ${count === 1 ? "entry" : "entries"} from before the tracker, without a status${last ? `. The last is of ${fmtDate(last)}` : ""}`;
+/** A session the sync booked. It is for a person to say whether it was held. */
+export const FROM_CALENDAR = "Booked from the supervisor's calendar";
 /** The day of a session, or the month in which there was none ("2026-11" is "November 2026"). */
 export const sessionTitle = (session: { emptyMonth?: string | null; scheduledDate?: string | null }) =>
   session.emptyMonth
@@ -61,7 +69,7 @@ export const reflectionLabel = (status?: string | null) => (status ? REFLECTION_
 /** A booked session went by, was not cancelled, and is green for that reason only (section 10 pt3). */
 export const NOT_CONFIRMED = "Not confirmed by a person";
 
-/** What the supervisor's calendar says about a session. It never decides the status (TRN 02). */
+/** What the supervisor's calendar says about a session. It can book one, and never says that it was held (TRN 02). */
 export function calendarNote({ calendarStatus, calendarDay, calendarFailed }: { calendarStatus?: string | null; calendarDay?: string | null; calendarFailed?: boolean }): string | null {
   if (calendarFailed) return "The supervisor's calendar cannot be read";
   if (calendarStatus === "moved") return `Moved to ${fmtDate(calendarDay)} in the calendar`;
@@ -97,6 +105,7 @@ export const cppeFlags = (record: any): string[] => [
   record.overLimit === true && `More than ${record.maxDays} days`,
   record.courseEnded && "Course time is over",
   record.noDatesSince && "No CPPE date for more than a month",
+  record.daysBeforeMissing && "Days used before they were counted here are not entered",
 ].filter(Boolean) as string[];
 
 /** What a role may do with supervision and CPPE. */

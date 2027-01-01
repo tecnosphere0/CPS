@@ -7,7 +7,7 @@ import { CalendarCheck, CalendarX2, CheckCircle2 } from "lucide-react";
 import DataTable, { type ColumnDef } from "../../components/ui/DataTable";
 import SessionChoiceModal, { type SessionChoice } from "../../components/training/SessionChoiceModal";
 import { attempt, cardCls, Choose, CountButtons, Flag, PageHead, PersonLink, Problem, Rag, TextInput, useAddressValues } from "../../components/training/parts";
-import { calendarContradicts, calendarNote, sessionStatusLabel, sessionTitle, sessionTypeLabel, supervisionTab, trainingAccess } from "../../config/training";
+import { calendarContradicts, calendarNote, FROM_CALENDAR, olderEntriesText, sessionStatusLabel, sessionTitle, sessionTypeLabel, supervisionTab, trainingAccess } from "../../config/training";
 import { useAuth } from "../../context/AuthContext";
 import { useSetSessionStatus } from "../../hooks/useClinicianSupervision";
 import { useTracker } from "../../hooks/useTraining";
@@ -18,7 +18,7 @@ import { Btn } from "../super-admin/Clinician-Management/panels/shared";
 /** TRN 02: a sync that failed is shown, with what it means until it works again. */
 function CalendarSync({ sync }: { sync: any }) {
   if (!sync.connected) {
-    return <p className={`${cardCls} text-sm text-slate-600`}>The supervisors' calendars are not connected yet. Every status here comes from the sessions recorded in this system.</p>;
+    return <p className={`${cardCls} text-sm text-slate-600`}>The supervisors' calendars are not connected yet. Every status here comes from the sessions recorded in this system, and no session is booked from a calendar.</p>;
   }
   const failed = sync.calendars.filter((c: any) => c.status === "failed");
   if (failed.length) {
@@ -28,7 +28,7 @@ function CalendarSync({ sync }: { sync: any }) {
         <ul className="mt-2 list-disc space-y-1 pl-5">
           {failed.map((c: any) => <li key={c.supervisorId}><strong>{c.supervisorName}</strong>, since {fmtTimestamp(c.failedSince)}: {c.error} Last read {fmtTimestamp(c.lastSuccessAt)}.</li>)}
         </ul>
-        <p className="mt-2">The last known status is kept. Until the calendar can be read, past bookings with its owner are not confirmed by themselves, and its owner gets no notice when a clinician they are meeting is absent.</p>
+        <p className="mt-2">The last known status is kept. Until the calendar can be read, new meetings are not booked, past bookings with its owner are not confirmed by themselves, and its owner gets no notice when a clinician they are meeting is absent.</p>
       </div>
     );
   }
@@ -44,6 +44,7 @@ const SessionText = ({ session }: { session: any }) => (session ? (
   <span className="block md:min-w-32">
     <span className="font-semibold text-slate-800">{sessionTitle(session)}</span>
     <span className="block text-xs text-slate-600">{sessionTypeLabel(session.type)}, {sessionStatusLabel(session.status).toLowerCase()}</span>
+    {session.source === "calendar" && <span className="block text-xs text-slate-600">{FROM_CALENDAR}</span>}
     {calendarContradicts(session) && <Flag>{calendarNote(session)}</Flag>}
   </span>
 ) : <>—</>);
@@ -97,7 +98,14 @@ export default function SupervisionTrackerPage() {
 
   const columns: ColumnDef[] = [
     { id: "clinician", header: "Clinician", render: (r) => <PersonLink to={supervisionTab(r.clinicianId)} name={r.clinicianName} /> },
-    { id: "rag", header: "RAG", render: (r) => <Rag status={r.ragStatus} autoConfirmed={r.ragFrom?.autoConfirmed} /> },
+    { id: "rag", header: "RAG", render: (r) => (
+      <span className="block md:min-w-28">
+        <Rag status={r.ragStatus} autoConfirmed={r.ragFrom?.autoConfirmed} />
+        {/* A month is red for having had no session once it is over, so it is named. */}
+        {r.ragFrom?.emptyMonth && <span className="mt-1 block text-xs text-slate-600">No session in {sessionTitle(r.ragFrom)}</span>}
+        {!r.ragStatus && <span className="block text-xs text-slate-600">No session this month{r.olderEntries && <span className="block">{olderEntriesText(r.olderEntries)}</span>}</span>}
+      </span>
+    ) },
     { id: "last", header: "Last session", render: (r) => <SessionText session={r.lastSession} /> },
     { id: "next", header: "Next session", render: (r) => <SessionText session={r.nextSession} /> },
     { id: "supervisor", header: "Supervisor", render: (r) => r.supervisorName || "—" },
@@ -108,13 +116,13 @@ export default function SupervisionTrackerPage() {
 
   return (
     <div className="space-y-5">
-      <PageHead icon={CalendarCheck} title="Supervision Tracker" intro={user?.role === "ops_manager" ? "The supervision status of your own staff." : "The supervision status of all current clinicians."} />
+      <PageHead icon={CalendarCheck} title="Supervision Tracker" intro={`The supervision status of ${user?.role === "ops_manager" ? "your own staff" : "all current clinicians"}. The colour is that of this month's session.`} />
       {error ? <Problem error={error} /> : (
         <>
           {data && <CalendarSync sync={data.calendarSync} />}
           <CountButtons label="RAG status" value={rag} onChange={(key) => change({ rag: key === "all" ? "" : key })} choices={[
             ["all", "All", data && clinicians.length], ["red", "Red", data && counts.red, "text-red-700"], ["amber", "Amber", data && counts.amber, "text-amber-700"],
-            ["green", "Green", data && counts.green, "text-green-700"], ["none", "Nothing recorded", data && counts.none],
+            ["green", "Green", data && counts.green, "text-green-700"], ["none", "No session this month", data && counts.none],
           ]} />
           <div className={`${cardCls} grid grid-cols-1 gap-3 sm:grid-cols-3`}>
             <TextInput label="Name" type="search" value={value("search")} onChange={(search) => change({ search })} placeholder="Search by name" maxLength={100} />
