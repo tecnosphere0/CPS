@@ -289,16 +289,15 @@ export default function ApplyForLeavePage() {
     if (wDays === 0)
       return setMessage({ text: "Selected range contains no working days.", type: "error" });
     try {
-      const res = await addLeaveM.mutateAsync({
+      await addLeaveM.mutateAsync({
         leaveType : form.leaveType,
         contract  : form.contract,
         startDate : form.startDate,
         endDate   : form.endDate,
-        days      : wDays,
         notes     : form.notes,
       });
       setForm({ contract: "ARRS", leaveType: "annual", startDate: "", endDate: "", notes: "" });
-      const msg = res?.autoApproved ? "Leave auto-approved - no clashes found." : "Request submitted. Awaiting manager approval.";
+      const msg = "Request submitted. Awaiting manager approval.";
       toast.success(msg);
       setMessage({
         text: msg,
@@ -528,8 +527,7 @@ export default function ApplyForLeavePage() {
             <div className="flex items-start gap-2.5 bg-blue-50 border border-blue-100 rounded-xl px-4 py-3">
               <Info size={14} className="text-blue-500 mt-0.5 shrink-0" />
               <p className="text-[12px] text-blue-700">
-                Annual leave ≤ 14 working days with no booking clashes will be <strong>auto-approved</strong>.
-                Sick leave always goes to manager review.
+                Every leave request goes to a manager for approval.
               </p>
             </div>
 

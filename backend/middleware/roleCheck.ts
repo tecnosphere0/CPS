@@ -52,6 +52,24 @@ export const allowRoles = (...roles: string[]) => {
   return middleware;
 };
 
+const LEAVE_DECISION_FIELDS = ["approved", "rejected", "status", "approvedBy", "approvedAt", "rejectionNote", "rejection_note"];
+
+/**
+ * Refuses (403) a leave request of a clinician that carries a decision. It runs before validateBody, which drops
+ * the fields it does not know: an attempt must be refused and logged, not ignored. Which of the other roles
+ * approve leave is not decided here: the routes say who gets in, and Module 08 sets the list.
+ */
+export const refuseLeaveDecisionFromClinician = (req: RoleRequest, res: Response, next: NextFunction) => {
+  const sent = LEAVE_DECISION_FIELDS.filter((field) => req.body?.[field] !== undefined);
+  if (!sent.length || req.user?.role !== "clinician") return next();
+  logAudit(req, "ACCESS_DENIED", "ClinicianLeaveEntry", {
+    resourceId: req.params?.id ? String(req.params.id) : undefined,
+    detail: `Leave decision refused for role 'clinician': ${sent.join(", ")}`,
+    status: "forbidden",
+  }).catch(() => {});
+  return res.status(403).json({ code: "FORBIDDEN", message: "A clinician cannot decide on a leave request" });
+};
+
 /**
  * CASL Permission Middleware
  * Checks whether the current user has the ability to perform `action` on `subject`

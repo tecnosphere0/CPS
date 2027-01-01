@@ -258,9 +258,9 @@ router.get("/report", ...adminReader, validateQuery(genericListQuerySchema), get
  *                 type: string
  *                 enum: [approve, reject, cancel]
  *                 description: Action to take on leave request
- *               feedback:
+ *               rejection_note:
  *                 type: string
- *                 description: Optional feedback or reason for rejection/cancellation
+ *                 description: The reason for a rejection. It is stored and the clinician sees it
  *               approverNotes:
  *                 type: string
  *                 description: Internal notes for other managers
