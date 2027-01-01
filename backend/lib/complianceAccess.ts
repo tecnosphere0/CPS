@@ -81,6 +81,14 @@ const OPEN_TO_ALL = ["_id", "clinician", "document", "catalogueId", "docName", "
 const CLINICIAN_ALSO = ["fileName", "noFileOnRecord", "uploadedAt", "approvedAt", "rejectedAt", "rejectReason"];
 const NEVER_SENT = ["fileUrl", "storagePath", "bucket"];
 
+/** Whether this user may know of a catalogue entry: a clinician does not see those that are not shown to clinicians. */
+export const maySeeEntry = (entry: any, user: any): boolean => complianceRole(user) !== "clinician" || entry?.visibleToClinician !== false;
+
+/** Why this user may not upload or change a document of this entry, or null when they may (CMP 01). */
+export const uploadRefusal = (entry: any, user: any): string | null =>
+  complianceRole(user) === "clinician" && entry && (entry.clinicianCanUpload === false || entry.visibleToClinician === false)
+    ? "Compliance and Training uploads this document for you" : null;
+
 /**
  * A document or certificate as this user may see it. The stored location is never sent to anyone: a
  * file is opened through a link from lib/complianceFiles.ts, and `hasFile` says whether there is one.

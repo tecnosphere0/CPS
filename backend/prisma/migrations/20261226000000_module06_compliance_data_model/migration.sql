@@ -11,6 +11,9 @@
 -- compliance_app_records_legacy. No code reads that table. It holds personal data, so drop it once
 -- the move has been checked.
 
+-- Two servers that start at the same time: the second waits, and then finds the tables there.
+SELECT pg_advisory_xact_lock(hashtext('cps-module06-migration'));
+
 CREATE TEMP TABLE _m06_first_run ON COMMIT DROP AS
   SELECT to_regclass('public.compliance_catalogue') IS NULL AS yes;
 
@@ -70,7 +73,12 @@ ALTER TABLE "clinician_compliance_docs" ADD COLUMN IF NOT EXISTS "catalogue_id" 
 ALTER TABLE "clinician_compliance_docs" ADD COLUMN IF NOT EXISTS "no_file_on_record" BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE "clinician_compliance_docs" ADD COLUMN IF NOT EXISTS "updated_at"        TIMESTAMPTZ(6) DEFAULT CURRENT_TIMESTAMP;
 CREATE INDEX IF NOT EXISTS "idx_ccd_catalogue" ON "clinician_compliance_docs" ("catalogue_id");
-UPDATE "clinician_compliance_docs" SET "status" = 'missing' WHERE "status" IS NULL;
+-- The column had no rule so far. A status that is not one of the five is not guessed at: with a file the
+-- document is reviewed (again), without one it is missing.
+UPDATE "clinician_compliance_docs" SET "status" = lower(btrim("status"))
+ WHERE "status" <> lower(btrim("status")) AND lower(btrim("status")) IN ('missing','uploaded','approved','rejected','expired');
+UPDATE "clinician_compliance_docs" SET "status" = CASE WHEN COALESCE("file_url", '') <> '' THEN 'uploaded' ELSE 'missing' END
+ WHERE "status" IS NULL OR "status" NOT IN ('missing','uploaded','approved','rejected','expired');
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'clinician_compliance_docs_catalogue_id_fkey') THEN
@@ -272,7 +280,7 @@ SELECT s.uid, c.id, COALESCE(d->>'docName', ''), COALESCE(d->>'docKey', ''), s.s
        COALESCE(pg_temp.m06_time(d->>'updatedAt'), s.updated_at, now())
   FROM (SELECT pg_temp.m06_uuid(id) AS uid, data AS d, created_at, updated_at,
                CASE WHEN data->>'status' IN ('missing','uploaded','approved','rejected','expired')
-                    THEN data->>'status' ELSE 'missing' END AS status
+                    THEN data->>'status' WHEN COALESCE(data->>'fileUrl', '') <> '' THEN 'uploaded' ELSE 'missing' END AS status
           FROM "app_records" WHERE "model" = 'ClinicianComplianceDoc') s
   JOIN "clinicians" c ON c.id::text = d->>'clinician'
   LEFT JOIN "users" ap ON ap.id::text = d->>'approvedBy'

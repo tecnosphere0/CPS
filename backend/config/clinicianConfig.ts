@@ -80,9 +80,6 @@ export const COMPLIANCE_FILE_LINK_SECONDS = 120;
 export const COMPLIANCE_EXPIRED_RETENTION_DAYS = 365 * 7;
 export const COMPLIANCE_DELETE_ROLES = ["super_admin"] as const;
 
-/** An approved document is shown as "expiring" this many days before its date: the first reminder (section 10 pt4). */
-export const COMPLIANCE_EXPIRING_DAYS = { document: 30, training: 60 } as const;
-
 /** The bands of the expiry view, in days until expiry (section 10 pt11). A document is valid on its expiry date itself. */
 export const COMPLIANCE_EXPIRY_BANDS = [
   { key: "expired", from: -Infinity, to: -1 },
@@ -93,13 +90,16 @@ export const COMPLIANCE_EXPIRY_BANDS = [
 
 /**
  * Module 06 section 10 pt4: the days before expiry at which a message is sent; once a document has expired, one
- * every day until it is renewed. To the clinician (CMP 07) and to management (CMP 08: 28 days, then weekly).
+ * every day until it is renewed. To the clinician (CMP 07): what a new catalogue entry starts with; the days of each
+ * entry are set in the catalogue. An approved document is shown as "expiring" from the first of them.
  */
-export const COMPLIANCE_REMINDER_POINTS = {
-  clinician:  { document: [30, 14, 7, 0],     training: [60, 30, 7, 0] },
-  management: { document: [28, 21, 14, 7, 0], training: [60, 30, 7, 0] },
-};
-/** The day of the weekly summary for Compliance and Training: Monday. ASSUMPTION: section 10 pt14 names no day. */
+export const COMPLIANCE_REMINDER_DAYS = { document: [30, 14, 7, 0], training: [60, 30, 7, 0] };
+/**
+ * To the ops manager (CMP 08). ASSUMPTION TO CONFIRM: "28 days, then weekly" is read as 28, 21, 14, 7 and 0 days;
+ * section 10 pt14 names the ops manager only for the day of expiry. The director gets no email.
+ */
+export const COMPLIANCE_MANAGEMENT_DAYS = { document: [28, 21, 14, 7, 0], training: [60, 30, 7, 0] };
+/** The day of the weekly summary for Compliance and Training: Monday. ASSUMPTION TO CONFIRM: section 10 pt14 names no day. */
 export const COMPLIANCE_SUMMARY_WEEKDAY = 1;
 /** The daily job does not start before this hour in the UK (section 10 pt13). */
 export const COMPLIANCE_JOB_HOUR = 6;

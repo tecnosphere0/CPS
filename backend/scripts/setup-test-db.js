@@ -36,9 +36,9 @@ export async function setupTestDb() {
   const catalogue = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../seed-data/compliance-docs.json"), "utf8"));
   for (const d of catalogue.filter((doc) => doc.requiredFor.length)) {
     await client.query(
-      `INSERT INTO compliance_catalogue (name, aliases, category, required_for, pre_start_required, expires, display_order)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [d.name, d.aliases, d.category, d.requiredFor, d.preStartRequired, d.expirable, d.displayOrder]
+      `INSERT INTO compliance_catalogue (name, aliases, category, required_for, pre_start_required, expires, display_order, reminder_days)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [d.name, d.aliases, d.category, d.requiredFor, d.preStartRequired, d.expirable, d.displayOrder, d.reminderDays ?? [30, 14, 7, 0]]
     );
   }
 

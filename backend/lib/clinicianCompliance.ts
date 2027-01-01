@@ -8,7 +8,7 @@ import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
 import ComplianceDocument from "../models/ComplianceDocument.js";
-import { COMPLIANCE_EXPIRING_DAYS, CURRENT_CLINICIAN_STATUSES } from "../config/clinicianConfig.js";
+import { COMPLIANCE_REMINDER_DAYS, CURRENT_CLINICIAN_STATUSES } from "../config/clinicianConfig.js";
 import { CATALOGUE_CLINICIAN_TYPES } from "../config/complianceCatalogue.js";
 
 const DAY_MS = 86_400_000;
@@ -45,10 +45,10 @@ export const daysUntil = (expiryDate: any, today: string = ukDay()): number =>
 
 const isValid = (record: any, today: string): boolean => statusOn(record, today) === "approved";
 
-/** Approved, and within the reminder period before its expiry date (CMP 02, CMP 07). */
-export function isExpiring(record: any, category = "", today: string = ukDay()): boolean {
+/** Approved, and the first reminder of its catalogue entry has been reached (CMP 02, CMP 07). */
+export function isExpiring(record: any, entry: any, today: string = ukDay()): boolean {
   if (!record?.expiryDate || !isValid(record, today)) return false;
-  return daysUntil(record.expiryDate, today) <= (category === "training" ? COMPLIANCE_EXPIRING_DAYS.training : COMPLIANCE_EXPIRING_DAYS.document);
+  return daysUntil(record.expiryDate, today) <= Math.max(0, ...(entry?.reminderDays ?? COMPLIANCE_REMINDER_DAYS.document));
 }
 
 /** The latest upload, or null. */
@@ -61,11 +61,15 @@ const latestOf = (records: any[]): any | null =>
 /**
  * Of several uploads of one document, the one that counts: the valid one that lasts longest or, when none is
  * valid, the latest. So a renewal that waits for review does not take away a document that is still valid.
+ *
+ * An entry imported with no file on record counts until a file was approved in its place (section 10 pt16).
  */
 function currentOf(records: any[], today: string): any | null {
   const lasts = (r: any) => r.expiryDate || "9999-12-31";
-  const valid = records.filter((r) => isValid(r, today));
-  return valid.length ? valid.reduce((a, b) => (lasts(b) > lasts(a) ? b : a)) : latestOf(records);
+  const hasFile = records.some((r) => !r.noFileOnRecord && ["approved", "expired"].includes(r.status));
+  const counting = hasFile ? records.filter((r) => !r.noFileOnRecord) : records;
+  const valid = counting.filter((r) => isValid(r, today));
+  return valid.length ? valid.reduce((a, b) => (lasts(b) > lasts(a) ? b : a)) : latestOf(counting);
 }
 
 /* ── The catalogue and a clinician's documents ───────────────────────────── */
@@ -101,7 +105,7 @@ export function documentState(entry: any, docs: any[], today: string = ukDay()):
   return {
     current,
     status: current ? statusOn(current, today) : "missing",
-    expiring: isExpiring(current, entry.category, today),
+    expiring: isExpiring(current, entry, today),
     renewal: latest !== current && ["uploaded", "rejected"].includes(latest?.status) ? latest : null,
   };
 }
@@ -126,11 +130,13 @@ export interface ComplianceResult {
   valid: number;
   /** Each required document that does not count, with the state it is in. */
   shortfalls: Array<{ document: string; status: string; expiryDate: string | null }>;
+  /** All required documents count, and there is at least one. */
+  complete: boolean;
 }
 
-/** Rounded, but 100 only when nothing is missing. A clinician type that needs no documents is complete. */
+/** Rounded, but 100 only when nothing is missing. With nothing required nothing was checked: that is 0, not 100. */
 export const percentageOf = (valid: number, required: number): number =>
-  valid >= required ? 100 : Math.min(99, Math.round((valid / required) * 100));
+  required <= 0 ? 0 : valid >= required ? 100 : Math.min(99, Math.round((valid / required) * 100));
 
 /** Section 10 pt5: approved, valid required documents divided by all required documents for the clinician's type. */
 export function evaluateCompliance(clinicianType: any, docs: any[], catalogue: any[], now = Date.now()): ComplianceResult {
@@ -142,7 +148,7 @@ export function evaluateCompliance(clinicianType: any, docs: any[], catalogue: a
     if (status !== "approved") shortfalls.push({ document: entry.name, status, expiryDate: current?.expiryDate ?? null });
   }
   const valid = required.length - shortfalls.length;
-  return { percentage: percentageOf(valid, required.length), required: required.length, valid, shortfalls };
+  return { percentage: percentageOf(valid, required.length), required: required.length, valid, shortfalls, complete: required.length > 0 && !shortfalls.length };
 }
 
 /** All documents, by clinician. */
@@ -191,16 +197,19 @@ export async function recalcAllCompliancePercentages(now = Date.now()): Promise<
 
 /**
  * The status and expiry date that a document has from its certificates: valid only if all are valid, and it
- * expires with the earliest. A certificate that is uploaded again under the same name replaces the earlier one.
+ * expires with the earliest that was approved. A certificate that is uploaded again under the same name replaces
+ * the earlier one once it is approved.
  */
-export function fromCertificates(certificates: any[], today: string = ukDay()): { status: string; expiryDate: string | null } {
+export function fromCertificates(certificates: any[], today: string = ukDay()): { status: string; expiryDate: string | null; noFileOnRecord: boolean } {
   const byName = new Map<string, any[]>();
   for (const c of certificates) byName.set(word(c.name), [...(byName.get(word(c.name)) ?? []), c]);
   const current = [...byName.values()].map((versions) => currentOf(versions, today));
   const statuses = current.map((c) => statusOn(c, today));
   return {
     status: ["expired", "rejected", "missing", "uploaded"].find((s) => statuses.includes(s)) ?? "approved",
-    expiryDate: current.map((c) => c.expiryDate).filter(Boolean).sort()[0] ?? null,
+    // The date of an upload that waits for review, or was rejected, is not a date that anything expires on.
+    expiryDate: current.filter((c, i) => ["approved", "expired"].includes(statuses[i])).map((c) => c.expiryDate).filter(Boolean).sort()[0] ?? null,
+    noFileOnRecord: current.length > 0 && current.every((c) => c.noFileOnRecord),
   };
 }
 
@@ -211,7 +220,7 @@ export async function syncFromCertificates(documentId: string, today: string = u
   ]);
   if (!doc) return null;
   // Without certificates the document is what its own file is; one that never had a file is missing again.
-  const change = certificates.length ? { ...fromCertificates(certificates, today), noFileOnRecord: certificates.every((c: any) => c.noFileOnRecord) }
+  const change = certificates.length ? fromCertificates(certificates, today)
     : doc.fileUrl || doc.noFileOnRecord ? {} : { status: "missing", expiryDate: null };
   return (ClinicianComplianceDoc as any).findByIdAndUpdate(documentId, change, { new: true });
 }
@@ -219,13 +228,14 @@ export async function syncFromCertificates(documentId: string, today: string = u
 /* ── Expiry ──────────────────────────────────────────────────────────────── */
 
 /**
- * Marks the approved and uploaded documents and certificates whose expiry date has passed as expired. Returns
- * the documents that changed, each with the status it had.
+ * Marks the approved documents and certificates whose expiry date has passed as expired. An upload that waits for
+ * review stays in the review queue: nobody approved it, so it cannot expire. Returns the documents that changed,
+ * each with the status it had.
  */
 export async function markExpiredComplianceDocs(now = Date.now()): Promise<any[]> {
   const today = ukDay(now);
   const due = (table: string, columns: string) =>
-    query(`SELECT ${columns} FROM ${table} WHERE status IN ('approved', 'uploaded') AND expiry_date < $1::date`, [today]).then((r) => r.rows);
+    query(`SELECT ${columns} FROM ${table} WHERE status = 'approved' AND expiry_date < $1::date`, [today]).then((r) => r.rows);
 
   const affected: any[] = [];
   for (const { id } of await due("clinician_compliance_docs", "id")) {
@@ -251,8 +261,8 @@ export async function markExpiredComplianceDocs(now = Date.now()): Promise<any[]
 export interface PreStartResult { complete: boolean; required: string[]; missing: string[]; startDate: any }
 
 /**
- * The documents marked pre-start required for the clinician's type; complete when all are approved and valid.
- * Module 05 confirms a booking only when it is complete.
+ * The documents marked pre-start required for the clinician's type; complete when all are approved and valid. With
+ * none marked nothing was checked, so that is not complete. Module 05 confirms a booking only when it is complete.
  */
 export async function preStartComplete(clinicianId: string, now = Date.now()): Promise<PreStartResult> {
   // A shift can hold the id of the user account; the documents belong to the clinician record.
@@ -263,7 +273,7 @@ export async function preStartComplete(clinicianId: string, now = Date.now()): P
   const required = requiredDocuments(catalogue, clinician?.clinicianType).filter((entry) => entry.preStartRequired);
   const missing = required.filter((entry) => documentState(entry, docs, ukDay(now)).status !== "approved");
   return {
-    complete: missing.length === 0,
+    complete: required.length > 0 && missing.length === 0,
     required: required.map((entry) => entry.name),
     missing: missing.map((entry) => entry.name),
     startDate: clinician?.startDate ?? null,
