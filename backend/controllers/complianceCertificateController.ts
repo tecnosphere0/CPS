@@ -5,10 +5,11 @@
  */
 import { Request, Response, NextFunction } from "express";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
+import { inTransaction, query } from "../config/db.js";
 import { logAudit } from "../middleware/auditLogger.js";
-import { userIdOf } from "../lib/complianceAccess.js";
+import { maySeeEntry, uploadRefusal, userIdOf } from "../lib/complianceAccess.js";
 import { recalcCompliancePercentage, syncFromCertificates } from "../lib/clinicianCompliance.js";
-import { expiryDateFor, sendRejection, syncGphcExpiry } from "../lib/complianceReview.js";
+import { decisionRefusal, expiryDateFor, sendRejection, syncGphcExpiry } from "../lib/complianceReview.js";
 import {
   documentOf, entryOf, present, storeComplianceFile, reviewState, decision, removeStoredFile, wholeCatalogue, NOT_REVIEWED,
 } from "./clinicianComplianceController.js";
@@ -49,8 +50,9 @@ export const listCertificates = async (req: Request, res: Response, next: NextFu
   try {
     const doc = await documentOf(req, res);
     if (!doc) return;
-    const certificates = await ComplianceCertificate.find({ document: doc._id }).lean();
     const entry = entryOf(doc, await wholeCatalogue());
+    if (!maySeeEntry(entry, (req as any).user)) return res.status(404).json({ message: "Doc not found" });
+    const certificates = await ComplianceCertificate.find({ document: doc._id }).lean();
     res.json({ certificates: certificates.map((c: any) => present(c, entry, (req as any).user)), total: certificates.length });
   } catch (err) {
     next(err);
@@ -75,6 +77,8 @@ export const addCertificate = async (req: Request, res: Response, next: NextFunc
     const doc = await documentOf(req, res);
     if (!doc) return;
     const entry = entryOf(doc, await wholeCatalogue());
+    const mayNot = uploadRefusal(entry, (req as any).user);
+    if (mayNot) return res.status(403).json({ message: mayNot });
     const date = expiryDateFor(entry, req.body.expiryDate ?? null);
     if ("refused" in date) return res.status(400).json({ message: date.refused });
     await createCertificate(req, res, doc, entry, { name: req.body.name, expiryDate: date.expiryDate });
@@ -93,8 +97,10 @@ export const updateCertificate = async (req: Request, res: Response, next: NextF
     if (!found) return;
     const { doc, certificate } = found;
     const entry = entryOf(doc, await wholeCatalogue());
+    const mayNot = uploadRefusal(entry, (req as any).user);
+    if (mayNot) return res.status(403).json({ message: mayNot });
     const hasNewFile = Boolean((req as any).file?.buffer || req.body.fileUrl);
-    const isRenewal = hasNewFile && ["approved", "expired"].includes(certificate.status) && !certificate.noFileOnRecord;
+    const isRenewal = hasNewFile && ["approved", "expired"].includes(certificate.status);
 
     const name = req.body.name ?? certificate.name;
     const date = expiryDateFor(entry, req.body.expiryDate !== undefined ? req.body.expiryDate : isRenewal ? null : certificate.expiryDate);
@@ -119,17 +125,26 @@ export const updateCertificate = async (req: Request, res: Response, next: NextF
 
 const review = (status: "approved" | "rejected") => async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const found = await certificateOf(req, res);
-    if (!found) return;
-    const { doc, certificate } = found;
     const approved = status === "approved";
-    const entry = entryOf(doc, await wholeCatalogue());
-    const date = expiryDateFor(entry, req.body.expiryDate !== undefined ? req.body.expiryDate : certificate.expiryDate);
-    if (approved && "refused" in date) return res.status(400).json({ message: date.refused });
-
-    const updated: any = await ComplianceCertificate.findByIdAndUpdate(certificate._id, {
-      ...decision(req, status), ...(approved && "expiryDate" in date && { expiryDate: date.expiryDate }),
-    }, { new: true });
+    const catalogue = await wholeCatalogue();
+    const reviewed = await inTransaction(async () => {
+      await query("SELECT 1 FROM compliance_certificates WHERE id = $1 FOR UPDATE", [req.params.certificateId]);
+      const found = await certificateOf(req, res);
+      if (!found) return null;
+      const { doc, certificate } = found;
+      const refuse = (code: number, message: string) => { res.status(code).json({ message }); return null; };
+      const refused = decisionRefusal(certificate, req.body.version);
+      if (refused) return refuse(409, refused);
+      const entry = entryOf(doc, catalogue);
+      const date = expiryDateFor(entry, req.body.expiryDate !== undefined ? req.body.expiryDate : certificate.expiryDate);
+      if (approved && "refused" in date) return refuse(400, date.refused);
+      const updated: any = await ComplianceCertificate.findByIdAndUpdate(certificate._id, {
+        ...decision(req, status), ...(approved && "expiryDate" in date && { expiryDate: date.expiryDate }),
+      }, { new: true });
+      return { doc, certificate, entry, updated };
+    });
+    if (!reviewed) return;
+    const { doc, certificate, entry, updated } = reviewed;
     await audit(req, approved ? "APPROVE_COMPLIANCE_CERTIFICATE" : "REJECT_COMPLIANCE_CERTIFICATE", certificate,
       `${approved ? "Approved" : "Rejected"} certificate "${certificate.name}"${approved ? "" : ` — reason: ${req.body.reason}`}`,
       reviewState(certificate), reviewState(updated));

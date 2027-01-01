@@ -11,7 +11,7 @@ import {
 import { useComplianceDoc, useUpdateComplianceDoc } from "../../../hooks/useCompliance";
 import { toast } from "sonner";
 import { LoadingFallback } from "../../../components/ui/Spinner";
-import { CatalogueRules, expiresText, requiredForText, rulesOf, type CatalogueRulesValue } from "../../../components/compliance/CatalogueRules";
+import { CatalogueRules, expiresText, reminderDaysText, requiredForText, rulesOf, type CatalogueRulesValue } from "../../../components/compliance/CatalogueRules";
 
 interface SpinnerProps {
   cls?: string;
@@ -180,12 +180,12 @@ export function ComplianceDocumentDetailPage() {
             {/* Expiry + Reminder */}
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Default Expiry Days</label>
+                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Client Documents: Expiry Days</label>
                 <input type="number" value={form.defaultExpiryDays || ""} onChange={e => set("defaultExpiryDays")(e.target.value === "" ? null : Number(e.target.value))}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-blue-400 focus:bg-white transition-all" />
               </div>
               <div>
-                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Default Reminder Days</label>
+                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5 block">Client Documents: Reminder Days</label>
                 <input type="number" value={form.defaultReminderDays || ""} onChange={e => set("defaultReminderDays")(e.target.value === "" ? null : Number(e.target.value))}
                   className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm bg-slate-50 focus:outline-none focus:border-blue-400 focus:bg-white transition-all" />
               </div>
@@ -233,8 +233,9 @@ export function ComplianceDocumentDetailPage() {
                 ["Category",             doc.category],
                 ["Required For",         requiredForText(doc.requiredFor)],
                 ["Expiry",               expiresText(doc.expirable)],
-                ["Default Expiry Days",  doc.defaultExpiryDays],
-                ["Default Reminder Days",doc.defaultReminderDays],
+                ["Reminders to the clinician", reminderDaysText(doc.reminderDays)],
+                ["Client documents: expiry days",   doc.defaultExpiryDays],
+                ["Client documents: reminder days", doc.defaultReminderDays],
               ].map(([label, val]) => (
                 <div key={label as string} className="flex justify-between py-2.5 border-b border-slate-50 last:border-0">
                   <span className="text-sm text-slate-500">{label as string}</span>

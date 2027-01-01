@@ -4,7 +4,8 @@
  */
 import fs from "fs";
 import { Request, Response, NextFunction } from "express";
-import { logAudit, type CustomRequest } from "../middleware/auditLogger.js";
+import { inTransaction } from "../config/db.js";
+import { logAuditInTransaction, type CustomRequest } from "../middleware/auditLogger.js";
 import { markAuditActionLogged } from "../middleware/auditContext.js";
 import { complianceFileRefusal } from "../middleware/upload.js";
 import { planBulk, saveBulk, type BulkRow } from "../lib/complianceBulk.js";
@@ -60,19 +61,22 @@ export const bulkUploadCompliance = async (req: Request, res: Response, next: Ne
         if ("refused" in content) throw Object.assign(new Error(content.refused), { statusCode: 400 });
         stored.push(content.file);
       }
-      result = await saveBulk(plans, stored, decision(req, "approved"), userIdOf((req as any).user));
+      result = await inTransaction(async () => {
+        const saved = await saveBulk(plans, stored, decision(req, "approved"), userIdOf((req as any).user));
+        // One entry for the whole upload (section 10 pt8), with what each document was before.
+        await logAuditInTransaction(req as CustomRequest, "BULK_UPLOAD_COMPLIANCE", "ClinicianComplianceDoc", {
+          detail: `Bulk compliance upload: ${saved.documents.length} approved documents for ${saved.clinicians} clinicians`,
+          before: null,
+          after: { saved: saved.documents.length, clinicians: saved.clinicians, documents: saved.documents, ...(saved.gphcExpiry.length && { gphcExpiry: saved.gphcExpiry }) },
+        });
+        return saved;
+      });
     } catch (err) {
       if (files.length) for (const file of stored) await removeStoredFile(file);
       throw err;
     }
 
-    const { documents, clinicians, gphcExpiry } = result;
-    // One entry for the whole upload (section 10 pt8), with what each document was before.
-    await logAudit(req as CustomRequest, "BULK_UPLOAD_COMPLIANCE", "ClinicianComplianceDoc", {
-      detail: `Bulk compliance upload: ${documents.length} approved documents for ${clinicians} clinicians`,
-      before: null,
-      after: { saved: documents.length, clinicians, documents, ...(gphcExpiry.length && { gphcExpiry }) },
-    });
+    const { documents, clinicians } = result;
     res.status(201).json({
       saved: documents.length, clinicians,
       documents: documents.map(({ clinicianId, docId, certificateId, document }) => ({ clinicianId, docId, certificateId, document })),

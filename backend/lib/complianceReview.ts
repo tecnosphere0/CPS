@@ -2,6 +2,7 @@
  * lib/complianceReview.ts: the rules of a review (CMP 02, section 10 pt6): which catalogue entry a document is
  * for, when it needs an expiry date, and what an approval or a rejection sets off.
  */
+import crypto from "crypto";
 import { Request } from "express";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
@@ -20,16 +21,32 @@ export const catalogueEntryFor = (catalogue: any[], { docKey, docName }: { docKe
   ?? catalogue.find((e) => goesBy(e, docName))
   ?? null;
 
+/**
+ * What a reviewer decides on: this file, this date, this document. The decision sends it back, so that one about a
+ * file that was replaced in the meantime is refused.
+ */
+export const reviewVersion = (record: any): string =>
+  crypto.createHash("sha256").update(JSON.stringify([record.storagePath || record.fileUrl, record.uploadedAt, record.expiryDate, record.catalogueId ?? record.document, record.docName ?? record.name]))
+    .digest("hex").slice(0, 24);
+
+/** Why this record cannot be approved or rejected now, or null when it can: only an upload that waits for review can. */
+export function decisionRefusal(record: any, version: string): string | null {
+  if (record.status === "missing") return "Nothing has been uploaded for this document yet";
+  if (record.status !== "uploaded") return `This was already decided: it is ${record.status}. A new upload starts a new review.`;
+  return reviewVersion(record) === version ? null : "This document was changed after you opened it. Look at the latest version before you decide.";
+}
+
 const isGphc = (entry: any): boolean => Boolean(entry) && goesBy(entry, "gphc");
 
 /**
  * The expiry date to keep for a document of this entry, or why there must be one. A document that does not
  * expire has none. The catalogue says which expire; while that is not decided (section 10 pt22) a date is
- * optional, except for GPhC, whose date becomes the clinician's gphc_expiry.
+ * optional, except for GPhC, whose date becomes the clinician's gphc_expiry, and for training, whose certificates
+ * each have their own expiry (CMP 04).
  */
 export function expiryDateFor(entry: any, date: string | null): { expiryDate: string | null } | { refused: string } {
   if (entry?.expirable === false) return { expiryDate: null };
-  if (!date && (entry?.expirable === true || isGphc(entry))) return { refused: `An expiry date is required for "${entry.name}"` };
+  if (!date && (entry?.expirable === true || entry?.category === "training" || isGphc(entry))) return { refused: `An expiry date is required for "${entry.name}"` };
   return { expiryDate: date || null };
 }
 

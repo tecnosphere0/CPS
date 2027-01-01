@@ -6,8 +6,10 @@ import { Request, Response, NextFunction } from "express";
 import path from "path";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
+import ComplianceDocument from "../models/ComplianceDocument.js";
+import { logAudit } from "../middleware/auditLogger.js";
 import { detectFileSignature } from "../middleware/upload.js";
-import { complianceClinician, userIdOf } from "../lib/complianceAccess.js";
+import { complianceClinician, maySeeEntry, userIdOf } from "../lib/complianceAccess.js";
 import { signFileLink, readFileLink, logFileAccess, readStoredFile, storedPathOf } from "../lib/complianceFiles.js";
 import { COMPLIANCE_FILE_LINK_SECONDS } from "../config/clinicianConfig.js";
 
@@ -22,6 +24,8 @@ async function openable(req: Request, documentId: string, certificateId?: string
   const doc: any = await (ClinicianComplianceDoc as any).findById(documentId).lean();
   if (!doc || (clinicianId && doc.clinician !== clinicianId)) throw refusal(404, "Document not found");
   if (!clinicianId) await complianceClinician(req, doc.clinician, { file: true });
+  const entry = doc.catalogueId ? await (ComplianceDocument as any).findById(doc.catalogueId).lean() : null;
+  if (!maySeeEntry(entry, (req as any).user)) throw refusal(404, "Document not found");
   if (!certificateId) return { clinicianId: doc.clinician, docName: doc.docName, record: doc };
   const certificate: any = await (ComplianceCertificate as any).findById(certificateId).lean();
   if (!certificate || certificate.document !== doc._id) throw refusal(404, "Certificate not found");
@@ -39,7 +43,7 @@ export const createFileLink = async (req: Request, res: Response, next: NextFunc
     const { record } = await openable(req, docId, certificateId, id);
     if (!record.fileUrl) return res.status(404).json({ message: "There is no file on record" });
     const token = signFileLink({ userId: userIdOf((req as any).user), documentId: docId, certificateId, download: req.body.download });
-    res.status(201).json({ url: `/v1/compliance/files/${token}`, expiresInSeconds: COMPLIANCE_FILE_LINK_SECONDS });
+    res.status(201).json({ url: `/v1/compliance/files/${token}`, fileName: record.fileName || null, expiresInSeconds: COMPLIANCE_FILE_LINK_SECONDS });
   } catch (err) {
     answer(err, res, next);
   }
@@ -52,6 +56,13 @@ export const openFile = async (req: Request, res: Response, next: NextFunction) 
   try {
     const link = readFileLink(String(req.params.token));
     const userId = userIdOf((req as any).user);
+    // A link that is genuine and someone else's: it was passed on, or taken. An old one says nothing about anybody.
+    if (link && link.userId !== userId) {
+      await logAudit(req as any, "ACCESS_DENIED", "Compliance", {
+        resourceId: link.certificateId ?? link.documentId, status: "forbidden",
+        detail: "Access denied to a compliance file: the link was made for another user", before: { linkMadeFor: link.userId },
+      });
+    }
     if (!link || link.userId !== userId) return res.status(403).json({ code: "LINK_EXPIRED", message: "This link has expired. Open the file again from the document." });
 
     const { clinicianId, docName, record } = await openable(req, link.documentId, link.certificateId);

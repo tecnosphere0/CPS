@@ -42,6 +42,8 @@ const sendComplianceFile = async (
 /** Files of a bulk upload that are in the store already, so that a corrected upload does not send them again. A path is for one clinician. */
 const inPrivateStore = new WeakMap<File, { clinicianId: string; pathname: string }>();
 
+const SHOWN_IN_BROWSER = ["application/pdf", "image/jpeg", "image/png"];
+
 const bulkRows = (drafts: BulkDraft[]) => drafts.map(({ file, clinicianId, catalogueId, certificateName, expiryDate }) =>
   ({ clinicianId, catalogueId, certificateName, expiryDate: expiryDate || null, fileName: file.name, size: file.size }));
 
@@ -85,12 +87,12 @@ export const clinicianService = {
   ): Promise<AxiosResponse> =>
     sendComplianceFile(id, file, meta, (body) => clinicianService.upsertComplianceDoc(id, docId, body)),
 
-  /** `expiryDate` confirms or corrects the date; null when the document has none. */
-  approveComplianceDoc: (id: string | number, docId: string | number, expiryDate: string | null): Promise<AxiosResponse> =>
-    apiClient.post(`${complianceOf(id)}/documents/${docId}/approve`, { expiryDate }),
+  /** `version` is what the reviewer looked at; `expiryDate` confirms or corrects the date, null when there is none. */
+  approveComplianceDoc: (id: string | number, docId: string | number, version: string, expiryDate: string | null): Promise<AxiosResponse> =>
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/approve`, { version, expiryDate }),
 
-  rejectComplianceDoc: (id: string | number, docId: string | number, reason: string): Promise<AxiosResponse> =>
-    apiClient.post(`${complianceOf(id)}/documents/${docId}/reject`, { reason }),
+  rejectComplianceDoc: (id: string | number, docId: string | number, version: string, reason: string): Promise<AxiosResponse> =>
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/reject`, { version, reason }),
 
   /* ── Certificates under a document, such as Mandatory Training (CMP 04) ── */
   getCertificates: (id: string, docId: string): Promise<AxiosResponse> =>
@@ -102,10 +104,10 @@ export const clinicianService = {
       return certificateId ? apiClient.patch(`${url}/${certificateId}`, body, config) : apiClient.post(url, body, config);
     });
   },
-  approveCertificate: (id: string, docId: string, certificateId: string, expiryDate: string | null): Promise<AxiosResponse> =>
-    apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/approve`, { expiryDate }),
-  rejectCertificate: (id: string, docId: string, certificateId: string, reason: string): Promise<AxiosResponse> =>
-    apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/reject`, { reason }),
+  approveCertificate: (id: string, docId: string, certificateId: string, version: string, expiryDate: string | null): Promise<AxiosResponse> =>
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/approve`, { version, expiryDate }),
+  rejectCertificate: (id: string, docId: string, certificateId: string, version: string, reason: string): Promise<AxiosResponse> =>
+    apiClient.post(`${complianceOf(id)}/documents/${docId}/certificates/${certificateId}/reject`, { version, reason }),
 
   /* ── Overview, expiry view and report (CMP 09), and the uploads to review ── */
   getComplianceFilters: (): Promise<AxiosResponse> => apiClient.get("/v1/compliance/filters"),
@@ -144,18 +146,32 @@ export const clinicianService = {
     return apiClient.post(url, fd, { headers: { "Content-Type": "multipart/form-data" } });
   },
 
-  /** Opens the file of a document in a new tab, through a link made for this user that works for a short time. */
+  /**
+   * Opens the file of a document in a new tab, through a link made for this user that works for a short time.
+   * The page itself fetches the file: a new tab that goes to the API would leave the session cookie behind when the
+   * API is on another site. What a browser cannot show is saved instead.
+   */
   openComplianceFile: async (id: string | number, docId: string | number, certificateId?: string): Promise<void> => {
     // The tab is opened by the click itself; after the request a browser would block it as a pop-up.
     const tab = window.open("", "_blank");
     if (tab) tab.opener = null;
     try {
       const { data } = await apiClient.post(`${complianceOf(id)}/documents/${docId}${certificateId ? `/certificates/${certificateId}` : ""}/file-link`, {});
-      const url = `${apiClient.defaults.baseURL || ""}${data.url}`;
-      if (tab) tab.location.href = url;
-      else window.location.assign(url);
-    } catch (err) {
+      const file: Blob = (await apiClient.get(data.url, { responseType: "blob" })).data;
+      const url = URL.createObjectURL(file);
+      if (tab && SHOWN_IN_BROWSER.includes(file.type)) {
+        tab.location.href = url;
+      } else {
+        tab?.close();
+        Object.assign(document.createElement("a"), { href: url, download: data.fileName || "document" }).click();
+      }
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err: any) {
       tab?.close();
+      // The answer to a request for a file is a file as well, also when it says what went wrong.
+      if (err?.response?.data instanceof Blob) {
+        err.response.data = await new Response(err.response.data).json().catch(() => ({}));
+      }
       throw err;
     }
   },

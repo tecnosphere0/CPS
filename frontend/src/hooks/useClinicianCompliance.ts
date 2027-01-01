@@ -38,11 +38,12 @@ export const useSaveClinicianDoc = (id: string) =>
     file ? clinicianService.uploadComplianceDocument(id, docId || "new", file, data) : clinicianService.upsertComplianceDoc(id, docId || "new", data));
 
 export const useApproveClinicianDoc = (id: string) =>
-  useComplianceMutation<{ docId: string; expiryDate: string | null }>(id, ({ docId, expiryDate }) =>
-    clinicianService.approveComplianceDoc(id, docId, expiryDate));
+  useComplianceMutation<{ docId: string; version: string; expiryDate: string | null }>(id, ({ docId, version, expiryDate }) =>
+    clinicianService.approveComplianceDoc(id, docId, version, expiryDate));
 
 export const useRejectClinicianDoc = (id: string) =>
-  useComplianceMutation<{ docId: string; reason: string }>(id, ({ docId, reason }) => clinicianService.rejectComplianceDoc(id, docId, reason));
+  useComplianceMutation<{ docId: string; version: string; reason: string }>(id, ({ docId, version, reason }) =>
+    clinicianService.rejectComplianceDoc(id, docId, version, reason));
 
 /* ── Overview, expiry view and report (CMP 09), and the uploads to review ── */
 interface Named { _id: string; name: string }
@@ -128,12 +129,12 @@ export const useSaveCertificate = (id: string) =>
     });
 
 export const useApproveCertificate = (id: string) =>
-  useComplianceMutation<{ docId: string; certificateId: string; expiryDate: string | null }>(id, ({ docId, certificateId, expiryDate }) =>
-    clinicianService.approveCertificate(id, docId, certificateId, expiryDate));
+  useComplianceMutation<{ docId: string; certificateId: string; version: string; expiryDate: string | null }>(id, ({ docId, certificateId, version, expiryDate }) =>
+    clinicianService.approveCertificate(id, docId, certificateId, version, expiryDate));
 
 export const useRejectCertificate = (id: string) =>
-  useComplianceMutation<{ docId: string; certificateId: string; reason: string }>(id, ({ docId, certificateId, reason }) =>
-    clinicianService.rejectCertificate(id, docId, certificateId, reason));
+  useComplianceMutation<{ docId: string; certificateId: string; version: string; reason: string }>(id, ({ docId, certificateId, version, reason }) =>
+    clinicianService.rejectCertificate(id, docId, certificateId, version, reason));
 
 export const useClinicianComplianceGroups = (id: string): UseQueryResult<any, Error> =>
   useQuery<any, Error>({

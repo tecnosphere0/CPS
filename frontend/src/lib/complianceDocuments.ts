@@ -24,8 +24,10 @@ export interface ComplianceRow {
   fileName?: string | null;
   uploadedAt?: string | null;
   rejectReason?: string | null;
+  /** The file and date as they are now, for those who review. */
+  version?: string;
   /** A later upload than the one that counts. */
-  renewal?: { docId: string; status: string; expiryDate?: string | null; hasFile?: boolean; rejectReason?: string } | null;
+  renewal?: { docId: string; version?: string; status: string; expiryDate?: string | null; hasFile?: boolean; rejectReason?: string } | null;
   /** Not a document of the catalogue. */
   other?: boolean;
 }
@@ -50,10 +52,16 @@ export function complianceSections(checklist: ComplianceRow[] = [], groups: any[
 }
 
 /** The upload that waits for a decision: the document itself, or the renewal of one that still counts. */
-export function waitingForReview(row: ComplianceRow): { docId: string; expiryDate?: string | null } | null {
+export function waitingForReview(row: ComplianceRow): { docId: string; version?: string; expiryDate?: string | null } | null {
   if (row.renewal) return row.renewal.status === "uploaded" ? row.renewal : null;
-  return row.status === "uploaded" && row.docId ? { docId: row.docId, expiryDate: row.expiryDate } : null;
+  return row.status === "uploaded" && row.docId ? { docId: row.docId, version: row.version, expiryDate: row.expiryDate } : null;
 }
+
+/**
+ * What the decision is about: the version the reviewer opened, or the one on screen when they did not open it.
+ * The server refuses the decision when a later file has taken its place.
+ */
+export const reviewedVersion = (opened: Record<string, string>, id: string, onScreen?: string): string => opened[id] ?? onScreen ?? "";
 
 /** A clinician uploads what is missing, rejected, expired or about to expire, unless their upload is being reviewed. */
 export const clinicianMayUpload = (row: ComplianceRow): boolean =>

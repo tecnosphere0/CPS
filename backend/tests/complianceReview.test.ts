@@ -8,6 +8,7 @@ import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
+import { versionOf } from "./helpers/reviewVersion.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import { evaluateCompliance, fromCertificates, isExpiring, percentageOf, statusOn, ukDay } from "../lib/clinicianCompliance.js";
@@ -51,7 +52,10 @@ describe("Module 06 / Step 3: upload, review, percentage and pre-start checklist
     if (expiryDate) req.field("expiryDate", expiryDate);
     return req.attach("file", file[0], { filename: file[1], contentType: file[2] });
   };
-  const approve = (clinician: string, docId: string, body: any = {}) => as("compliance_training", "post", `${docs(clinician)}/${docId}/approve`).send(body);
+  const approve = async (clinician: string, docId: string, body: any = {}) =>
+    as("compliance_training", "post", `${docs(clinician)}/${docId}/approve`).send({ version: await versionOf(docId), ...body });
+  const reject = async (clinician: string, docId: string, reason: string, role = "compliance_training") =>
+    as(role, "post", `${docs(clinician)}/${docId}/reject`).send({ version: await versionOf(docId), reason });
   const percentage = async (clinician: string) => (await as("workforce", "get", `${V1}/clinicians/${clinician}/percentage`)).body;
   const preStart = async (clinician: string) => (await as("workforce", "get", `/api/rota/checks/compliance?clinicianId=${clinician}`)).body.data;
   const record = (id: string) => (Clinician as any).findById(id).lean();
@@ -124,9 +128,9 @@ describe("Module 06 / Step 3: upload, review, percentage and pre-start checklist
     expect(await percentage(own)).toMatchObject({ percentage: 100, valid: 10, shortfalls: [] });
     expect(await preStart(own)).toMatchObject({ passed: true, missing: [] });
 
-    // Rejected later: it no longer counts.
-    await as("compliance_training", "post", `${docs(own)}/${res.body.doc._id}/reject`).send({ reason: "Wrong person" });
-    expect(await percentage(own)).toMatchObject({ percentage: 90, valid: 9, shortfalls: [{ document: "DBS", status: "rejected", expiryDate: day(190) }] });
+    // Expired later: it no longer counts.
+    await (ClinicianComplianceDoc as any).findByIdAndUpdate(res.body.doc._id, { expiryDate: day(-2) });
+    expect(await percentage(own)).toMatchObject({ percentage: 90, valid: 9, shortfalls: [{ document: "DBS", status: "expired", expiryDate: day(-2) }] });
     expect(await preStart(own)).toMatchObject({ passed: false, missing: ["DBS"] });
   });
 
@@ -136,7 +140,7 @@ describe("Module 06 / Step 3: upload, review, percentage and pre-start checklist
     expect([refused.status, refused.body.message]).toEqual([400, 'An expiry date is required for "DBS"']);
     expect((await send("clinician", c, "GPhC")).status).toBe(400);
     const needsDate = (await as("clinician", "get", docs(c))).body.checklist.filter((r: any) => r.dateRequired).map((r: any) => r.name).sort();
-    expect(needsDate).toEqual(["DBS", "GPhC", "Indemnity"]); // the forms ask for it
+    expect(needsDate).toEqual(["DBS", "GPhC", "Indemnity", "Mandatory Training"]); // the forms ask for it
     expect((await send("clinician", c, "NDA", day(100))).body.doc.expiryDate).toBeNull();     // does not expire
     expect((await send("clinician", c, "Passport")).body.doc).toMatchObject({ status: "uploaded", expiryDate: null }); // not decided (pt22)
     expect((await send("clinician", c, "DBS", "31/12/2030")).status).toBe(400);
@@ -152,9 +156,9 @@ describe("Module 06 / Step 3: upload, review, percentage and pre-start checklist
   describe("a rejection", () => {
     it("needs a reason, which the clinician sees and is emailed", async () => {
       const doc = (await send("clinician", own, "DBS", day(200))).body.doc;
-      expect((await as("compliance_training", "post", `${docs(own)}/${doc._id}/reject`).send({ reason: " " })).status).toBe(400);
+      expect((await as("compliance_training", "post", `${docs(own)}/${doc._id}/reject`).send({ version: await versionOf(doc._id), reason: " " })).status).toBe(400);
       expect(mail).not.toHaveBeenCalled();
-      const res = await as("compliance_training", "post", `${docs(own)}/${doc._id}/reject`).send({ reason: "The photo is blurred" });
+      const res = await reject(own, doc._id, "The photo is blurred");
       expect(res.body).toMatchObject({ emailSent: true, doc: { status: "rejected", rejectReason: "The photo is blurred" } });
       expect(mail).toHaveBeenCalledTimes(1);
       expect(mail.mock.calls[0][0]).toEqual({ name: "Own Clinician", email: "own.clinician@example.test", document: "DBS", reason: "The photo is blurred" });
@@ -166,7 +170,7 @@ describe("Module 06 / Step 3: upload, review, percentage and pre-start checklist
       const c = await makeClinician({ email: "someone@example.test" });
       const doc = await addDoc(c, "DBS", { status: "uploaded" });
       mail.mockImplementation(async () => { throw new Error("mail server down"); });
-      const res = await as("super_admin", "post", `${docs(c)}/${doc._id}/reject`).send({ reason: "Expired" });
+      const res = await reject(c, doc._id, "Expired", "super_admin");
       expect(res.body.emailSent).toBe(false);
       expect((await stored(doc._id)).status).toBe("rejected");
     });
@@ -263,22 +267,23 @@ describe("Module 06 / Step 3: upload, review, percentage and pre-start checklist
     const url = `${docs(c)}/${doc._id}/certificates`;
     const add = async (name: string, expiryDate: string) =>
       (await as("super_admin", "post", url).field("name", name).field("expiryDate", expiryDate).attach("file", PDF, { filename: "c.pdf", contentType: "application/pdf" })).body.certificate;
-    const decide = (certificate: any, what: "approve" | "reject", body: any = {}) => as("compliance_training", "post", `${url}/${certificate._id}/${what}`).send(body);
+    const decide = async (certificate: any, what: "approve" | "reject", body: any = {}) =>
+      as("compliance_training", "post", `${url}/${certificate._id}/${what}`).send({ version: await versionOf(doc._id, certificate._id), ...body });
     const state = async () => { const { status, expiryDate } = await stored(doc._id); return [status, expiryDate, (await percentage(c)).valid]; };
 
     const [fire, safeguarding] = [await add("Fire", day(200)), await add("Safeguarding", day(90))];
-    expect(await state()).toEqual(["uploaded", day(90), 0]);
+    expect(await state()).toEqual(["uploaded", null, 0]); // no date that was approved
     await decide(fire, "approve");
-    expect(await state()).toEqual(["uploaded", day(90), 0]); // one of two
+    expect(await state()).toEqual(["uploaded", day(200), 0]); // one of two
     expect((await approve(c, doc._id)).status).toBe(409);     // not past its certificates
     await decide(safeguarding, "approve", { expiryDate: day(100) });
     expect(await state()).toEqual(["approved", day(100), 1]);
 
     const third = await add("Moving and Handling", day(50));
-    expect(await state()).toEqual(["uploaded", day(50), 0]);
+    expect(await state()).toEqual(["uploaded", day(100), 0]);
     expect((await decide(third, "reject", { reason: "Not signed" })).body.emailSent).toBe(true);
     expect(mail.mock.calls[0][0]).toMatchObject({ email: "trainee@example.test", document: "Mandatory Training: Moving and Handling", reason: "Not signed" });
-    expect(await state()).toEqual(["rejected", day(50), 0]);
+    expect(await state()).toEqual(["rejected", day(100), 0]);
     await as("super_admin", "delete", `${url}/${third._id}`);
     expect(await state()).toEqual(["approved", day(100), 1]);
 
@@ -389,26 +394,30 @@ describe("Module 06 / Step 3: upload, review, percentage and pre-start checklist
       expect(ukDay(Date.parse("2027-01-01T23:30:00Z"))).toBe("2027-01-01");
     });
 
-    it("expiring: approved and within 30 days, for training 60", () => {
-      const expiring = (expiryDate: string | null, category = "dbs", status = "approved") => isExpiring({ status, expiryDate }, category, today);
-      expect([expiring("2027-04-09"), expiring("2027-04-10"), expiring("2027-05-09", "training"), expiring("2027-05-10", "training")]).toEqual([true, false, true, false]);
-      expect([expiring("2027-03-09"), expiring(null), expiring("2027-03-20", "dbs", "uploaded")]).toEqual([false, false, false]);
+    it("expiring: approved, from the first reminder day in the catalogue", () => {
+      const expiring = (expiryDate: string | null, reminderDays = [30, 14, 7, 0], status = "approved") => isExpiring({ status, expiryDate }, { reminderDays }, today);
+      const training = [60, 30, 7, 0];
+      expect([expiring("2027-04-09"), expiring("2027-04-10"), expiring("2027-05-09", training), expiring("2027-05-10", training)]).toEqual([true, false, true, false]);
+      expect([expiring("2027-03-09"), expiring(null), expiring("2027-03-20", undefined, "uploaded"), expiring("2027-03-11", [])]).toEqual([false, false, false, false]);
     });
 
     it("the percentage: 100 only when nothing is missing, and by clinician type", () => {
-      expect([percentageOf(0, 10), percentageOf(8, 10), percentageOf(299, 300), percentageOf(3, 3), percentageOf(0, 0)]).toEqual([0, 80, 99, 100, 100]);
+      expect([percentageOf(0, 10), percentageOf(8, 10), percentageOf(299, 300), percentageOf(3, 3), percentageOf(0, 0)]).toEqual([0, 80, 99, 100, 0]);
       const valid = [{ catalogueId: "e1", status: "approved", expiryDate: "2028-01-01" }];
       expect(evaluateCompliance("IP", [], [entry], at)).toMatchObject({ percentage: 0, required: 1 });
-      expect(evaluateCompliance("IP", valid, [entry], at)).toMatchObject({ percentage: 100, valid: 1 });
-      expect(evaluateCompliance("Technician", [], [entry], at)).toMatchObject({ percentage: 100, required: 0 });
+      expect(evaluateCompliance("IP", valid, [entry], at)).toMatchObject({ percentage: 100, valid: 1, complete: true });
+      expect(evaluateCompliance("Technician", [], [entry], at)).toMatchObject({ percentage: 0, required: 0, complete: false }); // nothing required, so nothing checked
       expect(evaluateCompliance("", [], [entry], at)).toMatchObject({ percentage: 0, required: 1 }); // type not known: everything
     });
 
     it("certificates: the earliest date, the worst state, and the latest version of each name", () => {
       const cert = (name: string, status: string, expiryDate: string | null, uploadedAt = "1") => ({ name, status, expiryDate, uploadedAt });
-      expect(fromCertificates([cert("A", "approved", "2028-01-01"), cert("B", "approved", "2027-06-01"), cert("C", "approved", null)], today)).toEqual({ status: "approved", expiryDate: "2027-06-01" });
+      expect(fromCertificates([cert("A", "approved", "2028-01-01"), cert("B", "approved", "2027-06-01"), cert("C", "approved", null)], today)).toMatchObject({ status: "approved", expiryDate: "2027-06-01" });
       expect(fromCertificates([cert("A", "approved", "2028-01-01"), cert("B", "approved", "2027-03-09")], today).status).toBe("expired");
-      expect(fromCertificates([cert("A", "expired", "2027-01-01", "1"), cert("a ", "approved", "2028-01-01", "2")], today)).toEqual({ status: "approved", expiryDate: "2028-01-01" });
+      expect(fromCertificates([cert("A", "expired", "2027-01-01", "1"), cert("a ", "approved", "2028-01-01", "2")], today)).toMatchObject({ status: "approved", expiryDate: "2028-01-01" });
+      // A date that nobody approved is not the date of the training.
+      expect(fromCertificates([cert("A", "approved", "2028-01-01"), cert("B", "uploaded", "2027-04-01")], today)).toMatchObject({ status: "uploaded", expiryDate: "2028-01-01" });
+      expect(fromCertificates([cert("A", "rejected", "2027-04-01")], today)).toMatchObject({ status: "rejected", expiryDate: null });
     });
   });
 });
