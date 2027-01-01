@@ -2,7 +2,9 @@
  * lib/cppe.ts: how far a clinician is with CPPE (TRN 09, TRN 10): the 28 days, the 18 months, and on track or behind.
  *
  * The days come from two places: `daysUsedBefore` on the record (from before Module 08 counts them) and the approved
- * CPPE days of Module 08. While either is not known the number of days is not known, and nothing here turns that into 0.
+ * CPPE days of Module 08. While Module 08 does not answer, the number of days is not known and is never shown as 0. Once it
+ * does, a record without `daysUsedBefore` counts from 0, and `daysBeforeMissing` says so: otherwise nobody would ever get a
+ * figure, because that field is empty until somebody fills it in.
  *
  * PROVISIONAL, open in section 10 pt23:
  *   - the days expected by now grow evenly over the course, in whole days: 28 days in 18 months is one in about 20 days;
@@ -42,7 +44,10 @@ export interface CppeProgress {
   daysKnown: boolean;
   daysUsed: number | null;
   daysBooked: number | null;
+  /** What can still be booked: the maximum less the days used and the days booked. */
   daysLeft: number | null;
+  /** The days count from 0 because nobody has entered those from before Module 08. */
+  daysBeforeMissing: boolean;
   partDays: number | null;
   daysExpected: number | null;
   progress: (typeof CPPE_PROGRESS)[number] | null;
@@ -56,12 +61,12 @@ export interface CppeProgress {
 /** `record` has its limits filled in; `approved` is what Module 08 says of this clinician, null when that is not known. */
 export function cppeProgress(record: any, approved: ApprovedCppeDay[] | null, today: string): CppeProgress {
   const status = cppeStatusOf(record);
-  const { startDate: start, maxDays, courseMonths, daysUsedBefore: usedBefore } = record;
+  const { startDate: start, maxDays, courseMonths } = record;
   const endsOn = start ? addMonths(start, courseMonths) : null;
   const running = status === "enrolled" && !!start;
   const result: CppeProgress = {
     status, courseEndsOn: endsOn, monthsRemaining: null, courseEnded: running && endsOn! <= today, daysKnown: false,
-    daysUsed: null, daysBooked: null, daysLeft: null, partDays: null, daysExpected: null, progress: null, overLimit: null,
+    daysUsed: null, daysBooked: null, daysLeft: null, daysBeforeMissing: false, partDays: null, daysExpected: null, progress: null, overLimit: null,
     behindSince: null, noDatesSince: null,
   };
 
@@ -74,7 +79,8 @@ export function cppeProgress(record: any, approved: ApprovedCppeDay[] | null, to
     result.daysExpected = expectedOn(today);
     result.progress = "not_known";
   }
-  if (approved === null || usedBefore == null) return result;
+  if (approved === null) return result;
+  const usedBefore = record.daysUsedBefore ?? 0;
 
   const days = [...approved].sort((a, b) => a.date.localeCompare(b.date));
   const full = days.filter((d) => d.hours === null).map((d) => d.date);
@@ -83,7 +89,8 @@ export function cppeProgress(record: any, approved: ApprovedCppeDay[] | null, to
   const used = usedBefore + upTo(full, today);
   const total = usedBefore + full.length;
   Object.assign(result, {
-    daysKnown: true, daysUsed: used, daysBooked: total - used, daysLeft: Math.max(maxDays - used, 0), partDays: part.length,
+    daysKnown: true, daysUsed: used, daysBooked: total - used, daysLeft: Math.max(maxDays - total, 0), partDays: part.length,
+    daysBeforeMissing: record.daysUsedBefore == null && (status === "enrolled" || status === "completed"),
     // A part day is more than nothing and less than a day.
     overLimit: total > maxDays ? true : part.length && total + part.length > maxDays ? null : false,
   });
@@ -103,13 +110,16 @@ export function cppeProgress(record: any, approved: ApprovedCppeDay[] | null, to
   return result;
 }
 
+/** The limits for everybody (section 10 pt10). Until Module 14 has a screen for settings they are changed on the CPPE screen. */
+export const cppeSettings = async (): Promise<{ maxDays: number; courseMonths: number; updatedAt: string }> =>
+  (await query(`SELECT max_days AS "maxDays", course_months AS "courseMonths", updated_at AS "updatedAt" FROM cppe_settings`)).rows[0];
+
 /** The CPPE records of these clinicians, with their limits, days and progress. */
 export async function cppeRecords(clinicians: any[], today: string): Promise<any[]> {
-  const [settings, approved] = await Promise.all([
-    query(`SELECT max_days AS "maxDays", course_months AS "courseMonths" FROM cppe_settings`),
+  const [defaults, approved] = await Promise.all([
+    cppeSettings(),
     leaveModule.approvedCppeDays(clinicians.map((c) => c._id)),
   ]);
-  const defaults = settings.rows[0];
   return clinicians.map((c) => {
     const record = {
       ...c.cppeStatus, clinicianId: c._id, clinicianName: c.fullName,

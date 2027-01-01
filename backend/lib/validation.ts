@@ -690,7 +690,11 @@ export const updateSessionSchema = z.strictObject({
   notes:         longText.optional(),
   actionItems:   actionItems.optional(),
 }).refine(...notEmpty);
-export const sessionStatusSchema = z.strictObject({ status: sessionStatus, statusReason: z.string().trim().max(1000).optional() }).superRefine(reasonWhenNotHeld);
+export const sessionStatusSchema = z.strictObject({
+  status: sessionStatus, statusReason: z.string().trim().max(1000).optional(),
+  /** true = a colour that was set by hand goes, and the colour follows the status again. */
+  resetRag: z.boolean().optional(),
+}).superRefine(reasonWhenNotHeld);
 export const sessionRagSchema = z.strictObject({ ragStatus, reason: filled("A reason", 1000) });
 export const reflectionSchema = z.strictObject({ text: longText.optional(), submit: flag.default(false) });
 export const sessionListQuerySchema = z.object({
@@ -733,6 +737,9 @@ export const updateCppeSchema = z.strictObject({
   modules:      cppeModules.optional(),
   notes:        longText.optional(),
 }).refine(...notEmpty);
+
+/** The limits of TRN 09: the days of CPPE leave and the length of the course. */
+export const cppeSettingsSchema = z.strictObject({ maxDays: z.number().int().min(1).max(366).optional(), courseMonths: z.number().int().min(1).max(120).optional() }).refine(...notEmpty);
 
 export const cppeListQuerySchema = z.object({
   status: z.enum(CPPE_STATUSES).optional(), progress: z.enum(CPPE_PROGRESS).optional(), maxMonthsRemaining: z.coerce.number().int().min(0).max(120).optional(),

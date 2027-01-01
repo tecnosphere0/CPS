@@ -6,9 +6,9 @@ import Clinician from "../models/Clinician.js";
 import { saveCppe } from "../lib/clinicianStore.js";
 import { isCurrentClinician, ukDay } from "../lib/clinicianCompliance.js";
 import { isOwnStaff } from "../lib/complianceAccess.js";
-import { cppeRecords, cppeStatusOf, cppeSummary } from "../lib/cppe.js";
+import { cppeRecords, cppeSettings, cppeStatusOf, cppeSummary } from "../lib/cppe.js";
 import { clinicianFor, cppeView, roleOf } from "../lib/trainingAccess.js";
-import { auditChange, handle, refusal } from "../lib/trainingStore.js";
+import { auditChange, changeOne, handle, now, refusal } from "../lib/trainingStore.js";
 
 const recordOf = async (clinician: any) => (await cppeRecords([clinician], ukDay()))[0];
 
@@ -32,6 +32,22 @@ export const listCppe = handle(async (req, res) => {
       && (maxMonthsRemaining === undefined || (r.monthsRemaining !== null && r.monthsRemaining <= maxMonthsRemaining)))
     .map((r) => cppeView(r, user));
   res.json({ records, total: records.length, summary: cppeSummary(all) });
+});
+
+/** GET /cppe/settings: the limits for everybody (section 10 pt10). */
+export const getCppeSettings = handle(async (_req, res) => { res.json({ settings: await cppeSettings() }); });
+
+/** PUT /cppe/settings. Every clinician without a limit of their own follows it at once. */
+export const updateCppeSettings = handle(async (req, res) => {
+  const { maxDays, courseMonths } = req.body;
+  const changed = (await changeOne({
+    table: "cppe_settings", where: "t.id", params: [],
+    set: { ...(maxDays !== undefined && { max_days: maxDays }), ...(courseMonths !== undefined && { course_months: courseMonths }), updated_at: now() },
+  }))!;
+  await auditChange(req, "UPDATE_CPPE_SETTINGS", "CppeSettings", {
+    id: "cppe_settings", detail: `CPPE limits set to ${changed.after.max_days} days in ${changed.after.course_months} months`, ...changed,
+  });
+  res.json({ settings: await cppeSettings() });
 });
 
 /** GET /clinicians/:id/cppe */

@@ -12,7 +12,7 @@ import {
   validateBody, validateParams, validateQuery, uuidParam, emptyBodySchema, trainingFileLinkSchema,
   createSessionSchema, updateSessionSchema, sessionStatusSchema, sessionRagSchema, reflectionSchema, sessionListQuerySchema, supervisionFormSchema,
   missedLogQuerySchema, rebookingSchema, createCompetencySchema, updateCompetencySchema, clinicianCompetencySchema, selfAssessmentSchema,
-  updateCppeSchema, cppeListQuerySchema, createAlertSchema, updateAlertSchema, createResourceSchema, updateResourceSchema, resourceListQuerySchema,
+  updateCppeSchema, cppeListQuerySchema, cppeSettingsSchema, createAlertSchema, updateAlertSchema, createResourceSchema, updateResourceSchema, resourceListQuerySchema,
 } from "../lib/validation.js";
 import { only, CONTENT_ROLES, LIBRARY_ROLES, MANAGERS, MISSED_LOG_ROLES, RAG_CHANGE_ROLES, STATUS_ROLES } from "../lib/trainingAccess.js";
 import {
@@ -24,7 +24,7 @@ import {
   createCompetency, deleteCompetency, getClinicianCompetencies, listCompetencies, requestFramework, reviewFramework, saveSelfAssessment,
   setClinicianCompetency, updateCompetency,
 } from "../controllers/competencyController.js";
-import { getCppe, listCppe, updateCppe } from "../controllers/cppeController.js";
+import { getCppe, getCppeSettings, listCppe, updateCppe, updateCppeSettings } from "../controllers/cppeController.js";
 import { acknowledgeAlert, createAlert, deleteAlert, listAcknowledgements, listAlerts, updateAlert } from "../controllers/mhraController.js";
 import { addResourceVersion, createResource, deleteResource, listResources, updateResource } from "../controllers/resourceController.js";
 import { createTrainingFileLink, openTrainingFile } from "../controllers/trainingFileController.js";
@@ -47,15 +47,17 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *   get:
  *     summary: Each current clinician with their RAG status, last and next session
  *     description: >
- *       The colour is that of the latest session recorded as attended (green) or missed (red), or changed by hand
- *       (`ragFrom`). A cancelled session does not count and a booked one changes nothing; a clinician who has only
- *       bookings is amber. `null` means nothing is recorded yet. `autoConfirmed` counts sessions that are green because
- *       their day went by and nobody cancelled them; `toConfirm` counts past bookings that were not marked, because the
- *       calendar contradicts them or cannot be read. `calendarSync` has the state of each calendar that is read.
+ *       The colour is that of the session in the current calendar month, in the UK (`month`, `ragFrom`): booked is amber,
+ *       attended green, missed red, and a colour changed by hand stays. With several sessions in the month, attended comes
+ *       before booked and booked before missed. Without one it is red when the month before ended without a session, and
+ *       else `null`. `olderEntries` counts the entries from before this module, which have no status.
+ *       `autoConfirmed` counts sessions that are green because their day went by and nobody cancelled them; `toConfirm`
+ *       counts past bookings that were not marked: the calendar contradicts them, cannot be read, or is the only thing
+ *       that says there was a session. `calendarSync` has the state of each calendar that is read.
  *       An ops_manager gets their own staff only.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ clinicians, total, calendarSync: { connected, calendars } }" }
+ *       200: { description: "{ clinicians, total, month, calendarSync: { connected, calendars } }" }
  *       403: { description: Role not allowed }
  * /api/v1/training/cron/daily:
  *   post:
@@ -63,12 +65,13 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *     description: >
  *       A booking whose day went by and that was not cancelled becomes attended and green, marked as confirmed by the
  *       system (`autoConfirmed` on the session). The month that ended last becomes red, with an entry in the missed log, for each clinician who was in service all
- *       month and had no session in it. A reflection becomes overdue on day 7. Then the reminders to clinicians and the
+ *       month and had no session in it; months the job did not run in are made up for. A reflection becomes overdue on day
+ *       7. A clinician who started after an MHRA alert was sent is given it. Then the reminders to clinicians and the
  *       alerts of TRN 14 go out by email. Running it again on the same day changes and sends nothing.
  *       `leaveChecked: false` means that nobody was left out for leave, because Module 08 is not there yet.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ success, autoConfirmed, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, left } } } }, or { success, skipped }" }
+ *       200: { description: "{ success, autoConfirmed, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, alertsToStarters, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, left } } } }, or { success, skipped }" }
  *       401: { description: The secret is missing or wrong }
  * /api/v1/training/cron/absence-notices:
  *   post:
@@ -84,11 +87,14 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *   post:
  *     summary: Reads the supervisors' calendars from Microsoft (CRON_SECRET), also as GET for the scheduler
  *     description: >
- *       To be called every 30 minutes once the calendars are connected; until then it answers `connected: false`. It
- *       never sets a status or a colour. When a calendar cannot be read, Compliance and Training is told once.
+ *       To be called every 30 minutes; until the calendars are connected it answers `connected: false`. A meeting to come of
+ *       a clinician with their own supervisor books a session (amber), and the booking moves or is cancelled with its
+ *       meeting. It never sets green or red, and never changes what a person set. Past bookings are marked as by the daily
+ *       job. When a calendar cannot be read, Compliance and Training is told once. From 07:00 UK time it also sends the
+ *       notices of rule 20 that were not finished.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ success, connected, read, failed, unknown, notices }" }
+ *       200: { description: "{ success, connected, read, failed, unknown, booked, moved, cancelled, autoConfirmed, notices }" }
  *       401: { description: The secret is missing or wrong }
  */
 router.get("/supervision-tracker", ...status, getTracker);
@@ -172,17 +178,19 @@ router.post("/clinicians/:id/supervisions", ...managers, ids("id"), validateBody
  *     tags: [Training]
  *     responses:
  *       200: { description: Deleted }
- *       409: { description: The session has a locked original }
+ *       409: { description: "The session has an original, a submitted reflection or a form, or is in the missed and cancelled log" }
  * /api/v1/training/supervisions/{sessionId}/status:
  *   patch:
  *     summary: Mark a session booked, attended, missed or cancelled (super_admin, compliance_training)
  *     description: >
  *       `statusReason` is required for missed and cancelled. The RAG status follows: amber, green, red, none. A month
- *       without a session can only be missed or cancelled (for example because of leave).
+ *       without a session can only be missed or cancelled (for example because of leave). A colour that was set by hand
+ *       stays; `resetRag: true` lets it follow the status again.
  *     tags: [Training]
  *     responses:
  *       200: { description: "{ session }" }
  *       400: { description: The reason is missing }
+ *       409: { description: The session is still to come, so it cannot be attended or missed yet }
  * /api/v1/training/supervisions/{sessionId}/rag:
  *   patch:
  *     summary: Change the RAG status by hand, with a reason (super_admin, compliance_training, workforce)
@@ -386,8 +394,9 @@ router.post("/clinicians/:id/competency-framework/review", ...managers, ids("id"
  *     summary: The CPPE progress of the current clinicians, with the figures over all of them
  *     description: >
  *       An ops_manager gets their own staff only. ops_manager and workforce do not get the notes and the exemption reason.
- *       The days used come from Module 08 and from `daysUsedBefore`. While either is not known, `daysKnown` is false, the
- *       days are null and `progress` is `not_known`; that never means 0 days. `progress` compares the days used with those
+ *       The days used come from Module 08 and from `daysUsedBefore`. While Module 08 does not answer, `daysKnown` is false, the
+ *       days are null and `progress` is `not_known`; that never means 0 days. Once it does, a record without
+ *       `daysUsedBefore` counts from 0 and has `daysBeforeMissing`. `daysLeft` is what can still be booked. `progress` compares the days used with those
  *       expected by now, spread evenly over the course (provisional). A filter narrows `records`, not `summary`.
  *     tags: [Training]
  *     parameters:
@@ -398,6 +407,18 @@ router.post("/clinicians/:id/competency-framework/review", ...managers, ids("id"
  *       200: { description: "{ records, total, summary }" }
  *       400: { description: A filter is wrong }
  *       403: { description: Role not allowed }
+ * /api/v1/training/cppe/settings:
+ *   get:
+ *     summary: The days and months of CPPE for everybody
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ settings: { maxDays, courseMonths, updatedAt } }" }
+ *   put:
+ *     summary: Change them (super_admin, compliance_training)
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ settings }" }
+ *       400: { description: A number is out of range }
  * /api/v1/training/clinicians/{id}/cppe:
  *   get:
  *     summary: A clinician's CPPE record; a clinician gets their own
@@ -413,6 +434,8 @@ router.post("/clinicians/:id/competency-framework/review", ...managers, ids("id"
  *       400: { description: A field is wrong or not known; nothing was saved }
  */
 router.get("/cppe", ...status, validateQuery(cppeListQuerySchema), listCppe);
+router.get("/cppe/settings", ...status, getCppeSettings);
+router.put("/cppe/settings", ...managers, validateBody(cppeSettingsSchema), updateCppeSettings);
 router.get("/clinicians/:id/cppe", ...statusOrOwn, ids("id"), getCppe);
 router.put("/clinicians/:id/cppe", ...managers, ids("id"), validateBody(updateCppeSchema), updateCppe);
 

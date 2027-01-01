@@ -73,8 +73,15 @@ describe("CPPE progress (TRN 09, TRN 10)", () => {
 
     it("a day counts as used from its own date, and as booked before it", () => {
       const days = [day("2026-03-01"), day("2026-04-01"), day("2026-05-01")];
-      expect(on("2026-03-31", days, { daysUsedBefore: 2.5 })).toMatchObject({ daysKnown: true, daysUsed: 3.5, daysBooked: 2, daysLeft: 24.5 });
-      expect(on("2026-04-01", days)).toMatchObject({ daysUsed: 2, daysBooked: 1, daysLeft: 26 });
+      expect(on("2026-03-31", days, { daysUsedBefore: 2.5 })).toMatchObject({ daysKnown: true, daysUsed: 3.5, daysBooked: 2, daysLeft: 22.5 });
+      expect(on("2026-04-01", days)).toMatchObject({ daysUsed: 2, daysBooked: 1, daysLeft: 25 });
+    });
+
+    it("REGRESSION: a record without the days from before counts from 0 once Module 08 answers, and says so", () => {
+      const found = on("2026-12-01", [day("2026-02-01"), day("2026-12-20")], { daysUsedBefore: null });
+      expect(found).toMatchObject({ daysKnown: true, daysUsed: 1, daysBooked: 1, daysLeft: 26, daysBeforeMissing: true, daysExpected: 16, progress: "behind" });
+      expect(on("2026-12-01", [], { daysUsedBefore: 0 }).daysBeforeMissing).toBe(false);
+      expect(on("2026-12-01", null, { daysUsedBefore: null })).toMatchObject({ daysKnown: false, daysBeforeMissing: false });
     });
 
     it("on track when the days used are at least those expected by now, behind when they are not", () => {
@@ -100,9 +107,8 @@ describe("CPPE progress (TRN 09, TRN 10)", () => {
       expect(on("2026-06-01", [...full, day("2026-05-01", 3)]).overLimit).toBeNull();
     });
 
-    it.each([["Module 08 does not say", null, 5], ["nobody entered the days before", [day("2026-02-01")], null]])(
-      "not known is never 0: %s", (_why, approved, daysUsedBefore) =>
-        expect(on("2026-12-01", approved, { daysUsedBefore })).toMatchObject({
+    it("not known is never 0: Module 08 does not say", () =>
+        expect(on("2026-12-01", null, { daysUsedBefore: 5 })).toMatchObject({
           daysKnown: false, daysUsed: null, daysBooked: null, daysLeft: null, partDays: null, overLimit: null, progress: "not_known", behindSince: null, noDatesSince: null,
           daysExpected: 16, monthsRemaining: 7,
         }));
@@ -174,7 +180,7 @@ describe("CPPE progress (TRN 09, TRN 10)", () => {
         ...[-50, -40, -30, -20, 10].map((n) => ({ clinicianId: a, date: after(ukDay(), n), hours: null })),
         { clinicianId: b, date: after(ukDay(), -5), hours: null },
       ]);
-      expect(await read(a, "ops_manager")).toMatchObject({ daysKnown: true, daysUsed: 5, daysBooked: 1, daysLeft: 23, progress: "on_track" });
+      expect(await read(a, "ops_manager")).toMatchObject({ daysKnown: true, daysUsed: 5, daysBooked: 1, daysLeft: 22, progress: "on_track" });
       expect(await read(b, "workforce")).toMatchObject({ daysUsed: 2, daysBooked: 0, daysLeft: 26, progress: "behind" });
       const behind = await ok(as("director", "get", "/cppe?progress=behind"));
       expect(ids(behind)).toContain(b);
@@ -235,6 +241,22 @@ describe("CPPE progress (TRN 09, TRN 10)", () => {
       expect(own.summary.clinicians).toBe(own.records.length);
       for (const r of own.records) expect(r).not.toHaveProperty("notes");
       expect((await as("clinician", "get", "/cppe")).status).toBe(403);
+    });
+
+    it("the limits for everybody can be read by who sees CPPE and changed by a manager, with an audit entry", async () => {
+      const id = await newClinician("Settings");
+      await ok(save(id, { enrolled: true, startDate: "2026-01-15" }));
+      const put = (role: string, body: any) => as(role, "put", "/cppe/settings").send(body);
+      try {
+        for (const role of ["ops_manager", "workforce", "director"]) expect((await put(role, { maxDays: 30 })).status).toBe(403);
+        for (const wrong of [{}, { maxDays: 0 }, { maxDays: 1.5 }, { courseMonths: 121 }, { days: 3 }]) expect((await put("compliance_training", wrong)).status).toBe(400);
+        expect((await ok(put("compliance_training", { maxDays: 30 }))).settings).toMatchObject({ maxDays: 30, courseMonths: 18 });
+        expect((await ok(put("super_admin", { courseMonths: 12 }))).settings).toMatchObject({ maxDays: 30, courseMonths: 12 });
+        expect((await ok(as("workforce", "get", "/cppe/settings"))).settings).toMatchObject({ maxDays: 30, courseMonths: 12 });
+        expect(await read(id)).toMatchObject({ maxDays: 30, courseMonths: 12, courseEndsOn: "2027-01-15" });
+        const entries = await prisma.auditLog.findMany({ where: { action: "UPDATE_CPPE_SETTINGS" }, orderBy: { createdAt: "asc" } }) as any[];
+        expect(entries.map((e) => [e.before.maxDays, e.after.maxDays, e.before.courseMonths, e.after.courseMonths])).toEqual([[28, 30, 18, 18], [30, 30, 18, 12]]);
+      } finally { await query(`UPDATE cppe_settings SET max_days = 28, course_months = 18`); }
     });
 
     it("the limits come from the settings unless the record has its own", async () => {

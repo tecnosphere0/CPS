@@ -3,7 +3,7 @@
  *
  * STUB. Module 08 is not built (agreed build-order exception). Nothing is made up: null means "not known", which a
  * caller must show as such, never as 0 days used or as nobody absent. Module 08 replaces the object at the bottom; the
- * callers do not change. It also calls `sendAtOnce("absence_meeting", clinicianId)` when it records an absence, as
+ * callers do not change. It also calls `tellAboutAbsence(clinicianId)` when it records an absence, as
  * controllers/leaveController.ts does today.
  *
  * `absencesOn` is the one answer given before that: from the leave log of Module 03, the only place where approved

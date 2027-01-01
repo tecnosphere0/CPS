@@ -61,7 +61,7 @@ export const pick = (all: any, fields: readonly string[]): any =>
   Object.fromEntries(fields.filter((field) => field in all).map((field) => [field, all[field]]));
 
 const CPPE_STATUS = ["clinicianId", "clinicianName", "enrolled", "exempt", "completed", "startDate", "maxDays", "courseMonths", "enrolledAt", "completedAt", "progressPct", "modules",
-  "status", "courseEndsOn", "monthsRemaining", "courseEnded", "daysUsedBefore", "daysKnown", "daysUsed", "daysBooked", "daysLeft", "partDays",
+  "status", "courseEndsOn", "monthsRemaining", "courseEnded", "daysUsedBefore", "daysKnown", "daysUsed", "daysBooked", "daysLeft", "daysBeforeMissing", "partDays",
   "daysExpected", "progress", "overLimit", "behindSince", "noDatesSince"];
 const CPPE_DETAILS = ["exemptReason", "notes"];
 
