@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "crypto";
 import { query } from "../config/db.js";
 
 export type RotaEvent =
-  | "rota_gap" | "cover_unfilled" | "restricted_booking_attempt"
+  | "rota_gap" | "cover_unfilled" | "cover_email_not_set_up" | "leave_cover_stands" | "restricted_booking_attempt"
   | "rota_not_confirmed" | "rota_not_sent" | "rota_sent"
   | "shift_booked" | "shift_changed" | "shift_cancelled";
 

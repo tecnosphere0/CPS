@@ -40,7 +40,7 @@ import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
 import { auditContextMiddleware } from "./middleware/auditContext.js";
 import { auditWritePathsMiddleware } from "./middleware/auditLogger.js";
-import { startRotaScheduler } from "./services/rotaGapService.js";
+
 
 import authConfig from "./config/authConfig.js";
 import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
@@ -386,10 +386,6 @@ async function startServer() {
     await verifyEmailHashBootGuard();
     log.ok("Email hash boot guard passed");
 
-    if (process.env.NODE_ENV !== "test") {
-      startRotaScheduler();
-      log.ok("Rota scheduler started");
-    }
 
     app.listen(PORT, () => {
       log.ok(`Server running on http://localhost:${PORT}`);
@@ -404,7 +400,7 @@ async function startServer() {
 const isMain = fileURLToPath(import.meta.url) === process.argv[1];
 
 // On Vercel (serverless) the app is imported by api/index.ts and must NOT call app.listen,
-// run the boot-time schema ensure, or start the interval schedulers — the function handler
+// or run the boot-time schema ensure — the function handler
 // serves requests and Vercel Cron drives the scheduled jobs. Locally/other envs: unchanged.
 if (isMain && process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
   startServer();

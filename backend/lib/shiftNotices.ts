@@ -41,7 +41,11 @@ async function tell(type: RotaEvent, clinicianId: string, message: string, shift
   try {
     const { userId, email } = await contactOf(clinicianId);
     await raiseEvent(type, { users: [userId] }, message, { shiftId: shift.id, clinicianId, date: shift.date });
-    if (type !== "shift_cancelled" || !email || !mailIsConfigured()) return;
+    if (type !== "shift_cancelled") return;
+    if (!email || !mailIsConfigured()) {
+      console.warn(`[ROTA] The clinician of shift ${shift.id} got no cancellation email: ${email ? "EMAIL_HOST is not set" : "there is no email address"}`);
+      return;
+    }
     await sendMail({ to: [email], subject: `Shift cancelled: ${dateText(shift.date)}`, html: mailHtml("Shift cancelled", message) });
   } catch (err: any) {
     // The change to the rota is saved; it does not fail because the clinician could not be told.

@@ -11,13 +11,19 @@ const { addDays, addMonths, londonToday, londonInstant, startsIn } = await impor
 const { runDailyGapDetection } = await import("../services/rotaGapService.js");
 const { recordGap } = await import("../lib/rotaGaps.js");
 const { syncLeaveToRota } = await import("../controllers/leaveController.js");
+const { bankHolidaysOf } = await import("../lib/bankHolidays.js");
 
 describe("Module 05 / Step 4 — gaps and cover", () => {
   let w: Awaited<ReturnType<typeof rotaTestWorld>>;
   const env = { EMAIL_HOST: "mail.test", OPS_EMAIL: "cover@cps.test", CRON_SECRET: "cron-secret-of-this-test" };
   const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
   const today = londonToday();
-  const mondayFrom = (date: string) => addDays(date, (8 - new Date(`${date}T00:00:00Z`).getUTCDay()) % 7);
+  /** The first Monday from this day on that is no bank holiday: a base pattern has no slot on those. */
+  const mondayFrom = (date: string) => {
+    let monday = addDays(date, (8 - new Date(`${date}T00:00:00Z`).getUTCDay()) % 7);
+    while (bankHolidaysOf(Number(monday.slice(0, 4))).has(monday)) monday = addDays(monday, 7);
+    return monday;
+  };
 
   beforeAll(async () => {
     w = await rotaTestWorld("10.7");
@@ -72,6 +78,58 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
       expect((await w.events("rota_gap")).every((e: any) => e.message.includes("Own Practice"))).toBe(true);
     });
 
+    it("the 48 and 24 hour marks are exact, and a run that comes later still catches them", async () => {
+      const start = londonInstant("2027-06-15", "09:00"), HOUR = 3_600_000, MINUTE = 60_000;
+      expect(start).toBe(Date.parse("2027-06-15T08:00:00Z")); // summer time
+      await gapOn("2027-06-15");
+      const run = async (before: number) => {
+        const r = await runDailyGapDetection(start - before);
+        return [r.coverRequestEmailsSent, r.unfilledAlertsRaised];
+      };
+      expect(await run(48 * HOUR + MINUTE)).toEqual([0, 0]);
+      expect(await run(48 * HOUR)).toEqual([1, 0]);
+      expect(await run(24 * HOUR + MINUTE)).toEqual([0, 0]);
+      expect(await run(24 * HOUR)).toEqual([0, 1]);
+      expect(await run(23 * HOUR)).toEqual([0, 0]);
+      // Nothing ran for two days: the next run, whenever it is, sends and alerts.
+      await gapOn("2027-06-17", { start_time: "15:30" });
+      expect(await runDailyGapDetection(londonInstant("2027-06-17", "13:00"))).toMatchObject({ coverRequestEmailsSent: 1, unfilledAlertsRaised: 1 });
+      // One that is over is left alone.
+      await gapOn("2027-06-18", { end_time: "12:00" });
+      expect(await runDailyGapDetection(londonInstant("2027-06-18", "12:00"))).toMatchObject({ coverRequestEmailsSent: 0, unfilledAlertsRaised: 0 });
+    });
+
+    it.each(["OPS_EMAIL", "EMAIL_HOST"])("without %s the super admins are told that no cover email is sent, once a day, and it is sent once that is set", async (setting) => {
+      const gap = await gapIn(40);
+      const was = process.env[setting];
+      const log = jest.spyOn(console, "error").mockImplementation(() => {});
+      delete process.env[setting];
+      try {
+        for (let i = 0; i < 2; i++) expect(await runDailyGapDetection()).toMatchObject({ coverRequestsCreated: i ? 0 : 1, coverRequestEmailsSent: 0, coverRequestEmailsNotSetUp: 1 });
+        expect(log.mock.calls.some(([line]) => String(line).includes(`${setting} not set`))).toBe(true);
+      } finally {
+        log.mockRestore();
+        process.env[setting] = was;
+      }
+      const told = await w.events("cover_email_not_set_up");
+      expect(told).toMatchObject([{ roles: ["super_admin"], message: expect.stringContaining(setting) }]);
+      expect(sendMail).not.toHaveBeenCalled();
+      expect((await runDailyGapDetection()).coverRequestEmailsSent).toBe(1);
+      expect(gap.id).toBeTruthy();
+    });
+
+    it("no transaction is open while the mail server is asked, and a second run does not send the same email meanwhile", async () => {
+      await gapIn(20);
+      let open = -1, second: any;
+      sendMail.mockImplementationOnce(async () => {
+        open = (await w.query(`SELECT COUNT(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle in transaction'`)).rows[0].n;
+        second = await runDailyGapDetection();
+        return { messageId: "1" };
+      });
+      expect((await runDailyGapDetection()).coverRequestEmailsSent).toBe(1);
+      expect([open, second.coverRequestEmailsSent, sendMail.mock.calls.length]).toEqual([0, 0, 1]);
+    });
+
     it("an email the server refuses is sent on the next run", async () => {
       await gapIn(20);
       sendMail.mockRejectedValueOnce(new Error("refused"));
@@ -103,7 +161,7 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
 
     it("leave in a month that is not generated yet is a gap of the base pattern; generating the month keeps it one gap", async () => {
       const monday = mondayFrom(addMonths(today, 2));
-      await w.pattern();
+      await w.pattern({ from: monday, to: monday });
       const leave = await w.leave(monday);
       expect(await runDailyGapDetection()).toMatchObject({ totalGaps: 1, coverRequestsCreated: 1 });
       const [gap] = (await tracker()).gaps;
@@ -118,25 +176,42 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
       expect(leave).toBeTruthy();
     });
 
-    it("a gap of the base pattern goes away with the leave, and one without leave is none", async () => {
-      await w.pattern();
-      const leave: any = await w.leave(mondayFrom(addMonths(today, 2)));
-      await runDailyGapDetection();
-      await w.query(`UPDATE app_records SET data = data || '{"approved": false}' WHERE id = $1`, [leave._id]);
+    it("a base pattern slot without a shift is a vacancy, also in a month that is not generated, until it is (§10 pt4)", async () => {
+      const monday = mondayFrom(addMonths(today, 2));
+      await w.pattern({ from: monday, to: addDays(monday, 13) });
+      const slots = [monday, addDays(monday, 7)].filter((d) => !bankHolidaysOf(Number(d.slice(0, 4))).has(d));
+      expect(await runDailyGapDetection()).toMatchObject({ totalGaps: slots.length, coverRequestsCreated: slots.length });
+      expect((await tracker()).gaps.map((g: any) => [g.date, g.reason, g.shift_id])).toEqual(slots.map((d) => [d, "vacancy", null]));
+
+      for (const key of new Set(slots.map((d) => d.slice(0, 7)))) {
+        const [year, month] = key.split("-").map(Number);
+        await w.as("super_admin").post("/rota/generate", { month, year });
+      }
       expect(await runDailyGapDetection()).toMatchObject({ totalGaps: 0 });
-      expect(await requests()).toHaveLength(0);
-      expect(await w.audit("DELETE_GAP")).toHaveLength(1);
+      expect((await requests()).filter((r) => r.status === "open")).toHaveLength(0);
+    });
+
+    it("a gap of the base pattern follows the leave: with its reason while there is one, a vacancy after that", async () => {
+      const monday = mondayFrom(addMonths(today, 2));
+      await w.pattern({ from: monday, to: monday });
+      const leave: any = await w.leave(monday, monday, { leaveType: "sick" });
+      await runDailyGapDetection();
+      expect((await tracker()).gaps).toMatchObject([{ reason: "sick" }]);
+      await w.query(`UPDATE app_records SET data = data || '{"approved": false}' WHERE id = $1`, [leave._id]);
+      expect(await runDailyGapDetection()).toMatchObject({ totalGaps: 1, coverRequestsCreated: 0 });
+      expect((await tracker()).gaps).toMatchObject([{ date: monday, reason: "vacancy" }]);
+      expect(await requests()).toHaveLength(1);
     });
 
     it("a new pattern takes over the gap of the one it replaces, with its cover and its request", async () => {
       const monday = mondayFrom(addMonths(today, 2));
-      const old = await w.pattern();
+      const old = await w.pattern({ from: monday, to: monday });
       await w.leave(monday);
       await runDailyGapDetection();
       const [gap] = (await tracker()).gaps;
       await w.as("workforce").post("/rota/cover", { gapId: gap.id, clinicianId: w.ids.bob });
       await w.query(`UPDATE base_patterns SET is_active = false WHERE id = $1`, [old]);
-      const next = await w.pattern();
+      const next = await w.pattern({ from: monday, to: monday });
       expect(await runDailyGapDetection()).toMatchObject({ totalGaps: 0, coverRequestsCreated: 0 });
       expect((await w.query(`SELECT id, base_pattern_id FROM gaps`)).rows).toEqual([{ id: gap.gap_id, base_pattern_id: next }]);
     });
@@ -161,13 +236,18 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
     });
 
     it("cover that was cancelled does not keep a gap that is none any more", async () => {
-      await w.pattern();
-      const leave: any = await w.leave(mondayFrom(addMonths(today, 2)));
+      const monday = mondayFrom(addMonths(today, 2));
+      await w.pattern({ from: monday, to: monday });
+      const leave: any = await w.leave(monday);
       await runDailyGapDetection();
       const [gap] = (await tracker()).gaps;
       const { coverShift } = (await w.as("workforce").post("/rota/cover", { gapId: gap.id, clinicianId: w.ids.bob })).body.data;
       await w.as("workforce").patch(`/rota/shift/${coverShift.id}`, { status: "cancelled" });
       await w.query(`UPDATE app_records SET data = data || '{"approved": false}' WHERE id = $1`, [leave._id]);
+      await runDailyGapDetection();
+      expect((await tracker()).gaps).toMatchObject([{ reason: "vacancy" }]);
+      const [year, month] = monday.split("-").map(Number);
+      expect((await w.as("super_admin").post("/rota/generate", { month, year })).body.data).toMatchObject({ created: 1 });
       expect(await runDailyGapDetection()).toMatchObject({ totalGaps: 0 });
     });
 
@@ -243,6 +323,12 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
       expect(data.by_month.reduce((sum: number, m: any) => sum + m.total, 0)).toBe(6);
     });
 
+    it("the colours change after 14, 28 and 60 days (§10 pt6)", async () => {
+      const edges: [number, string][] = [[0, "red"], [14, "red"], [15, "amber"], [28, "amber"], [29, "yellow"], [60, "yellow"], [61, "grey"]];
+      for (const [n] of edges) await gapOn(addDays(today, n));
+      expect((await tracker()).gaps.map((g: any) => [g.date, g.urgency_band])).toEqual(edges.map(([n, band]) => [addDays(today, n), band]));
+    });
+
     it("each window ends where it says", async () => {
       const ends = { "14d": addDays(today, 14), "28d": addDays(today, 28), "2m": addMonths(today, 2), "3m": addMonths(today, 3), "6m": addMonths(today, 6) };
       for (const end of Object.values(ends)) for (const n of [0, 1]) await gapOn(addDays(end, n));
@@ -306,7 +392,6 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
 
     it("100 hours needed and 80 covered is 80%; a cancelled shift is not in the 100; the filter changes the figures", async () => {
       // Ten slots of 10 hours: eight worked (one as cover), two gaps, next to one that is cancelled.
-      const { bankHolidaysOf } = await import("../lib/bankHolidays.js");
       const days: string[] = [];
       for (let d = month; days.length < 11; d = addDays(d, 1)) if (![0, 6].includes(new Date(`${d}T00:00:00Z`).getUTCDay()) && !bankHolidaysOf(y).has(d)) days.push(d);
       const made: any[] = [];
@@ -351,7 +436,7 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
     it("a slot of a month that is not generated counts as needed, and says so", async () => {
       await w.pattern({ from: mondayFrom(month), to: mondayFrom(month) });
       const data = await dashboard();
-      if (data.hours_needed) expect(data).toMatchObject({ hours_needed: 8, hours_filled: 0, hours_not_generated: 8 });
+      expect(data).toMatchObject({ hours_needed: 8, hours_filled: 0, hours_not_generated: 8 });
     });
   });
 
@@ -395,8 +480,8 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
     });
 
     it("choosing one makes the cover booking, also for a gap of the base pattern without a shift", async () => {
-      await w.pattern();
       const monday = mondayFrom(addMonths(today, 2));
+      await w.pattern({ from: monday, to: monday });
       await w.leave(monday);
       await runDailyGapDetection();
       const [gap] = (await tracker()).gaps;
@@ -421,5 +506,15 @@ describe("Module 05 / Step 4 — gaps and cover", () => {
     expect(londonInstant("2027-07-01", "09:00")).toBe(Date.parse("2027-07-01T08:00:00Z"));
     expect(londonInstant("2027-01-04", "09:00")).toBe(Date.parse("2027-01-04T09:00:00Z"));
     expect(startsIn("2027-07-01", "09:00", "10:00", Date.parse("2027-06-30T08:00:00Z"))).toEqual({ hours: 24, over: false });
+  });
+
+  it("the hours around a change of the clocks are exact", () => {
+    const utc = (date: string, time: string) => new Date(londonInstant(date, time)).toISOString().slice(0, 16);
+    // 31 October 2027: 01:00 to 01:59 comes twice, and the first one is meant.
+    expect(["00:30", "01:00", "01:30", "02:00", "09:00"].map((t) => utc("2027-10-31", t)))
+      .toEqual(["2027-10-30T23:30", "2027-10-31T00:00", "2027-10-31T00:30", "2027-10-31T02:00", "2027-10-31T09:00"]);
+    // 28 March 2027: 01:00 to 01:59 does not exist, and counts on from midnight.
+    expect(["00:30", "01:30", "02:00", "09:00"].map((t) => utc("2027-03-28", t)))
+      .toEqual(["2027-03-28T00:30", "2027-03-28T01:30", "2027-03-28T01:00", "2027-03-28T08:00"]);
   });
 });

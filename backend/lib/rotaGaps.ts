@@ -86,7 +86,7 @@ export async function recordGap(
 }
 
 /**
- * A gap can be known before the month is generated: approved leave on a day of a base pattern. The shift that is
+ * The gap of a day of a base pattern is known before the month is generated. The shift that is
  * made for that day later takes the gap over, with its cover and its request, so that it is not a second gap.
  * When somebody works the shift after all, the request is closed. Returns the requests of these gaps before and
  * after, for the audit log.
@@ -101,7 +101,7 @@ export async function linkPatternGaps(shiftIds: string[]): Promise<{ before: Map
   );
   const gapIds = rows.filter((gap: any) => !UNFILLED_STATUSES.includes(gap.status)).map((gap: any) => gap.id);
   const before = await CoverRequest.forGaps(gapIds);
-  for (const id of gapIds) await CoverRequest.cancelForGap(id);
+  await CoverRequest.cancelForGaps(gapIds);
   return { before, after: await CoverRequest.forGaps(gapIds) };
 }
 

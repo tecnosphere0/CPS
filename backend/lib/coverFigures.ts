@@ -41,7 +41,7 @@ export async function coverFigures(from: string, to: string, opsManager?: string
 
   // The gaps of these days with the shifts that cover them. Cover can itself have a gap, when that clinician dropped out.
   const { rows: gapRows } = await query(
-    `SELECT id, shift_id, base_pattern_id, date FROM gaps WHERE date BETWEEN $1::date - 6 AND $2::date + 6`, [from, to]
+    `SELECT id, shift_id, base_pattern_id, date, reason FROM gaps WHERE date BETWEEN $1::date - 6 AND $2::date + 6`, [from, to]
   );
   const { rows: coverRows } = await query(
     `SELECT id, gap_id, status, clinician_id FROM shifts WHERE gap_id = ANY($1::uuid[]) AND status <> 'cancelled'`, [gapRows.map((g: any) => g.id)]
@@ -75,7 +75,7 @@ export async function coverFigures(from: string, to: string, opsManager?: string
     if (filled) {
       sums.slots_filled++;
       sums.hours_filled += hours;
-    } else if (!shift && !gapOfSlot.has(`${pattern.id}|${date}`) && !generated.has(`${pattern.id}|${date.slice(0, 7)}`)) {
+    } else if (!shift && (gapOfSlot.get(`${pattern.id}|${date}`)?.reason ?? "vacancy") === "vacancy" && !generated.has(`${pattern.id}|${date.slice(0, 7)}`)) {
       sums.hours_not_generated += hours;
     }
   }

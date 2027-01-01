@@ -29,14 +29,16 @@ const content = ({ updated_at, ...rest }: any) => JSON.stringify(rest);
 
 /** Logs the cover requests that were raised or changed. Both are by gap, as `CoverRequest.forGaps` gives them. */
 export async function logRequestChanges(req: Request | null, before: Rows, after: Rows, by: string): Promise<void> {
-  for (const [gapId, is] of after) {
+  const changed = [...after].filter(([gapId, is]) => !before.has(gapId) || content(before.get(gapId)) !== content(is));
+  const log = ([gapId, is]: [string, any]) => {
     const was = before.get(gapId);
-    if (was && content(was) === content(is)) continue;
-    await logAudit(req as any, was ? "UPDATE_COVER_REQUEST" : "CREATE_COVER_REQUEST", "CoverRequest", {
+    return logAudit(req as any, was ? "UPDATE_COVER_REQUEST" : "CREATE_COVER_REQUEST", "CoverRequest", {
       resourceId: is.id, detail: `Cover request for gap ${gapId} ${was ? "changed" : "raised"} by ${by}`,
       before: was ? { cover_request: was } : null, after: { cover_request: is },
     });
-  }
+  };
+  // Some at a time: the first search of a new rota raises a request for every slot of the next six months.
+  for (let i = 0; i < changed.length; i += 5) await Promise.all(changed.slice(i, i + 5).map(log));
 }
 
 /** Runs `change` and logs what it did to the records of these gaps. `shiftId` is the shift the caller logs itself. */

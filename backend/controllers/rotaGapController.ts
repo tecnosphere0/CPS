@@ -8,7 +8,7 @@ import { EXPERIENCE_OPTIONS } from "../config/rotaConfig.js";
 import { fail, ok, replyHandler } from "../lib/apiReply.js";
 import { cronHandler } from "../lib/cronHandler.js";
 import { coverFigures } from "../lib/coverFigures.js";
-import { addDays, addMonths, londonToday, startsIn } from "../lib/dateOnly.js";
+import { addDays, addMonths, londonToday, startsIn, startsWithin } from "../lib/dateOnly.js";
 import { cliniciansForGap } from "../lib/gapClinicians.js";
 import { editablePractices, refusePractice } from "../lib/rotaAccess.js";
 import { logAudit } from "../middleware/auditLogger.js";
@@ -36,6 +36,7 @@ export const getGapTracker = replyHandler(async (req: Request, res: Response) =>
   const requests = await CoverRequest.forGaps(gaps.map((g) => g.id));
   const rows = gaps.map((g) => {
     const { hours } = startsIn(g.date, g.start_time);
+    const within_48h = startsWithin(48, g.date, g.start_time);
     const request = requests.get(g.id);
     return {
       // What the booking of cover is sent with: the id of the gap's shift, or of the gap when it has no shift.
@@ -44,8 +45,8 @@ export const getGapTracker = replyHandler(async (req: Request, res: Response) =>
       practice_id: g.practice_id, practice_name: g.practice_name, client_id: g.client_id, client_name: g.client_name,
       clinical_system: g.clinical_system, service_code: g.service_code, status: "gap",
       reason: g.reason, clinician_name: g.clinician_id ? g.clinician_name || "Clinician" : null,
-      urgency_band: g.urgency_band, hours_until: hours, within_48h: hours <= 48,
-      urgency: hours <= 24 ? "critical" : hours <= 48 ? "urgent" : "normal",
+      urgency_band: g.urgency_band, hours_until: hours, within_48h,
+      urgency: startsWithin(24, g.date, g.start_time) ? "critical" : within_48h ? "urgent" : "normal",
       responsible_ops_manager: g.responsible_ops_manager, responsible_ops_manager_name: g.responsible_ops_manager_name,
       cover_request: request ? { id: request.id, status: request.status, email_sent_at: request.email_sent_at, experience_options: request.experience_options } : null,
       can_edit: own.has(g.practice_id),
@@ -78,7 +79,7 @@ export const getCoverTracker = replyHandler(async (req: Request, res: Response) 
   const own = await editablePractices(req, found.map((r) => r.practice_id));
   const requests = found.map((r) => {
     const { hours, over } = startsIn(r.date, r.start_time, r.end_time);
-    return { ...r, hours_until: hours, unfilled_alert: r.status === "open" && !over && hours <= 24, can_edit: own.has(r.practice_id) };
+    return { ...r, hours_until: hours, unfilled_alert: r.status === "open" && !over && startsWithin(24, r.date, r.start_time), can_edit: own.has(r.practice_id) };
   });
   return ok(res, {
     status, total: requests.length, alerts: requests.filter((r) => r.unfilled_alert).length,
@@ -120,4 +121,4 @@ export const getGapClinicians = replyHandler(async (req: Request, res: Response)
 });
 
 /** GET or POST /api/v1/rota/cron/gaps — ROT 07, called by the scheduler with CRON_SECRET. */
-export const gapDetectionCron = cronHandler(runDailyGapDetection);
+export const gapDetectionCron = cronHandler(() => runDailyGapDetection());

@@ -95,9 +95,13 @@ class CoverRequest {
 
   /** The slot is not needed any more: its request is closed, unless it was filled. */
   static async cancelForGap(gapId: string) {
+    await this.cancelForGaps([gapId]);
+  }
+
+  static async cancelForGaps(gapIds: string[]) {
     await query(
-      `UPDATE cover_requests SET status = 'cancelled', updated_at = NOW() WHERE gap_id = $1 AND status NOT IN ('filled', 'cancelled')`,
-      [gapId]
+      `UPDATE cover_requests SET status = 'cancelled', updated_at = NOW() WHERE gap_id = ANY($1::uuid[]) AND status NOT IN ('filled', 'cancelled')`,
+      [gapIds]
     );
   }
 
@@ -108,7 +112,7 @@ class CoverRequest {
   static async reopenForGap(gapId: string): Promise<boolean> {
     const { rows } = await query(
       `UPDATE cover_requests cr
-          SET status = 'open', filled_by = NULL, filled_at = NULL, email_sent_at = NULL, raised_at = NOW(), updated_at = NOW()
+          SET status = 'open', filled_by = NULL, filled_at = NULL, email_sent_at = NULL, email_claimed_at = NULL, raised_at = NOW(), updated_at = NOW()
          FROM gaps g LEFT JOIN shifts s ON s.id = g.shift_id
         WHERE cr.gap_id = g.id AND g.id = $1 AND cr.status <> 'open' AND ${SQL_SLOT_IS_UNFILLED}
         RETURNING cr.id`,
@@ -133,14 +137,25 @@ class CoverRequest {
     return this.findById(id);
   }
 
-  /** True for the one caller that may send the email of this open request: it has none yet, and is marked as sent. */
+  /**
+   * True for the one caller that may send the email of this open request now. A claim that was never answered, because
+   * the process stopped half-way, is free again after ten minutes: a cover email that comes twice is better than none.
+   */
   static async claimEmail(id: string): Promise<boolean> {
     const { rows } = await query(
-      `UPDATE cover_requests SET email_sent_at = NOW(), updated_at = NOW()
-        WHERE id::text = $1 AND status = 'open' AND email_sent_at IS NULL RETURNING id`,
+      `UPDATE cover_requests SET email_claimed_at = NOW()
+        WHERE id::text = $1 AND status = 'open' AND email_sent_at IS NULL
+          AND (email_claimed_at IS NULL OR email_claimed_at < NOW() - INTERVAL '10 minutes') RETURNING id`,
       [String(id)]
     );
     return rows.length > 0;
+  }
+
+  /** The mail server has answered: the email was sent, or the next run tries again. */
+  static async emailAnswered(id: string, sent: boolean): Promise<void> {
+    await query(
+      `UPDATE cover_requests SET email_sent_at = CASE WHEN $2 THEN NOW() END, email_claimed_at = NULL, updated_at = NOW() WHERE id::text = $1`, [String(id), sent]
+    );
   }
 
   static mapRow(row: any) {

@@ -75,23 +75,24 @@ class Gap {
     return this.findById(rows[0].id);
   }
 
-  /** The gap of a base-pattern slot that has no shift. A slot that has one by now keeps the gap of its shift. */
-  static async recordForPattern(data: {
+  /** The gaps of base-pattern slots that have no shift. A slot that has one by now keeps the gap of its shift. */
+  static async recordForPatterns(gaps: {
     base_pattern_id: string; date: string; practice_id: string; client_id: string | null; client_type: string | null; clinician_id: string | null;
     start_time: string; end_time: string; hours: number; reason: GapReason; responsible_ops_manager: string | null; source_leave_id: string | null;
-  }): Promise<void> {
+  }[]): Promise<void> {
+    if (gaps.length === 0) return;
     await query(
       `INSERT INTO gaps (base_pattern_id, clinician_id, practice_id, client_id, client_type, date, start_time, end_time, hours,
                          reason, responsible_ops_manager, urgency_band, source_leave_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, (SELECT id FROM users WHERE id::text = $11), $12, $13)
+       SELECT n.base_pattern_id, n.clinician_id, n.practice_id, n.client_id, n.client_type, n.date, n.start_time, n.end_time, n.hours,
+              n.reason, (SELECT id FROM users WHERE id::text = n.responsible_ops_manager), n.urgency_band, n.source_leave_id
+         FROM jsonb_to_recordset($1::jsonb) AS n(base_pattern_id uuid, clinician_id text, practice_id text, client_id text, client_type text, date date,
+              start_time time, end_time time, hours numeric, reason text, responsible_ops_manager text, urgency_band text, source_leave_id uuid)
        ON CONFLICT (base_pattern_id, date) WHERE base_pattern_id IS NOT NULL DO UPDATE SET
          clinician_id = EXCLUDED.clinician_id, reason = EXCLUDED.reason, start_time = EXCLUDED.start_time, end_time = EXCLUDED.end_time,
          hours = EXCLUDED.hours, source_leave_id = EXCLUDED.source_leave_id, updated_at = NOW()
          WHERE gaps.shift_id IS NULL`,
-      [
-        data.base_pattern_id, data.clinician_id, data.practice_id, data.client_id, data.client_type, data.date, data.start_time, data.end_time,
-        data.hours, data.reason, data.responsible_ops_manager, gapUrgencyBand(data.date), data.source_leave_id,
-      ]
+      [JSON.stringify(gaps.map((g) => ({ ...g, urgency_band: gapUrgencyBand(g.date) })))]
     );
   }
 
