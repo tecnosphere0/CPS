@@ -1,42 +1,19 @@
 import { query } from "../config/db.js";
+import { SERVICE_CODES } from "../config/rotaConfig.js";
 
 const UUID_RE: RegExp =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** SQL fragments — never fall back to raw UUID in name columns */
-export const PRACTICE_NAME_SQL: string = `NULLIF(TRIM(COALESCE(
-  p.name,
-  pr.data->>'name',
-  pr.data->>'practiceName',
-  cl.data->>'name'
-)), '')`;
-
-export const CLINICAL_SYSTEM_SQL: string = `NULLIF(TRIM(COALESCE(
-  s.clinical_system,
-  rs.clinical_system,
-  p.clinical_system,
-  pr.data->>'clinicalSystem',
-  pr.data->>'system',
-  cl.data->>'clinicalSystem',
-  cl.data->>'system'
-)), '')`;
-
-export const PRACTICE_JOIN_SQL: string = `
-  LEFT JOIN practices p ON p.id::text = COALESCE(rs.surgery_id::text, s.practice_id::text)
-  LEFT JOIN app_records pr ON pr.model IN ('practice', 'Practice') AND pr.id::text = COALESCE(rs.surgery_id::text, s.practice_id::text)
-  LEFT JOIN app_records cl ON cl.model IN ('Client', 'client') AND cl.id::text = COALESCE(rs.surgery_id::text, s.practice_id::text)
-`;
-
 export interface PracticeMeta {
   id: string;
   name: string | null;
-  contractType: string;
+  /** PCN, GP or EA, from the practice record (Module 02). Null until CPS has filled it in. */
+  practiceType: string | null;
   clinical_system: string | null;
 }
 
-export async function loadPracticeMeta(practiceId: string | null | undefined): Promise<PracticeMeta | null> {
+export async function loadPracticeMeta(practiceId: string | null | undefined): Promise<PracticeMeta> {
   const pid = String(practiceId || "").trim();
-  if (!pid) return null;
 
   const result = await query(
     `SELECT NULLIF(TRIM(COALESCE(
@@ -56,52 +33,41 @@ export async function loadPracticeMeta(practiceId: string | null | undefined): P
   );
 
   const row = result.rows[0];
-  if (!row) return { id: pid, name: null, contractType: "PCN", clinical_system: null };
+  if (!row) return { id: pid, name: null, practiceType: null, clinical_system: null };
 
   const data: Record<string, any> = { ...(row.client_data || {}), ...(row.practice_data || {}) };
-  const contractType = String(
-    data.contractType || data.contract_type || data.type || "PCN"
-  ).toUpperCase();
+  const type = String(data.practiceType || "").toUpperCase();
 
   return {
     id: pid,
     name: row.name || null,
-    contractType,
+    practiceType: (SERVICE_CODES as readonly string[]).includes(type) ? type : null,
     clinical_system:
       data.clinicalSystem || data.clinical_system || data.system || null,
   };
 }
 
-/** Cover shift defaults per Blueprint Rule #05 */
-export function serviceCodeForPracticeType(contractOrType: string | null = "PCN"): string {
-  const t = String(contractOrType || "PCN").toUpperCase();
-  if (t === "EA" || t.includes("ENHANCED")) return "EA";
-  if (t === "GP" || t === "DIRECT") return "GP";
-  return "PCN";
-}
+const badRequest = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
 
-export async function applyCoverShiftDefaults(payload: Record<string, any> = {}, practiceId?: string): Promise<Record<string, any>> {
-  const isCover =
-    payload.is_cover === true ||
-    payload.is_cover === "true" ||
-    String(payload.status || "").toLowerCase() === "cover";
-
-  if (!isCover) return payload;
-
-  const meta = await loadPracticeMeta(practiceId || payload.practice_id);
-  const serviceCode = serviceCodeForPracticeType(meta?.contractType);
-
-  return {
-    ...payload,
-    is_cover: true,
-    status: "cover",
-    project_code: "COVER",
-    service_code: payload.service_code
-      ? String(payload.service_code).toUpperCase()
-      : serviceCode,
-    clinical_system:
-      payload.clinical_system || meta?.clinical_system || null,
-  };
+/**
+ * ROT 04 — the coding of a cover booking: project COVER, and the service code of the practice's type (§10 pt5).
+ * Codes that are given must follow the rule. A practice without a type yet (CPS still has to fill it in) takes
+ * the code that is given, or else `fallback`, the code the slot already had.
+ */
+export async function coverCoding(
+  practiceId: string,
+  given: { project_code?: string | null; service_code?: string | null },
+  fallback?: string | null
+): Promise<{ is_cover: true; project_code: "COVER"; service_code: string; clinical_system: string | null }> {
+  if (given.project_code && given.project_code.trim().toUpperCase() !== "COVER") throw badRequest("Cover shifts must use project_code = COVER");
+  const { practiceType, clinical_system } = await loadPracticeMeta(practiceId);
+  const code = given.service_code || null;
+  if (practiceType && code && code !== practiceType) {
+    throw badRequest(`Cover at this practice has service code ${practiceType}, its practice type, not ${code}`);
+  }
+  const service_code = practiceType || code || fallback;
+  if (!service_code) throw badRequest("This practice has no practice type (PCN, GP or EA). Set it on the practice record, or choose a service code");
+  return { is_cover: true, project_code: "COVER", service_code, clinical_system };
 }
 
 export function stripUuidDisplayName(name: string | null | undefined): string | null {

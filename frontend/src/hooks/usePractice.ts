@@ -11,6 +11,9 @@ export interface PracticeParams {
   [key: string]: any;
 }
 
+/** The practice list of the rota forms (useRotaPractices): it holds the practice type, which codes cover. */
+const ROTA_PRACTICES = ["rota", "practices"];
+
 // ── GET: all practices (with optional filters e.g. { pcn: id })
 // `enabled` lets callers skip the management-only list endpoint (e.g. the
 // clinician portal, whose role is 403'd on GET /api/clients/practice).
@@ -35,7 +38,10 @@ export const useCreatePractice = (): UseMutationResult<Practice, Error, Partial<
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: Partial<Practice>) => practiceAPI.create(data).then((r: { data: Practice }) => r.data),
-    onSuccess: async () => await qc.invalidateQueries({ queryKey: QK.PRACTICES }),
+    onSuccess: async () => {
+      qc.invalidateQueries({ queryKey: ROTA_PRACTICES });
+      await qc.invalidateQueries({ queryKey: QK.PRACTICES });
+    },
   });
 };
 
@@ -53,6 +59,7 @@ export const useUpdatePractice = (): UseMutationResult<{ practice: Practice }, E
         ));
       }
       qc.invalidateQueries({ queryKey: QK.PRACTICES });
+      qc.invalidateQueries({ queryKey: ROTA_PRACTICES });
       qc.invalidateQueries({ queryKey: QK.PRACTICE(id) });
       qc.invalidateQueries({ queryKey: QK.ENTITY_DOCUMENTS("Practice", id) });
     },
@@ -64,7 +71,10 @@ export const useDeletePractice = (): UseMutationResult<void, Error, string | num
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string | number) => practiceAPI.delete(id).then((r: { data: void }) => r.data),
-    onSuccess: async () => await qc.invalidateQueries({ queryKey: QK.PRACTICES }),
+    onSuccess: async () => {
+      qc.invalidateQueries({ queryKey: ROTA_PRACTICES });
+      await qc.invalidateQueries({ queryKey: QK.PRACTICES });
+    },
   });
 };
 

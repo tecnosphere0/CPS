@@ -61,8 +61,8 @@ const Header = ({ onMenuClick, onThemeToggle, isDark, user, onLogout }: HeaderPr
         <Menu size={19} />
       </button>
 
-      {/* ── Page title (desktop) ── */}
-      <div className="hidden md:flex flex-col justify-center flex-shrink-0">
+      {/* ── Page title (wide screens: next to the sidebar a tablet has no room for it) ── */}
+      <div className="hidden lg:flex flex-col justify-center flex-shrink-0">
         <h1 className={`text-[15px] font-bold leading-tight tracking-tight
           ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
           Admin Dashboard
@@ -74,11 +74,11 @@ const Header = ({ onMenuClick, onThemeToggle, isDark, user, onLogout }: HeaderPr
       </div>
 
       {/* ── Divider ── */}
-      <div className={`hidden md:block w-px h-6 flex-shrink-0 mx-1
+      <div className={`hidden lg:block w-px h-6 flex-shrink-0 mx-1
         ${isDark ? 'bg-slate-800' : 'bg-slate-200'}`} />
 
       {/* ── Search ── */}
-      <div className="flex-1 max-w-sm relative">
+      <div className="min-w-0 flex-1 max-w-sm relative">
         <Search
           size={14}
           className={`absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors duration-200
@@ -110,7 +110,7 @@ const Header = ({ onMenuClick, onThemeToggle, isDark, user, onLogout }: HeaderPr
       </div>
 
       {/* ── Right actions ── */}
-      <div className="flex items-center gap-1 ml-auto">
+      <div className="flex flex-shrink-0 items-center gap-1 ml-auto">
 
         {/* Theme toggle */}
         <button
@@ -205,7 +205,7 @@ const Header = ({ onMenuClick, onThemeToggle, isDark, user, onLogout }: HeaderPr
               {initials}
             </div>
             <div className="hidden sm:flex flex-col items-start leading-none">
-              <span className={`text-[12px] font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+              <span className={`max-w-[8rem] truncate text-[12px] font-semibold ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
                 {displayName}
               </span>
               <span className={`text-[10px] capitalize mt-[2px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>

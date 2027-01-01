@@ -32,6 +32,8 @@ import { createRequire } from "module";
 import { initDB, query, disconnectDB } from "./config/db.js";
 import { createId } from "./lib/ids.js";
 import { prisma } from "./lib/prisma.js";
+import { clientForPractice, recordGap } from "./lib/rotaGaps.js";
+import CoverRequest from "./models/CoverRequest.js";
 
 const require = createRequire(import.meta.url);
 
@@ -63,7 +65,7 @@ if (FRESH_SEED) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// SHIFTS: Columns that actually exist in the Supabase `shifts`
+// SHIFTS: Columns that actually exist in the PostgreSQL `shifts`
 // table. Any field NOT in this list will be silently dropped
 // before the insert, preventing "column not found" errors.
 // ─────────────────────────────────────────────────────────────
@@ -302,8 +304,10 @@ export async function runSeed() {
       }
 
       try {
-        await prisma.rota_distributions.deleteMany({});
+        await prisma.rota_sends.deleteMany({});
+        await prisma.rota_confirmations.deleteMany({});
         await prisma.cover_requests.deleteMany({});
+        await prisma.gaps.deleteMany({});
         await prisma.shifts.deleteMany({});
         log.ok("Native SQL tables cleared");
       } catch (e: any) {
@@ -746,10 +750,12 @@ export async function runSeed() {
       }
 
       // Strip all non-DB fields before insert
+      const client = await clientForPractice(practice_id);
       const shiftRecord: any = {
         id: uuidv4(),
         clinician_id,
         practice_id,
+        ...client,
         created_by: admin.id,
         date: shiftDate,
         start_time: shiftStartTime,
@@ -764,9 +770,21 @@ export async function runSeed() {
         }
         shiftRecord[key] = value;
       }
+      const slot = { ...raw, clinician_id, practice_id, ...client };
 
       try {
+        // A cover booking fills a gap (ROT 09): that gap and its request come first.
+        if (raw.status === "cover") {
+          const gap: any = await recordGap(slot, raw._gapReason || "vacancy");
+          const { request }: any = await CoverRequest.createForGap(gap.id, { raised_by: admin.id });
+          await CoverRequest.assign(request.id, clinician_id);
+          shiftRecord.gap_id = gap.id;
+        }
         await prisma.shifts.create({ data: shiftRecord });
+        if (raw.status === "gap") {
+          const gap: any = await recordGap({ ...slot, id: shiftRecord.id }, raw._gapReason || "vacancy");
+          await CoverRequest.createForGap(gap.id, { raised_by: admin.id });
+        }
         const who = raw._clinicianEmail
           ? raw._clinicianEmail.split("@")[0]
           : "GAP (unassigned)";

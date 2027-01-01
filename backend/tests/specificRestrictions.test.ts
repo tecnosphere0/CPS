@@ -530,12 +530,12 @@ describe("AUTH 08: Specific Access Restrictions", () => {
 
     it("validates rota check queries with Zod before DB calls (AUTH 14)", async () => {
       const resRestricted = await request(app)
-        .get("/api/rota/checks/restricted")
+        .get("/api/v1/rota/checks/restricted")
         .set("Authorization", `Bearer ${tokens["super_admin"]}`);
       expect(resRestricted.status).toBe(400);
 
       const resCompliance = await request(app)
-        .get("/api/rota/checks/compliance")
+        .get("/api/v1/rota/checks/compliance")
         .set("Authorization", `Bearer ${tokens["super_admin"]}`);
       expect(resCompliance.status).toBe(400);
     });

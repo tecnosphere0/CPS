@@ -5,6 +5,8 @@ import { query } from "../config/db.js";
 import { calculateFTE, calculateHours, compareHours } from "../lib/timesheetCalc.js";
 import Timesheet from "../models/Timesheet.js";
 import TimesheetEntry from "../models/TimesheetEntry.js";
+import { sumShiftsPerDay } from "../lib/timesheetPrefill.js";
+import { toDateOnly } from "../lib/dateOnly.js";
 import { syncTimesheetToXero } from "../lib/xeroSync.js";
 
 const ok   = (res: Response, data: any, message = "OK", status = 200) =>
@@ -39,52 +41,47 @@ async function ensureDraftTimesheet(req: Request, month: number, year: number) {
     timesheet = await Timesheet.create({ clinician_id: cid, month, year, status: "draft" });
   }
 
+  // Shifts are confirmed one after the other, so days are added until the timesheet is handed in.
+  if (!["draft", "rejected"].includes(timesheet.status)) return timesheet;
   const existingEntries: any[] = await TimesheetEntry.findByTimesheet(timesheet.id);
-  if (existingEntries.length > 0) return timesheet;
+  const filled = new Set(existingEntries.map((e) => `${e.surgery_id}|${toDateOnly(e.shift_date)}`));
 
   const shiftsResult = await query(
     `SELECT
-        rs.*,
+        s.practice_id, s.date, s.start_time, s.end_time, s.hours, s.status, s.is_cover, s.service_code,
         p.name AS surgery_name
-      FROM rota_shifts rs
-      LEFT JOIN practices p ON p.id = rs.surgery_id
-      WHERE rs.clinician_id = $1
-        AND rs.rota_month = $2
-        AND rs.rota_year  = $3
-        AND rs.shift_type IN ('working', 'cover')
-      ORDER BY rs.shift_date ASC`,
-    [cid, month, year]
+      FROM shifts s
+      LEFT JOIN practices p ON p.id::text = s.practice_id
+      WHERE s.clinician_id = $1
+        AND s.date >= make_date($3::int, $2::int, 1)
+        AND s.date <  make_date($3::int, $2::int, 1) + INTERVAL '1 month'
+        AND s.status IN ('working', 'cover')
+        AND s.booking_status = 'confirmed' -- ROT 16
+      ORDER BY s.date ASC, s.start_time ASC`,
+    [String(cid), month, year]
   );
 
   const shifts = shiftsResult.rows;
   if (shifts.length === 0) return timesheet;
 
-  const entries = shifts.map((shift: any) => {
-    const expectedHours =
-      shift.expected_hours != null
-        ? Number(shift.expected_hours)
-        : (shift.start_time && shift.end_time
-            ? calculateHours(shift.start_time, shift.end_time)
-            : null);
+  // An entry is found again by its practice, so a shift whose practice is not a known id gets none.
+  const entries = sumShiftsPerDay(shifts).filter((day) => day.practice_id && !filled.has(`${day.practice_id}|${day.date}`)).map((day) => ({
+    timesheet_id:   timesheet.id,
+    clinician_id:   cid,
+    surgery_id:     day.practice_id,
+    surgery_name:   day.shifts[0].surgery_name ?? null,
+    shift_date:     day.date,
+    start_time:     null,
+    end_time:       null,
+    actual_hours:   null,
+    expected_hours: day.hours,
+    is_cover:       day.is_cover,
+    project_code:   day.is_cover ? "COVER" : null,
+    service_code:   day.is_cover && ["PCN", "GP", "EA"].includes(day.shifts[0].service_code) ? day.shifts[0].service_code : null,
+    notes:          "",
+  }));
 
-    return {
-      timesheet_id:   timesheet.id,
-      clinician_id:   cid,
-      surgery_id:     shift.surgery_id ?? null,
-      surgery_name:   shift.surgery_name ?? null,
-      shift_date:     shift.shift_date,
-      start_time:     null,
-      end_time:       null,
-      actual_hours:   null,
-      expected_hours: expectedHours,
-      is_cover:       shift.shift_type === "cover" || !!shift.is_cover,
-      project_code:   shift.shift_type === "cover" ? "COVER" : (shift.project_code ?? null),
-      service_code:   shift.service_code ?? null,
-      notes:          "",
-    };
-  });
-
-  await TimesheetEntry.upsert(entries);
+  if (entries.length) await TimesheetEntry.upsert(entries);
   return timesheet;
 }
 

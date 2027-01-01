@@ -6,6 +6,7 @@ import {
   Building2, Stethoscope, Network, ArrowRight,
 } from "lucide-react";
 import { LoadingFallback } from "../../components/ui/Spinner";
+import RotaHomePanel from "../../components/rota/RotaHomePanel";
 import { useClinicians }        from "../../hooks/useClinicians";
 import { usePendingTimesheets, useRotaGaps } from "../../hooks/useRota";
 import { useExpiringDocs }      from "../../hooks/useCompliance";
@@ -242,7 +243,7 @@ export default function SuperAdminDashboard() {
   /* ── All real hooks ───────────────────────────────────────────────────── */
   const { data: cliniciansData, isLoading: cliniciansLoading } = useClinicians({});
   const { data: pendingData,    isLoading: tsLoading          } = usePendingTimesheets();
-  const { data: gapsData,       isLoading: gapsLoading        } = useRotaGaps();
+  const { data: gapsData,       isLoading: gapsLoading, isError: gapsFailed } = useRotaGaps();
   const { data: expiryData,     isLoading: expiryLoading      } = useExpiringDocs(30);
   const { data: pcnData,        isLoading: pcnLoading         } = usePCNs({});
   const { data: practiceData,   isLoading: practiceLoading    } = usePractices({});
@@ -375,8 +376,8 @@ export default function SuperAdminDashboard() {
         <StatCard
           icon={AlertTriangle}
           label="Rota Gaps (14d)"
-          value={gaps.length}
-          sub={urgentGaps.length > 0 ? `${urgentGaps.length} urgent · ${criticalGaps.length} critical` : "No urgent gaps"}
+          value={gapsFailed ? "—" : gaps.length}
+          sub={gapsFailed ? "Could not be loaded" : urgentGaps.length > 0 ? `${urgentGaps.length} urgent · ${criticalGaps.length} critical` : "No urgent gaps"}
           gradient={urgentGaps.length > 0 ? "from-red-500 to-rose-700" : "from-emerald-500 to-emerald-700"}
           ring={urgentGaps.length > 0 ? "ring-red-100" : "ring-emerald-100"}
           accent={urgentGaps.length > 0 ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700"}
@@ -420,6 +421,8 @@ export default function SuperAdminDashboard() {
           onClick={() => navigate("/dashboard/clinicians?status=onboarding")}
         />
       </div>
+
+      <RotaHomePanel />
 
       {/* ── Urgent Gap Alert ─────────────────────────────────────────────── */}
       {urgentGaps.length > 0 && (
@@ -615,7 +618,7 @@ export default function SuperAdminDashboard() {
                       </p>
                       <p className="text-[11px] text-slate-400 truncate">
                         {gap.date
-                          ? new Date(gap.date).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })
+                          ? new Date(`${gap.date.slice(0, 10)}T00:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })
                           : "—"}
                         {gap.shift_type && ` · ${gap.shift_type}`}
                       </p>

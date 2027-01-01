@@ -18,9 +18,9 @@ export const timesheetService = {
 };
 
 export const coverService = {
-  getOpen: () => unwrap(apiClient.get("/cover/open")),
-  create: (data: Record<string, unknown>) => unwrap(apiClient.post("/cover/create", data)),
-  assign: (id: string | number, clinician_id: string | number) => unwrap(apiClient.post(`/cover/${id}/assign`, { clinician_id })),
+  getOpen: () => unwrap(apiClient.get("/v1/cover/open")),
+  create: (data: Record<string, unknown>) => unwrap(apiClient.post("/v1/cover/create", data)),
+  assign: (id: string | number, clinician_id: string | number) => unwrap(apiClient.post(`/v1/cover/${id}/assign`, { clinician_id })),
 };
 
 export const basePatternService = {

@@ -82,7 +82,7 @@ function parseRoute(layer, prefix = '') {
         } else if (fullPath === '/api/auth/users/:id/gdpr') {
           bodyVal = 'NA';
           reasons.push('GDPR anonymisation action on user ID');
-        } else if (fullPath === '/api/rota/seed-shifts') {
+        } else if (fullPath === '/api/v1/rota/seed-shifts') {
           bodyVal = 'NA';
           reasons.push('admin seed trigger from server JSON');
         } else if (fullPath.includes('/timesheet/') && fullPath.endsWith('/submit')) {

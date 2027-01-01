@@ -175,7 +175,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
         "/api/compliance/documents",
         "/api/clinicians",
         "/api/leaves",
-        "/api/rota",
+        "/api/v1/rota",
         "/api/timesheets/my",
         "/api/time-entries/active",
         "/api/base-patterns/some-clinician-id",
@@ -305,7 +305,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
 
     it("[IDOR 01: rota] clinician A cannot access clinician B's rota", async () => {
       const res = await request(app)
-        .get(`/api/rota/clinician/${clinicianB._id}`)
+        .get(`/api/v1/rota/clinician/${clinicianB._id}`)
         .set("Authorization", `Bearer ${tokenClinicianA}`);
       expect([403, 404]).toContain(res.status);
       expect(res.status).not.toBe(200);
@@ -378,7 +378,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
 
     it("[IDOR 09: cover] clinician A cannot assign or modify cover requests", async () => {
       const res = await request(app)
-        .post(`/api/cover/${clinicianB._id}/assign`)
+        .post(`/api/v1/cover/${clinicianB._id}/assign`)
         .set("Authorization", `Bearer ${tokenClinicianA}`)
         .send({ clinician_id: clinicianB._id });
       expect([403, 404]).toContain(res.status);

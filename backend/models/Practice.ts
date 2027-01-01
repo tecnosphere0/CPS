@@ -30,6 +30,7 @@ const Practice = createModel({
     icb:             null,   // §10.1: parent for a "Direct" surgery (else null; PCN is the norm)
     odsCode:         "",
     patientListSize: 0,
+    practiceType:    null, // PCN | GP | EA: the service code of cover (Module 05 §10 pt5). CPS fills it in for existing practices
 
     // ── Location ───────────────────────────────────────────
     address:  "",

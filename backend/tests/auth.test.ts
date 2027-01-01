@@ -1421,9 +1421,9 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(res.body.code).toBe("VALIDATION_ERROR");
     });
 
-    it("should reject POST /api/cover/create when assigned without target (400)", async () => {
+    it("should reject POST /api/v1/cover/create when assigned without target (400)", async () => {
       const res = await request(app)
-        .post("/api/cover/00000000-0000-0000-0000-000000000001/assign")
+        .post("/api/v1/cover/00000000-0000-0000-0000-000000000001/assign")
         .set("Authorization", `Bearer ${tokens.super_admin}`)
         .send({});
       expect(res.status).toBe(400);
@@ -1457,9 +1457,9 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(res.body.code).toBe("VALIDATION_ERROR");
     });
 
-    it("should reject POST /api/rota/shift with missing practice_id or date (400)", async () => {
+    it("should reject POST /api/v1/rota/shift with missing practice_id or date (400)", async () => {
       const res = await request(app)
-        .post("/api/rota/shift")
+        .post("/api/v1/rota/shift")
         .set("Authorization", `Bearer ${tokens.ops_manager}`)
         .send({ status: "working" });
       expect(res.status).toBe(400);

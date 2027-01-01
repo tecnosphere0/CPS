@@ -84,6 +84,7 @@ export default function LeaveManagementPage() {
       leaveService.review(id, { action, rejection_note }).then((r: any) => r.data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["leaves"] });
+      qc.invalidateQueries({ queryKey: ["rota"] }); // approved leave turns shifts into gaps
       setRejectId(null);
       setRejectNote("");
     },

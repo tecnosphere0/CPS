@@ -22,6 +22,7 @@ import clinicianRoutes from "./routes/clinicianRoutes.js";
 import leaveRoutes from "./routes/leaveRoutes.js";
 import restrictedClinicianRoutes from "./routes/restrictedClinicianRoutes.js";    
 import rotaRoutes from "./routes/rotaRoutes.js";
+import externalRoutes from "./routes/externalRoutes.js";
 import timeEntryRoutes from "./routes/timeEntryRoutes.js";
 import timesheetRoutes from "./routes/timesheetRoutes.js";
 import basePatternRoutes from "./routes/basePatternRoutes.js";
@@ -39,7 +40,7 @@ import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
 import { auditContextMiddleware } from "./middleware/auditContext.js";
 import { auditWritePathsMiddleware } from "./middleware/auditLogger.js";
-import { startGapDetectionScheduler } from "./services/rotaGapService.js";
+
 
 import authConfig from "./config/authConfig.js";
 import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
@@ -281,12 +282,13 @@ app.use("/api/compliance", complianceDocRoutes);
 app.use("/api/clinicians", clinicianRoutes);
 app.use("/api/leaves", leaveBalanceRedactionMiddleware, leaveRoutes);
 app.use("/api/restricted-clinicians", restrictedClinicianRoutes);
-app.use("/api/rota", rotaRoutes);
+app.use("/api/v1/rota", rotaRoutes);
+app.use("/api/v1/external", externalRoutes);
 app.use("/api/time-entries", timeEntryRoutes);
 app.use("/api/timesheets", timesheetRoutes);
 app.use("/api/enter-my-hours", enterMyHoursRoutes);
 app.use("/api/base-patterns", basePatternRoutes);
-app.use("/api/cover", coverRoutes);
+app.use("/api/v1/cover", coverRoutes);
 app.use("/api/xero", xeroRoutes);
 app.use("/api/hubspot", hubspotRoutes);
 app.use("/api/upload", uploadRoutes);
@@ -384,10 +386,6 @@ async function startServer() {
     await verifyEmailHashBootGuard();
     log.ok("Email hash boot guard passed");
 
-    if (process.env.NODE_ENV !== "test") {
-      startGapDetectionScheduler();
-      log.ok("Rota gap detection scheduler started");
-    }
 
     app.listen(PORT, () => {
       log.ok(`Server running on http://localhost:${PORT}`);
@@ -402,7 +400,7 @@ async function startServer() {
 const isMain = fileURLToPath(import.meta.url) === process.argv[1];
 
 // On Vercel (serverless) the app is imported by api/index.ts and must NOT call app.listen,
-// run the boot-time schema ensure, or start the interval schedulers — the function handler
+// or run the boot-time schema ensure — the function handler
 // serves requests and Vercel Cron drives the scheduled jobs. Locally/other envs: unchanged.
 if (isMain && process.env.NODE_ENV !== "test" && !process.env.VERCEL) {
   startServer();

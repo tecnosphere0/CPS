@@ -1,7 +1,8 @@
 /**
  * routes/rotaRoutes.js — Rota & Schedule Management
  *
- * Mount in server.js: app.use("/api/rota", rotaRoutes);
+ * Mounted at /api/v1/rota in server.ts (Module 05 §10 pt2). Who may do what: config/rotaConfig ROTA_ROLES.
+ * The timesheet endpoints at the end of each group are here until they move to Module 09.
  *
  * Endpoints organized: GET → POST → PATCH → DELETE (by resource group)
  * Full Swagger annotations included for all routes
@@ -12,7 +13,14 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
 import { z } from "zod";
-import { generateRotaSchema, bulkRotaSchema, createShiftSchema, createCoverRequestSchema, assignCoverRequestSchema, sendRotaSchema, updateShiftSchema, updateTimesheetEntrySchema, rejectTimesheetSchema, checkRestrictedQuerySchema, checkComplianceQuerySchema } from "../lib/validation.js";
+import {
+  rotaMonthQuerySchema, myRotaQuerySchema, rotaGapsQuerySchema, coverRequestsQuerySchema, rotaRecordsQuerySchema,
+  dailyBreakdownQuerySchema, generateRotaSchema, bulkRotaSchema, createShiftSchema, updateShiftSchema, bookCoverSchema,
+  gapIdParamSchema, gapCliniciansQuerySchema, coverDashboardQuerySchema, rotaSettingsSchema, confirmedShiftsQuerySchema,
+  confirmRotaSchema, confirmShiftsSchema, sendRotaSchema, sendRotaToClientSchema, updateTimesheetEntrySchema, rejectTimesheetSchema,
+  checkRestrictedQuerySchema, checkComplianceQuerySchema,
+} from "../lib/validation.js";
+import { ROTA_ROLES } from "../config/rotaConfig.js";
 import { readFile } from "fs/promises";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -32,11 +40,7 @@ import {
   createShift,
   updateShift,
   deleteShift,
-  getRotaGaps,
   assignCover,
-  sendRotaToClient,
-  sendRotaToClients,
-  getCoverRequests,
   getTimesheetForMonth,
   upsertTimesheetEntryForShift,
   updateTimesheetEntry,
@@ -50,8 +54,19 @@ import {
   checkMandatoryComplianceEntry,
   seedShiftsFromJson,
 } from "../controllers/rotaController.js";
+import {
+  confirmClientShifts, confirmRota, getConfirmedShifts, getDailyBreakdown, getMonthStatus, getRotaClinicians, getRotaConfirmations, getRotaPractices, getRotaSends,
+  getRotaSettings, monthlySendCron, saveRotaSettings, sendRotaToClient, sendRotaToClients,
+} from "../controllers/rotaMonthController.js";
+import { gapDetectionCron, getCoverDashboard, getCoverTracker, getGapClinicians, getGapTracker } from "../controllers/rotaGapController.js";
 
 const router: Router = Router();
+
+/* The scheduler calls these with CRON_SECRET, not with a login (Vercel Cron sends a GET). */
+router.get("/cron/gaps", gapDetectionCron);
+router.post("/cron/gaps", gapDetectionCron);
+router.get("/cron/send", monthlySendCron);
+router.post("/cron/send", monthlySendCron);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
@@ -59,35 +74,17 @@ const __dirname = dirname(__filename);
 /* ROLE-BASED MIDDLEWARE GROUPS                                */
 /* ─────────────────────────────────────────────────────────── */
 
-const rotaReaders = [
-  verifyToken,
-  allowRoles("super_admin", "ops_manager", "workforce", "director", "finance", "training"),
-];
+const allow = (roles: string[]) => [verifyToken, blockClinicianOnRota, allowRoles(...roles)];
 
-const gapReaders = [
-  verifyToken,
-  allowRoles("super_admin", "ops_manager", "workforce", "director"),
-];
-
-const generator = [verifyToken, allowRoles("super_admin", "ops_manager")];
-
-const writer = [
-  verifyToken,
-  blockClinicianOnRota,
-  allowRoles("super_admin", "ops_manager"),
-];
-
-const rotaEntryWriter = [
-  verifyToken,
-  blockClinicianOnRota,
-  allowRoles("super_admin", "ops_manager", "workforce", "director"),
-];
-
-const coverWriter = [
-  verifyToken,
-  blockClinicianOnRota,
-  allowRoles("super_admin", "ops_manager", "workforce"),
-];
+const viewer = allow(ROTA_ROLES.view);
+const generator = allow(ROTA_ROLES.generate);
+const editor = allow(ROTA_ROLES.edit);
+const confirmer = allow(ROTA_ROLES.confirm);
+const sender = allow(ROTA_ROLES.send);
+const remover = allow(ROTA_ROLES.remove);
+const breakdownViewer = allow(ROTA_ROLES.dailyBreakdown);
+const gapViewer = allow(ROTA_ROLES.gaps);
+const settingsOwner = allow(ROTA_ROLES.settings);
 
 const clinicianOnly = [verifyToken, allowRoles("clinician")];
 
@@ -96,13 +93,15 @@ const adminTimesheets = [
   allowRoles("super_admin", "ops_manager", "finance"),
 ];
 
+const timesheetApprovers = [verifyToken, allowRoles("super_admin", "ops_manager")];
+
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: ROTA MANAGEMENT — GET                                 */
 /* ═════════════════════════════════════════════════════════ */
 
 /**
  * @swagger
- * /api/rota:
+ * /api/v1/rota:
  *   get:
  *     tags:
  *       - Rota Management
@@ -162,11 +161,11 @@ const adminTimesheets = [
  *       403:
  *         description: Insufficient permissions
  */
-router.get("/", ...rotaReaders, validateQuery(genericListQuerySchema), getMonthlyRota);
+router.get("/", ...viewer, validateQuery(rotaMonthQuerySchema), getMonthlyRota);
 
 /**
  * @swagger
- * /api/rota/gaps:
+ * /api/v1/rota/gaps:
  *   get:
  *     tags:
  *       - Rota Management
@@ -205,11 +204,137 @@ router.get("/", ...rotaReaders, validateQuery(genericListQuerySchema), getMonthl
  *       401:
  *         description: Unauthorized
  */
-router.get("/gaps", ...gapReaders, validateQuery(genericListQuerySchema), getRotaGaps);
+router.get("/gaps", ...gapViewer, validateQuery(rotaGapsQuerySchema), getGapTracker);
 
 /**
  * @swagger
- * /api/rota/my:
+ * /api/v1/rota/gaps/{id}/clinicians:
+ *   get:
+ *     tags: [Cover Management]
+ *     summary: The clinicians who can fill a gap
+ *     description: The cover search of Module 03 for the day and times of the gap, without anyone who is restricted there, busy or on leave
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *       - { in: query, name: available_only, schema: { type: boolean, default: true } }
+ *       - { in: query, name: system, schema: { type: string } }
+ *       - { in: query, name: type, schema: { type: string } }
+ *       - { in: query, name: cppe, schema: { type: string, enum: [enrolled, completed, exempt] } }
+ *       - { in: query, name: workstream, schema: { type: string } }
+ *       - { in: query, name: competency, schema: { type: string } }
+ *     responses:
+ *       200: { description: Clinicians }
+ *       403: { description: Insufficient permissions, or not the caller's own client }
+ *       404: { description: Gap not found }
+ */
+router.get("/gaps/:id/clinicians", ...editor, validateParams(gapIdParamSchema), validateQuery(gapCliniciansQuerySchema), getGapClinicians);
+
+/**
+ * @swagger
+ * /api/v1/rota/cover-dashboard:
+ *   get:
+ *     tags: [Cover Management]
+ *     summary: Hours needed and filled, in total and per ops manager
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: window, schema: { type: string, enum: [1m, 6w, 2m, 3m], default: 1m } }
+ *       - { in: query, name: month, schema: { type: integer } }
+ *       - { in: query, name: year, schema: { type: integer } }
+ *       - { in: query, name: ops_manager, description: The id of one, or "unassigned", schema: { type: string } }
+ *     responses:
+ *       200: { description: Cover figures }
+ */
+router.get("/cover-dashboard", ...gapViewer, validateQuery(coverDashboardQuerySchema), getCoverDashboard);
+
+/**
+ * @swagger
+ * /api/v1/rota/month-status:
+ *   get:
+ *     tags: [Rota Distribution]
+ *     summary: Per client, what was confirmed and sent for a month
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: month, required: true, schema: { type: integer } }
+ *       - { in: query, name: year, required: true, schema: { type: integer } }
+ *     responses:
+ *       200: { description: Clients }
+ */
+router.get("/month-status", ...viewer, validateQuery(rotaMonthQuerySchema), getMonthStatus);
+
+/**
+ * @swagger
+ * /api/v1/rota/settings:
+ *   get:
+ *     tags: [Rota Distribution]
+ *     summary: The day of the month on which the rota of the next month is sent
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Settings }
+ *   put:
+ *     tags: [Rota Distribution]
+ *     summary: Set the send day (super_admin); null turns automatic sending off
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Saved }
+ */
+router.get("/settings", ...viewer, getRotaSettings);
+router.put("/settings", ...settingsOwner, validateBody(rotaSettingsSchema), saveRotaSettings);
+
+/**
+ * @swagger
+ * /api/v1/rota/confirmed-shifts:
+ *   get:
+ *     tags: [Timesheets]
+ *     summary: Confirmed shifts of a month, to fill in a timesheet from
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: month, required: true, schema: { type: integer } }
+ *       - { in: query, name: year, required: true, schema: { type: integer } }
+ *       - { in: query, name: clinician_id, description: Ignored for a clinician, who gets their own, schema: { type: string } }
+ *     responses:
+ *       200: { description: Shifts }
+ */
+router.get("/confirmed-shifts", verifyToken, allowRoles("super_admin", "ops_manager", "finance", "clinician"), validateQuery(confirmedShiftsQuerySchema), getConfirmedShifts);
+
+/**
+ * @swagger
+ * /api/v1/rota/practices:
+ *   get:
+ *     tags:
+ *       - Rota Management
+ *     summary: Practices to pick from when a shift is added
+ *     description: Id, name, ODS code, clinical system and PCN of every active practice
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: List of practices
+ *       403:
+ *         description: Forbidden
+ */
+router.get("/practices", ...viewer, getRotaPractices);
+
+/**
+ * @swagger
+ * /api/v1/rota/clinicians:
+ *   get:
+ *     tags:
+ *       - Rota Management
+ *     summary: Clinicians to pick from in the shift form and the diary
+ *     description: Id, name, type and contract type of every active clinician
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: List of clinicians
+ *       403:
+ *         description: Forbidden
+ */
+router.get("/clinicians", ...viewer, getRotaClinicians);
+
+/**
+ * @swagger
+ * /api/v1/rota/my:
  *   get:
  *     tags:
  *       - My Rota
@@ -240,11 +365,11 @@ router.get("/gaps", ...gapReaders, validateQuery(genericListQuerySchema), getRot
  *       403:
  *         description: Insufficient permissions (clinician only)
  */
-router.get("/my", ...clinicianOnly, validateQuery(genericListQuerySchema), getMyRota);
+router.get("/my", ...clinicianOnly, validateQuery(myRotaQuerySchema), getMyRota);
 
 /**
  * @swagger
- * /api/rota/clinician/{id}:
+ * /api/v1/rota/clinician/{id}:
  *   get:
  *     tags:
  *       - Rota Management
@@ -284,22 +409,15 @@ router.get("/my", ...clinicianOnly, validateQuery(genericListQuerySchema), getMy
 router.get(
   "/clinician/:id",
   verifyToken,
-  allowClinicianSelfOrRoles(
-    "id",
-    "super_admin",
-    "director",
-    "ops_manager",
-    "finance",
-    "training",
-    "workforce"
-  ),
+  allowClinicianSelfOrRoles("id", ...ROTA_ROLES.view),
   validateParams(idParamSchema),
+  validateQuery(rotaMonthQuerySchema),
   getClinicianRota
 );
 
 /**
  * @swagger
- * /api/rota/shift/{id}:
+ * /api/v1/rota/shift/{id}:
  *   get:
  *     tags:
  *       - Shift Management
@@ -326,11 +444,11 @@ router.get(
  *       401:
  *         description: Unauthorized
  */
-router.get("/shift/:id", ...rotaReaders, validateParams(idParamSchema), getRotaById);
+router.get("/shift/:id", ...viewer, validateParams(idParamSchema), getRotaById);
 
 /**
  * @swagger
- * /api/rota/cover-requests:
+ * /api/v1/rota/cover-requests:
  *   get:
  *     tags:
  *       - Cover Management
@@ -356,11 +474,99 @@ router.get("/shift/:id", ...rotaReaders, validateParams(idParamSchema), getRotaB
  *       401:
  *         description: Unauthorized
  */
-router.get("/cover-requests", ...rotaReaders, validateQuery(genericListQuerySchema), getCoverRequests);
+router.get("/cover-requests", ...gapViewer, validateQuery(coverRequestsQuerySchema), getCoverTracker);
 
 /**
  * @swagger
- * /api/rota/checks/restricted:
+ * /api/v1/rota/daily-breakdown:
+ *   get:
+ *     tags:
+ *       - Rota Management
+ *     summary: Daily breakdown
+ *     description: Who is on leave, off sick or on CPPE training on a day, from today up to 3 months ahead. An ops manager gets their own clients' staff only.
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: date
+ *         schema:
+ *           type: string
+ *           format: date
+ *     responses:
+ *       200:
+ *         description: Counts and names per kind of absence
+ *       400:
+ *         description: Date out of range
+ *       403:
+ *         description: Insufficient permissions
+ */
+router.get("/daily-breakdown", ...breakdownViewer, validateQuery(dailyBreakdownQuerySchema), getDailyBreakdown);
+
+/**
+ * @swagger
+ * /api/v1/rota/confirmations:
+ *   get:
+ *     tags:
+ *       - Rota Distribution
+ *     summary: Rota confirmations
+ *     description: Per client and month, who confirmed the rota and when
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: month
+ *         schema:
+ *           type: integer
+ *       - in: query
+ *         name: year
+ *         schema:
+ *           type: integer
+ *       - in: query
+ *         name: client_id
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Confirmations
+ *       403:
+ *         description: Insufficient permissions
+ */
+router.get("/confirmations", ...viewer, validateQuery(rotaRecordsQuerySchema), getRotaConfirmations);
+
+/**
+ * @swagger
+ * /api/v1/rota/sends:
+ *   get:
+ *     tags:
+ *       - Rota Distribution
+ *     summary: Send history
+ *     description: Per client and month, every time the rota was sent, by whom and to whom
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: month
+ *         schema:
+ *           type: integer
+ *       - in: query
+ *         name: year
+ *         schema:
+ *           type: integer
+ *       - in: query
+ *         name: client_id
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Sends
+ *       403:
+ *         description: Insufficient permissions
+ */
+router.get("/sends", ...viewer, validateQuery(rotaRecordsQuerySchema), getRotaSends);
+
+/**
+ * @swagger
+ * /api/v1/rota/checks/restricted:
  *   get:
  *     tags:
  *       - Compliance Checks
@@ -375,7 +581,7 @@ router.get("/cover-requests", ...rotaReaders, validateQuery(genericListQuerySche
  *           type: string
  *           format: uuid
  *       - in: query
- *         name: clientId
+ *         name: practiceId
  *         schema:
  *           type: string
  *           format: uuid
@@ -387,39 +593,31 @@ router.get("/cover-requests", ...rotaReaders, validateQuery(genericListQuerySche
  *             schema:
  *               type: object
  *               properties:
- *                 isRestricted:
+ *                 blocked:
  *                   type: boolean
- *                 restrictions:
- *                   type: array
- *                   items:
- *                     type: object
+ *                 level:
+ *                   type: string
+ *                   description: practice or pcn, where the restriction is
+ *                 reason:
+ *                   type: string
  *       401:
  *         description: Unauthorized
  */
 router.get(
   "/checks/restricted",
-  verifyToken,
-  blockClinicianOnRota,
-  allowRoles(
-    "super_admin",
-    "director",
-    "ops_manager",
-    "finance",
-    "training",
-    "workforce"
-  ),
+  ...editor, // the reply has the reason of the restriction: only for who makes bookings
   validateQuery(checkRestrictedQuerySchema),
   checkRestrictedClinicianEntry
 );
 
 /**
  * @swagger
- * /api/rota/checks/compliance:
+ * /api/v1/rota/checks/compliance:
  *   get:
  *     tags:
  *       - Compliance Checks
- *     summary: Check mandatory compliance
- *     description: Verify clinician has all mandatory compliance documents
+ *     summary: Check the pre-start checklist
+ *     description: The catalogue documents marked pre-start required; a booking is only confirmed when none is missing
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -436,9 +634,13 @@ router.get(
  *             schema:
  *               type: object
  *               properties:
- *                 isCompliant:
+ *                 passed:
  *                   type: boolean
- *                 missingDocuments:
+ *                 required:
+ *                   type: array
+ *                   items:
+ *                     type: string
+ *                 missing:
  *                   type: array
  *                   items:
  *                     type: string
@@ -447,23 +649,14 @@ router.get(
  */
 router.get(
   "/checks/compliance",
-  verifyToken,
-  blockClinicianOnRota,
-  allowRoles(
-    "super_admin",
-    "director",
-    "ops_manager",
-    "finance",
-    "training",
-    "workforce"
-  ),
+  ...viewer,
   validateQuery(checkComplianceQuerySchema),
   checkMandatoryComplianceEntry
 );
 
 /**
  * @swagger
- * /api/rota/seed-data:
+ * /api/v1/rota/seed-data:
  *   get:
  *     tags:
  *       - Seed Data
@@ -501,7 +694,7 @@ router.get("/seed-data", ...generator, async (req: Request, res: Response) => {
 
 /**
  * @swagger
- * /api/rota/timesheet/my:
+ * /api/v1/rota/timesheet/my:
  *   get:
  *     tags:
  *       - Timesheet Management
@@ -534,7 +727,7 @@ router.get("/timesheet/my", ...clinicianOnly, validateQuery(genericListQuerySche
 
 /**
  * @swagger
- * /api/rota/timesheets/pending:
+ * /api/v1/rota/timesheets/pending:
  *   get:
  *     tags:
  *       - Timesheet Approval
@@ -569,7 +762,7 @@ router.get("/timesheets/pending", ...adminTimesheets, validateQuery(genericListQ
 
 /**
  * @swagger
- * /api/rota/timesheets/clinician/{clinicianId}:
+ * /api/v1/rota/timesheets/clinician/{clinicianId}:
  *   get:
  *     tags:
  *       - Timesheet Approval
@@ -613,7 +806,7 @@ router.get(
 
 /**
  * @swagger
- * /api/rota/timesheets/{id}/detail:
+ * /api/v1/rota/timesheets/{id}/detail:
  *   get:
  *     tags:
  *       - Timesheet Approval
@@ -653,12 +846,14 @@ router.get(
 
 /**
  * @swagger
- * /api/rota/generate:
+ * /api/v1/rota/generate:
  *   post:
  *     tags:
  *       - Rota Management
  *     summary: Generate monthly rota from patterns
- *     description: Auto-generate rota for a month based on clinician patterns and availability
+ *     description: >
+ *       Makes the missing shifts of a month from the base patterns. It never changes a shift that is there, makes none
+ *       on bank holidays, for restricted clinicians or at overlapping times, and all are provisional.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -677,14 +872,6 @@ router.get(
  *                 maximum: 12
  *               year:
  *                 type: integer
- *               clientIds:
- *                 type: array
- *                 items:
- *                   type: string
- *                   format: uuid
- *               overwrite:
- *                 type: boolean
- *                 default: false
  *     responses:
  *       201:
  *         description: Rota generated
@@ -693,12 +880,23 @@ router.get(
  *             schema:
  *               type: object
  *               properties:
- *                 shiftsCreated:
+ *                 created:
  *                   type: integer
- *                 gaps:
+ *                 on_leave:
  *                   type: integer
+ *                   description: Of the created shifts, those with the status of approved leave
+ *                 skipped:
+ *                   type: integer
+ *                 skipped_by_reason:
+ *                   type: object
+ *                 bank_holidays:
+ *                   type: array
+ *                   items:
+ *                     type: object
  *       400:
- *         description: Invalid month/year or patterns incomplete
+ *         description: Invalid month or year
+ *       409:
+ *         description: The bank holidays of that year are not in the calendar
  *       403:
  *         description: Insufficient permissions
  */
@@ -706,7 +904,7 @@ router.post("/generate", ...generator, validateBody(generateRotaSchema), generat
 
 /**
  * @swagger
- * /api/rota/bulk:
+ * /api/v1/rota/bulk:
  *   post:
  *     tags:
  *       - Shift Management
@@ -721,12 +919,31 @@ router.post("/generate", ...generator, validateBody(generateRotaSchema), generat
  *           schema:
  *             type: object
  *             required:
- *               - shifts
+ *               - practice_id
+ *               - date_from
+ *               - date_to
  *             properties:
- *               shifts:
+ *               practice_id:
+ *                 type: string
+ *               clinician_id:
+ *                 type: string
+ *                 description: required unless status is gap
+ *               date_from:
+ *                 type: string
+ *                 format: date
+ *               date_to:
+ *                 type: string
+ *                 format: date
+ *               days_of_week:
  *                 type: array
  *                 items:
- *                   $ref: '#/components/schemas/ShiftInput'
+ *                   type: integer
+ *               shift_start:
+ *                 type: string
+ *               shift_end:
+ *                 type: string
+ *               status:
+ *                 type: string
  *     responses:
  *       201:
  *         description: Shifts created
@@ -744,11 +961,11 @@ router.post("/generate", ...generator, validateBody(generateRotaSchema), generat
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/bulk", ...rotaEntryWriter, validateBody(bulkRotaSchema), createBulkShifts);
+router.post("/bulk", ...editor, validateBody(bulkRotaSchema), createBulkShifts);
 
 /**
  * @swagger
- * /api/rota/shift:
+ * /api/v1/rota/shift:
  *   post:
  *     tags:
  *       - Shift Management
@@ -774,11 +991,11 @@ router.post("/bulk", ...rotaEntryWriter, validateBody(bulkRotaSchema), createBul
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/shift", ...writer, validateBody(createShiftSchema), createShift);
+router.post("/shift", ...editor, validateBody(createShiftSchema), createShift);
 
 /**
  * @swagger
- * /api/rota/cover:
+ * /api/v1/rota/cover:
  *   post:
  *     tags:
  *       - Cover Management
@@ -793,16 +1010,22 @@ router.post("/shift", ...writer, validateBody(createShiftSchema), createShift);
  *           schema:
  *             type: object
  *             required:
- *               - shiftId
+ *               - gapId
  *               - clinicianId
  *             properties:
- *               shiftId:
+ *               gapId:
  *                 type: string
- *                 format: uuid
+ *                 description: id of the gap or of its shift
  *               clinicianId:
  *                 type: string
- *                 format: uuid
- *               notes:
+ *               start_time:
+ *                 type: string
+ *               end_time:
+ *                 type: string
+ *               service_code:
+ *                 type: string
+ *                 enum: [PCN, GP, EA]
+ *               cover_reason:
  *                 type: string
  *     responses:
  *       200:
@@ -818,16 +1041,90 @@ router.post("/shift", ...writer, validateBody(createShiftSchema), createShift);
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/cover", ...coverWriter, validateBody(assignCoverRequestSchema), assignCover);
+router.post("/cover", ...editor, validateBody(bookCoverSchema), assignCover);
 
 /**
  * @swagger
- * /api/rota/send-to-clients:
+ * /api/v1/rota/confirmations:
  *   post:
  *     tags:
  *       - Rota Distribution
- *     summary: Send rota to all clients
- *     description: Distribute rota to all clients via email/notification
+ *     summary: Confirm a client's rota for a month
+ *     description: An ops manager confirms for their own clients, workforce for any client. A super_admin says which of the two in `by`.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - client_id
+ *               - month
+ *               - year
+ *             properties:
+ *               client_id:
+ *                 type: string
+ *               month:
+ *                 type: integer
+ *               year:
+ *                 type: integer
+ *               by:
+ *                 type: string
+ *                 enum: [ops, workforce]
+ *     responses:
+ *       200:
+ *         description: The confirmation, with is_confirmed once both have confirmed
+ *       403:
+ *         description: Insufficient permissions or not an own client
+ *       404:
+ *         description: Client not found
+ */
+router.post("/confirmations", ...confirmer, validateBody(confirmRotaSchema), confirmRota);
+
+/**
+ * @swagger
+ * /api/v1/rota/confirm-shifts:
+ *   post:
+ *     tags:
+ *       - Rota
+ *     summary: Confirm the provisional shifts of a client's month
+ *     description: Each shift goes through the checks of a single confirmation. The ones that fail stay provisional.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [client_id, month, year]
+ *             properties:
+ *               client_id:
+ *                 type: string
+ *               month:
+ *                 type: integer
+ *               year:
+ *                 type: integer
+ *     responses:
+ *       200:
+ *         description: How many were confirmed, and not_confirmed with the reason of each other shift
+ *       403:
+ *         description: Insufficient permissions or not an own client
+ *       404:
+ *         description: Client not found
+ */
+router.post("/confirm-shifts", ...confirmer, validateBody(confirmShiftsSchema), confirmClientShifts);
+
+/**
+ * @swagger
+ * /api/v1/rota/send-to-clients:
+ *   post:
+ *     tags:
+ *       - Rota Distribution
+ *     summary: Send the rota to every confirmed client
+ *     description: Emails the month as a PDF to the contacts of each client whose rota is confirmed and was not sent yet. The reply lists who was skipped, and why.
  *     security:
  *       - bearerAuth: []
  *     requestBody:
@@ -861,16 +1158,16 @@ router.post("/cover", ...coverWriter, validateBody(assignCoverRequestSchema), as
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/send-to-clients", ...generator, validateBody(sendRotaSchema), sendRotaToClients);
+router.post("/send-to-clients", ...sender, validateBody(sendRotaSchema), sendRotaToClients);
 
 /**
  * @swagger
- * /api/rota/send/{clientId}:
+ * /api/v1/rota/send/{clientId}:
  *   post:
  *     tags:
  *       - Rota Distribution
  *     summary: Send rota to client
- *     description: Distribute rota to specific client
+ *     description: Emails a confirmed rota as a PDF to contacts of the client (all of them without `recipients`), and records it in the send history and the contact history. Sent again, it is marked as updated.
  *     security:
  *       - bearerAuth: []
  *     parameters:
@@ -889,11 +1186,17 @@ router.post("/send-to-clients", ...generator, validateBody(sendRotaSchema), send
  *             required:
  *               - month
  *               - year
+ *               - recipients
  *             properties:
  *               month:
  *                 type: integer
  *               year:
  *                 type: integer
+ *               recipients:
+ *                 type: array
+ *                 description: email addresses of the client's contacts
+ *                 items:
+ *                   type: string
  *     responses:
  *       200:
  *         description: Rota sent to client
@@ -902,11 +1205,11 @@ router.post("/send-to-clients", ...generator, validateBody(sendRotaSchema), send
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/send/:clientId", ...generator, validateParams(z.object({ clientId: z.string().trim().min(1).max(100) })), validateBody(sendRotaSchema), sendRotaToClient);
+router.post("/send/:clientId", ...sender, validateParams(z.object({ clientId: z.string().trim().min(1).max(100) })), validateBody(sendRotaToClientSchema), sendRotaToClient);
 
 /**
  * @swagger
- * /api/rota/seed-shifts:
+ * /api/v1/rota/seed-shifts:
  *   post:
  *     tags:
  *       - Seed Data
@@ -932,7 +1235,7 @@ router.post("/seed-shifts", verifyToken, allowRoles("super_admin"), seedShiftsFr
 
 /**
  * @swagger
- * /api/rota/timesheet/shift/{shiftId}:
+ * /api/v1/rota/timesheet/shift/{shiftId}:
  *   put:
  *     tags:
  *       - Timesheet Management
@@ -978,7 +1281,7 @@ router.put("/timesheet/shift/:shiftId", ...clinicianOnly, validateParams(z.objec
 
 /**
  * @swagger
- * /api/rota/timesheet/entry/{id}:
+ * /api/v1/rota/timesheet/entry/{id}:
  *   put:
  *     tags:
  *       - Timesheet Management
@@ -1020,7 +1323,7 @@ router.put("/timesheet/entry/:id", ...clinicianOnly, validateParams(idParamSchem
 
 /**
  * @swagger
- * /api/rota/shift/{id}:
+ * /api/v1/rota/shift/{id}:
  *   patch:
  *     tags:
  *       - Shift Management
@@ -1067,11 +1370,11 @@ router.put("/timesheet/entry/:id", ...clinicianOnly, validateParams(idParamSchem
  *       403:
  *         description: Insufficient permissions
  */
-router.patch("/shift/:id", ...writer, validateParams(idParamSchema), validateBody(updateShiftSchema), updateShift);
+router.patch("/shift/:id", ...editor, validateParams(idParamSchema), validateBody(updateShiftSchema), updateShift);
 
 /**
  * @swagger
- * /api/rota/timesheets/{id}/approve:
+ * /api/v1/rota/timesheets/{id}/approve:
  *   post:
  *     tags:
  *       - Timesheet Approval
@@ -1107,11 +1410,11 @@ router.patch("/shift/:id", ...writer, validateParams(idParamSchema), validateBod
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/timesheets/:id/approve", ...generator, validateParams(idParamSchema), approveTimesheet);
+router.post("/timesheets/:id/approve", ...timesheetApprovers, validateParams(idParamSchema), approveTimesheet);
 
 /**
  * @swagger
- * /api/rota/timesheets/{id}/reject:
+ * /api/v1/rota/timesheets/{id}/reject:
  *   post:
  *     tags:
  *       - Timesheet Approval
@@ -1151,11 +1454,11 @@ router.post("/timesheets/:id/approve", ...generator, validateParams(idParamSchem
  *       403:
  *         description: Insufficient permissions
  */
-router.post("/timesheets/:id/reject", ...generator, validateParams(idParamSchema), validateBody(rejectTimesheetSchema), rejectTimesheet);
+router.post("/timesheets/:id/reject", ...timesheetApprovers, validateParams(idParamSchema), validateBody(rejectTimesheetSchema), rejectTimesheet);
 
 /**
  * @swagger
- * /api/rota/timesheet/{id}/submit:
+ * /api/v1/rota/timesheet/{id}/submit:
  *   post:
  *     tags:
  *       - Timesheet Management
@@ -1201,7 +1504,7 @@ router.post("/timesheet/:id/submit", ...clinicianOnly, validateParams(idParamSch
 
 /**
  * @swagger
- * /api/rota/shift/{id}:
+ * /api/v1/rota/shift/{id}:
  *   delete:
  *     tags:
  *       - Shift Management
@@ -1226,7 +1529,7 @@ router.post("/timesheet/:id/submit", ...clinicianOnly, validateParams(idParamSch
  *       409:
  *         description: Cannot delete - shift is locked or past
  */
-router.delete("/shift/:id", ...generator, validateParams(idParamSchema), deleteShift);
+router.delete("/shift/:id", ...remover, validateParams(idParamSchema), deleteShift);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

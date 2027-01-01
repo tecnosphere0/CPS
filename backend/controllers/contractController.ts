@@ -100,6 +100,18 @@ export const getActiveContractForClient = async (
 };
 
 /**
+ * A contract that is running. A draft, expired or terminated one makes nobody responsible for a client
+ * (Module 05 §10 pt10); one that is due for renewal or being renewed still does.
+ */
+const IN_FORCE = ["active", "renewal_due", "renewing"];
+
+/** Module 05 §10 pt10 — the ops manager on the client's contract in force (a user id), or null. */
+export const getResponsibleOpsManagerForClient = async (clientType: string, clientId: string): Promise<string | null> => {
+  if (!clientType || !clientId) return null;
+  return (await getResponsibleOpsManagersForClients(clientType, [clientId])).get(String(clientId)) || null;
+};
+
+/**
  * §10 pt2 — batch variant for LIST / hierarchy / rate-summary views: ONE scan, then the active
  * contract per client. Returns a Map keyed by client id → active-contract view (absent when a
  * client has no contract). Avoids an N+1 of getActiveContractForClient across a list.
@@ -109,18 +121,35 @@ export const getActiveContractsForClients = async (
   clientIds: string[]
 ): Promise<Map<string, any>> => {
   const out = new Map<string, any>();
+  for (const [id, contract] of await pickActiveContracts(clientType, clientIds)) out.set(id, toActiveContractView(contract));
+  return out;
+};
+
+/** Module 05 — getResponsibleOpsManagerForClient for many clients; clients without one are absent. */
+export const getResponsibleOpsManagersForClients = async (clientType: string, clientIds: string[]): Promise<Map<string, string>> => {
+  const out = new Map<string, string>();
+  for (const [id, contract] of await pickActiveContracts(clientType, clientIds, IN_FORCE)) {
+    const manager = normalizeId(contract.responsibleOpsManager);
+    if (manager) out.set(id, manager);
+  }
+  return out;
+};
+
+const pickActiveContracts = async (clientType: string, clientIds: string[], statuses?: string[]): Promise<Map<string, any>> => {
+  const out = new Map<string, any>();
   const ids = Array.from(new Set((clientIds || []).map((x) => String(x)).filter(Boolean)));
   if (ids.length === 0) return out;
   const all = await Contract.find({ clientType: String(clientType), client: { $in: ids } as any }).lean();
   const byClient = new Map<string, any[]>();
   for (const c of (all || []) as any[]) {
+    if (statuses && !statuses.includes(String(c.status))) continue;
     const k = String(c.client);
     if (!byClient.has(k)) byClient.set(k, []);
     byClient.get(k)!.push(c);
   }
   for (const id of ids) {
-    const view = toActiveContractView(pickActiveContract(byClient.get(id) || []));
-    if (view) out.set(id, view);
+    const contract = pickActiveContract(byClient.get(id) || []);
+    if (contract) out.set(id, contract);
   }
   return out;
 };

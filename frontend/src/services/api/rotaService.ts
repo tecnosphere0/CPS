@@ -1,11 +1,13 @@
 import { apiClient } from "./client";
 import { AxiosResponse } from "axios";
 
-const base = "/rota";
+const base = "/v1/rota";
 
 export const rotaService = {
   generateRota: (month: number | string, year: number | string): Promise<AxiosResponse> => apiClient.post(`${base}/generate`, { month, year }),
   getMonthlyRota: (month: number | string, year: number | string): Promise<AxiosResponse> => apiClient.get(base, { params: { month, year } }),
+  getPractices: (): Promise<AxiosResponse> => apiClient.get(`${base}/practices`),
+  getClinicians: (): Promise<AxiosResponse> => apiClient.get(`${base}/clinicians`),
   getRotaGaps: (): Promise<AxiosResponse> => apiClient.get(`${base}/gaps`),
   sendRotaToClients: (month: number | string, year: number | string): Promise<AxiosResponse> => apiClient.post(`${base}/send-to-clients`, { month, year }),
 
@@ -68,6 +70,25 @@ export const rotaService = {
 
   checkMandatoryCompliance: (clinicianId: string | number): Promise<AxiosResponse> =>
     apiClient.get(`${base}/checks/compliance`, { params: { clinicianId } }),
+
+  // ── Gap tracker, cover tracker and cover gap dashboard (ROT 08 to ROT 11) ─
+  getGapTracker: (params: Record<string, unknown>): Promise<AxiosResponse> => apiClient.get(`${base}/gaps`, { params }),
+  getCoverTracker: (params: Record<string, unknown>): Promise<AxiosResponse> => apiClient.get(`${base}/cover-requests`, { params }),
+  getCoverDashboard: (params: Record<string, unknown>): Promise<AxiosResponse> => apiClient.get(`${base}/cover-dashboard`, { params }),
+  getGapClinicians: (gapId: string, params: Record<string, unknown>): Promise<AxiosResponse> => apiClient.get(`${base}/gaps/${gapId}/clinicians`, { params }),
+  setCoverStatus: (coverRequestId: string, status: string): Promise<AxiosResponse> => apiClient.put(`/v1/cover/${coverRequestId}/status`, { status }),
+  setExperienceOptions: (coverRequestId: string, experience_options: string[]): Promise<AxiosResponse> =>
+    apiClient.patch(`/v1/cover/${coverRequestId}/experience`, { experience_options }),
+
+  // ── Daily breakdown (ROT 02) ──────────────────────────────────────────────
+  getDailyBreakdown: (date: string): Promise<AxiosResponse> => apiClient.get(`${base}/daily-breakdown`, { params: { date } }),
+
+  // ── Confirm and send (ROT 03) ─────────────────────────────────────────────
+  getMonthStatus: (month: number, year: number): Promise<AxiosResponse> => apiClient.get(`${base}/month-status`, { params: { month, year } }),
+  confirmRota: (data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post(`${base}/confirmations`, data),
+  confirmClientShifts: (data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post(`${base}/confirm-shifts`, data),
+  getRotaSettings: (): Promise<AxiosResponse> => apiClient.get(`${base}/settings`),
+  saveRotaSettings: (send_day: number | null): Promise<AxiosResponse> => apiClient.put(`${base}/settings`, { send_day }),
 
   // ── Send rota to client ───────────────────────────────────────────────────
   sendRotaToClient: (clientId: string | number, data: Record<string, unknown>): Promise<AxiosResponse> =>

@@ -20,6 +20,7 @@ export interface ExistingPractice {
   postcode?: string;
   fte?: string;
   contractType?: string;
+  practiceType?: string | null;
   xeroCode?: string;
   xeroCategory?: string;
   patientListSize?: string | number;
@@ -38,6 +39,7 @@ export interface PracticeForm {
   postcode: string;
   fte: string;
   contractType: string;
+  practiceType: string;
   pcn: string;
   icb: string;
   annualSpend: string;
@@ -81,6 +83,7 @@ const buildPracticeForm = (existing?: ExistingPractice | null): PracticeForm => 
   postcode:        existing?.postcode                                                          || "",
   fte:             existing?.fte                                                               || "",
   contractType:    existing?.contractType                                                      || "",
+  practiceType:    existing?.practiceType                                                      || "",
   xeroCode:        existing?.xeroCode                                                          || "",
   xeroCategory:    existing?.xeroCategory                                                      || "",
   patientListSize: existing?.patientListSize ? String(existing.patientListSize)                : "",
@@ -208,6 +211,15 @@ return (
             </select>
           </F>
         </div>
+
+        <F label="Practice Type (service code of cover)">
+          <select value={form.practiceType} autoComplete="off"
+            onChange={(e) => setForm((c) => ({ ...c, practiceType: e.target.value }))}
+            className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-[13px] focus:border-blue-400 focus:outline-none">
+            <option value="">Not set</option>
+            {["PCN","GP","EA"].map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </F>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <F label="Xero Code">{input("xeroCode", "PEN1")}</F>

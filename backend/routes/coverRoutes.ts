@@ -1,7 +1,7 @@
 /**
  * routes/coverRoutes.js — Cover & Locum Management
  *
- * Mount in server.js: app.use("/api/cover", coverRoutes);
+ * Mount in server.js: app.use("/api/v1/cover", coverRoutes);
  *
  * Endpoints organized: GET → POST → PUT (by resource group)
  * Full Swagger annotations included for all routes
@@ -11,16 +11,17 @@
 
 import express, { Router, Request, Response, NextFunction } from "express";
 import { validateBody, validateParams, validateQuery, idParamSchema, genericListQuerySchema } from "../lib/validation.js";
-import { createCoverRequestSchema, assignCoverRequestSchema, updateCoverStatusSchema } from "../lib/validation.js";
+import { createCoverRequestSchema, assignCoverRequestSchema, experienceOptionsSchema, updateCoverStatusSchema } from "../lib/validation.js";
 import { verifyToken } from "../middleware/auth.js";
 import { allowRoles } from "../middleware/roleCheck.js";
-import checkRestricted from "../middleware/checkRestricted.js";
+import { ROTA_ROLES } from "../config/rotaConfig.js";
 import {
   assignCoverRequest,
   createCoverRequest,
   getOpenCoverRequests,
   updateCoverStatus,
 } from "../controllers/coverController.js";
+import { setExperienceOptions } from "../controllers/rotaGapController.js";
 
 const router = express.Router();
 
@@ -28,17 +29,8 @@ const router = express.Router();
 /* ROLE-BASED MIDDLEWARE GROUPS                                */
 /* ─────────────────────────────────────────────────────────── */
 
-const MANAGERS = [
-  "super_admin",
-  "ops_manager",
-  "workforce",
-  "director",
-];
-
-const managerAuth = [
-  verifyToken,
-  allowRoles(...MANAGERS),
-];
+const viewer = [verifyToken, allowRoles(...ROTA_ROLES.gaps)];
+const editor = [verifyToken, allowRoles(...ROTA_ROLES.edit)];
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COVER REQUESTS — GET                                  */
@@ -46,7 +38,7 @@ const managerAuth = [
 
 /**
  * @swagger
- * /api/cover/open:
+ * /api/v1/cover/open:
  *   get:
  *     tags:
  *       - Cover Requests
@@ -131,7 +123,7 @@ const managerAuth = [
  *       403:
  *         description: Insufficient permissions (managers only)
  */
-router.get("/open", ...managerAuth, validateQuery(genericListQuerySchema), getOpenCoverRequests);
+router.get("/open", ...viewer, validateQuery(genericListQuerySchema), getOpenCoverRequests);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COVER REQUESTS — POST                                 */
@@ -139,7 +131,7 @@ router.get("/open", ...managerAuth, validateQuery(genericListQuerySchema), getOp
 
 /**
  * @swagger
- * /api/cover/create:
+ * /api/v1/cover/create:
  *   post:
  *     tags:
  *       - Cover Requests
@@ -217,11 +209,11 @@ router.get("/open", ...managerAuth, validateQuery(genericListQuerySchema), getOp
  *       403:
  *         description: Insufficient permissions (managers only)
  */
-router.post("/create", ...managerAuth, validateBody(createCoverRequestSchema), createCoverRequest);
+router.post("/create", ...editor, validateBody(createCoverRequestSchema), createCoverRequest);
 
 /**
  * @swagger
- * /api/cover/{id}/assign:
+ * /api/v1/cover/{id}/assign:
  *   post:
  *     tags:
  *       - Cover Requests
@@ -280,7 +272,7 @@ router.post("/create", ...managerAuth, validateBody(createCoverRequestSchema), c
  *       409:
  *         description: Clinician already assigned to this shift or has conflict
  */
-router.post("/:id/assign", ...managerAuth, validateParams(idParamSchema), validateBody(assignCoverRequestSchema), checkRestricted, assignCoverRequest);
+router.post("/:id/assign", ...editor, validateParams(idParamSchema), validateBody(assignCoverRequestSchema), assignCoverRequest);
 
 /* ═════════════════════════════════════════════════════════ */
 /* TAG: COVER REQUESTS — PUT                                  */
@@ -288,7 +280,7 @@ router.post("/:id/assign", ...managerAuth, validateParams(idParamSchema), valida
 
 /**
  * @swagger
- * /api/cover/{id}/status:
+ * /api/v1/cover/{id}/status:
  *   put:
  *     tags:
  *       - Cover Requests
@@ -350,7 +342,23 @@ router.post("/:id/assign", ...managerAuth, validateParams(idParamSchema), valida
  *       409:
  *         description: Cannot update - shift date has passed or request already completed
  */
-router.put("/:id/status", ...managerAuth, validateParams(idParamSchema), validateBody(updateCoverStatusSchema), updateCoverStatus);
+router.put("/:id/status", ...editor, validateParams(idParamSchema), validateBody(updateCoverStatusSchema), updateCoverStatus);
+
+/**
+ * @swagger
+ * /api/v1/cover/{id}/experience:
+ *   patch:
+ *     tags: [Cover Requests]
+ *     summary: Set the experience the cover needs
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Saved }
+ *       403: { description: Insufficient permissions, or not the caller's own client }
+ *       404: { description: Cover request not found }
+ */
+router.patch("/:id/experience", ...editor, validateParams(idParamSchema), validateBody(experienceOptionsSchema), setExperienceOptions);
 
 /* ─────────────────────────────────────────────────────────── */
 /* EXPORT ROUTER                                               */

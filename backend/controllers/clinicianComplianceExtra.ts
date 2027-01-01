@@ -68,7 +68,7 @@ export const bulkUploadCompliance = async (req: Request, res: Response) => {
   }
 };
 
-/** Pre-start checklist: completeness of mandatory docs (exposes status; NO booking block). */
+/** Pre-start checklist of the catalogue: what is required and what is missing. Module 05 blocks confirming a booking on it. */
 export const getPreStartChecklist = async (req: Request, res: Response) => {
   try {
     const result = await preStartComplete(String(req.params.id));

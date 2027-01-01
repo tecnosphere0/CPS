@@ -2,12 +2,29 @@
 /**
  * models/Shift.js — Module 5 (Rota & Shift Management)
  *
- * Stored in PostgreSQL `shifts` table.
+ * Stored in PostgreSQL `shifts` table, the one shift table (Module 05 §10 pt2).
  * practice_id / client_id / clinician_id → TEXT (not UUID)
  *  Added: hourly_rate, total_value
  */
 
 import { query } from "../config/db.js";
+import { BOOKING_STATUSES, LEAVE_STATUSES, isShiftStatus, normaliseShiftStatus } from "../config/rotaConfig.js";
+import { toDateOnly } from "../lib/dateOnly.js";
+import { clientForPractice } from "../lib/rotaGaps.js";
+import { hoursBetween, hoursFromTimes } from "../lib/shiftHours.js";
+
+const badRequest = (message) => Object.assign(new Error(message), { statusCode: 400 });
+
+const checkedStatus = (status) => {
+  const s = normaliseShiftStatus(status);
+  if (!isShiftStatus(s)) throw badRequest(`Invalid shift status: "${status}"`);
+  return s;
+};
+
+const checkedBookingStatus = (status) => {
+  if (!BOOKING_STATUSES.includes(status)) throw badRequest(`Invalid booking status: "${status}"`);
+  return status;
+};
 
 class Shift {
   static async create(data = {}) {
@@ -15,15 +32,19 @@ class Shift {
       clinician_id               = null,
       practice_id                = null,
       client_id                  = null,
+      client_type                = null,
       date                       = null,
       day_of_week                = null,
       start_time                 = null,
       end_time                   = null,
-      hours                      = null,
+      hours: givenHours          = null,
       hourly_rate                = null,   //  NEW
       total_value                = null,   //  NEW
       clinical_system            = null,
-      status                     = "working",
+      status: givenStatus        = "working",
+      booking_status             = "provisional",
+      gap_id                     = null,
+      base_pattern_id            = null,
       is_cover                   = false,
       project_code               = null,
       service_code               = null,
@@ -50,6 +71,10 @@ class Shift {
       throw err;
     }
 
+    const status = checkedStatus(givenStatus);
+    const hours = hoursFromTimes(start_time, end_time) ?? givenHours;
+    const client = client_id ? { client_id, client_type } : await clientForPractice(practice_id);
+
     const result = await query(
       `INSERT INTO shifts (
         clinician_id, practice_id, client_id, date, day_of_week,
@@ -59,7 +84,8 @@ class Shift {
         confirmation_received, access_request_needed, client_informed, workstreams_notes,
         clinician_notified, hours_to_cover, hours_covered,
         compliance_checked, compliance_override_by, compliance_override_reason,
-        source, source_leave_id, created_by
+        source, source_leave_id, created_by,
+        client_type, booking_status, gap_id, base_pattern_id
       ) VALUES (
         $1,  $2,  $3,  $4,  $5,
         $6,  $7,  $8,  $9,  $10,
@@ -68,10 +94,11 @@ class Shift {
         $18, $19, $20, $21,
         $22, $23, $24,
         $25, $26, $27,
-        $28, $29, $30
+        $28, $29, $30,
+        $31, $32, $33, $34
       ) RETURNING *`,
       [
-        clinician_id, practice_id, client_id, date, day_of_week,
+        clinician_id, practice_id, client.client_id, date, day_of_week,
         start_time, end_time, hours, hourly_rate, total_value,
         clinical_system, status,
         is_cover, project_code, service_code, original_gap_id, cover_reason,
@@ -79,6 +106,7 @@ class Shift {
         clinician_notified, hours_to_cover, hours_covered,
         compliance_checked, compliance_override_by, compliance_override_reason,
         source, source_leave_id, created_by,
+        client.client_type, checkedBookingStatus(booking_status), gap_id, base_pattern_id,
       ]
     );
 
@@ -123,6 +151,27 @@ class Shift {
     delete updates.created_at;
     delete updates.created_by;
 
+    if (updates.status !== undefined) updates.status = checkedStatus(updates.status);
+    if (updates.booking_status !== undefined) checkedBookingStatus(updates.booking_status);
+    const timesGiven = updates.start_time !== undefined || updates.end_time !== undefined;
+    if (timesGiven || updates.status !== undefined) {
+      const before = await this.findById(id);
+      const start = updates.start_time !== undefined ? updates.start_time : before?.start_time;
+      const end = updates.end_time !== undefined ? updates.end_time : before?.end_time;
+      const wasLeave = LEAVE_STATUSES.includes(before?.status);
+      const isLeave = LEAVE_STATUSES.includes(updates.status ?? before?.status);
+      if (timesGiven) {
+        const hours = hoursFromTimes(start, end);
+        // A leave day has no working hours; changing its times or rate does not give them back.
+        if (wasLeave && isLeave) delete updates.hours;
+        else updates.hours = hours ?? updates.hours ?? before?.hours ?? null;
+      } else if (wasLeave && !isLeave) {
+        updates.hours = hoursBetween(start, end) ?? updates.hours ?? before?.hours ?? null;
+      }
+    }
+    // Another practice can mean another client.
+    if (updates.practice_id && !updates.client_id) Object.assign(updates, await clientForPractice(updates.practice_id));
+
     const keys = Object.keys(updates);
     if (keys.length === 0) return this.findById(id);
 
@@ -159,28 +208,6 @@ class Shift {
     return counts;
   }
 
-  static async findGapsAhead(days = 14) {
-    const endDate = new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
-    const result = await query(
-      `SELECT * FROM shifts
-       WHERE status = 'gap' AND date >= CURRENT_DATE AND date <= $1
-       ORDER BY date ASC`,
-      [endDate]
-    );
-    return result.rows.map((row) => this._mapRow(row));
-  }
-
-  static async findUrgentGaps() {
-    const urgentDate = new Date(Date.now() + 48 * 3600000).toISOString().slice(0, 10);
-    const result = await query(
-      `SELECT * FROM shifts
-       WHERE status = 'gap' AND date >= CURRENT_DATE AND date <= $1
-       ORDER BY date ASC`,
-      [urgentDate]
-    );
-    return result.rows.map((row) => this._mapRow(row));
-  }
-
   static _mapRow(row: any) {
     if (!row) return null;
     return {
@@ -189,7 +216,8 @@ class Shift {
       clinician_id:               row.clinician_id,
       practice_id:                row.practice_id,
       client_id:                  row.client_id,
-      date:                       row.date?.toISOString?.().slice(0, 10) || row.date,
+      client_type:                row.client_type,
+      date:                       toDateOnly(row.date),
       day_of_week:                row.day_of_week,
       start_time:                 row.start_time,
       end_time:                   row.end_time,
@@ -198,6 +226,10 @@ class Shift {
       total_value:                row.total_value  ? parseFloat(row.total_value)  : null,  // 
       clinical_system:            row.clinical_system,
       status:                     row.status,
+      booking_status:             row.booking_status,
+      gap_id:                     row.gap_id,
+      base_pattern_id:            row.base_pattern_id,
+      sent_to_client:             row.sent_to_client,
       is_cover:                   row.is_cover,
       project_code:               row.project_code,
       service_code:               row.service_code,
