@@ -10,7 +10,7 @@ import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
 import { COMPLIANCE_ALLOWED_FILE_TYPES, COMPLIANCE_MAX_FILE_MB } from "../config/clinicianConfig.js";
 import { COMPLIANCE_MAX_FILE_BYTES, isComplianceFileName } from "../middleware/upload.js";
-import { activeCatalogue, documentState, isPastExpiry, recalcCompliancePercentage, syncFromCertificates } from "./clinicianCompliance.js";
+import { activeCatalogue, documentState, isCurrentClinician, isPastExpiry, recalcCompliancePercentage, syncFromCertificates } from "./clinicianCompliance.js";
 import { applyGphcExpiry, expiryDateFor } from "./complianceReview.js";
 
 export interface BulkRow {
@@ -70,6 +70,7 @@ export async function planBulk(rows: BulkRow[]): Promise<Plan[]> {
 
     const problem =
       !clinician ? "This clinician was not found"
+      : !isCurrentClinician(clinician) ? "This clinician is inactive or has left"
       : !entry ? "This document type is not in the active catalogue"
       : !isComplianceFileName(row.fileName) ? `File type not allowed. Allowed types: ${COMPLIANCE_ALLOWED_FILE_TYPES.join(", ")}`
       : Number(row.size) > COMPLIANCE_MAX_FILE_BYTES ? `File too large. Maximum size is ${COMPLIANCE_MAX_FILE_MB}MB`
@@ -107,50 +108,39 @@ const before = (record: any) =>
   record && { status: record.status, expiryDate: record.expiryDate, noFileOnRecord: record.noFileOnRecord };
 
 /**
- * Writes the planned rows; `files[i]` and `decision` are the stored file of row i and the approval. Returns what
- * was written, for the audit entry. When a write fails, what was written before it is taken back.
+ * Writes the planned rows and what follows from them: the GPhC expiry and the percentages. `files[i]` and `decision`
+ * are the stored file of row i and the approval. Returns what was written, for the audit entry. Call it inside
+ * inTransaction(), with that entry: all of it is kept, or nothing.
  */
 export async function saveBulk(plans: Plan[], files: any[], decision: any, uploadedBy: string | null) {
   const Doc = ClinicianComplianceDoc as any;
   const Certificate = ComplianceCertificate as any;
-  const undo: Array<() => Promise<unknown>> = [];
   const documents: any[] = [];
   const holders = new Map<string, any>(); // the document that a clinician's certificates are under
 
-  try {
-    for (const [i, { view, clinicianId, entry, holder }] of plans.entries()) {
-      const link = { clinician: clinicianId, catalogueId: entry._id, docName: entry.name, docKey: entry._id };
-      const content = { ...files[i], ...decision, expiryDate: view.expiryDate, noFileOnRecord: false, uploadedBy };
-      const written = { clinicianId, document: entry.name, fileName: view.fileName, expiryDate: view.expiryDate };
+  for (const [i, { view, clinicianId, entry, holder }] of plans.entries()) {
+    const link = { clinician: clinicianId, catalogueId: entry._id, docName: entry.name, docKey: entry._id };
+    const content = { ...files[i], ...decision, expiryDate: view.expiryDate, noFileOnRecord: false, uploadedBy };
+    const written = { clinicianId, document: entry.name, fileName: view.fileName, expiryDate: view.expiryDate };
 
-      if (isTraining(entry)) {
-        const key = `${clinicianId}|${entry._id}`;
-        let parent = holders.get(key) ?? holder;
-        if (!parent) {
-          parent = await Doc.create({ ...link, status: "missing", uploadedBy });
-          undo.push(() => Doc.findByIdAndDelete(parent._id));
-        } else if (!holders.has(key)) {
-          undo.push(() => Doc.findByIdAndUpdate(parent._id, parent));
-        }
-        holders.set(key, parent);
-        const certificate = await Certificate.create({ document: parent._id, name: view.certificateName, ...content });
-        undo.push(() => Certificate.findByIdAndDelete(certificate._id));
-        documents.push({ ...written, docId: parent._id, certificateId: certificate._id, certificateName: view.certificateName, before: before(holder) });
-      } else if (holder) {
-        await Doc.findByIdAndUpdate(holder._id, content);
-        undo.push(() => Doc.findByIdAndUpdate(holder._id, holder));
-        documents.push({ ...written, docId: holder._id, before: before(holder) });
-      } else {
-        const doc = await Doc.create({ ...link, ...content });
-        undo.push(() => Doc.findByIdAndDelete(doc._id));
-        documents.push({ ...written, docId: doc._id, before: null });
+    if (isTraining(entry)) {
+      const key = `${clinicianId}|${entry._id}`;
+      let parent = holders.get(key) ?? holder;
+      if (!parent) {
+        parent = await Doc.create({ ...link, status: "missing", uploadedBy });
       }
+      holders.set(key, parent);
+      const certificate = await Certificate.create({ document: parent._id, name: view.certificateName, ...content });
+      documents.push({ ...written, docId: parent._id, certificateId: certificate._id, certificateName: view.certificateName, before: before(holder) });
+    } else if (holder) {
+      await Doc.findByIdAndUpdate(holder._id, content);
+      documents.push({ ...written, docId: holder._id, before: before(holder) });
+    } else {
+      const doc = await Doc.create({ ...link, ...content });
+      documents.push({ ...written, docId: doc._id, before: null });
     }
-    for (const parent of holders.values()) await syncFromCertificates(parent._id);
-  } catch (err) {
-    for (const step of undo.reverse()) await step().catch((e: any) => console.error("[compliance] a bulk upload could not be taken back:", e.message));
-    throw err;
   }
+  for (const parent of holders.values()) await syncFromCertificates(parent._id);
 
   const clinicians = [...new Set(plans.map((p) => p.clinicianId))];
   const gphcExpiry: any[] = [];

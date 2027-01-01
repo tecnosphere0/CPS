@@ -8,6 +8,7 @@ import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
+import { versionOf } from "./helpers/reviewVersion.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
@@ -282,16 +283,17 @@ describe("Module 06 / Step 2: compliance API", () => {
   describe("review, delete and certificates", () => {
     it("the audit entries of approve and reject have the values before and after", async () => {
       const doc = await upload("clinician", own);
-      expect((await as("compliance_training", "post", `${docs(own)}/${doc._id}/approve`)).body.doc).toMatchObject({ status: "approved", approvedBy: uid.compliance_training });
-      expect((await as("compliance_training", "post", `${docs(own)}/${doc._id}/reject`).send({ reason: "Wrong name" })).body.doc)
+      expect((await as("compliance_training", "post", `${docs(own)}/${doc._id}/approve`).send({ version: await versionOf(doc._id) })).body.doc).toMatchObject({ status: "approved", approvedBy: uid.compliance_training });
+      const wrong = await upload("clinician", own, "Passport");
+      expect((await as("compliance_training", "post", `${docs(own)}/${wrong._id}/reject`).send({ version: await versionOf(wrong._id), reason: "Wrong name" })).body.doc)
         .toMatchObject({ status: "rejected", rejectReason: "Wrong name", approvedBy: null });
       expect((await audits("APPROVE_CLINICIAN_COMPLIANCE_DOC", doc._id))[0]).toMatchObject({ before: { status: "uploaded" }, after: { status: "approved" } });
-      expect((await audits("REJECT_CLINICIAN_COMPLIANCE_DOC", doc._id))[0]).toMatchObject({ before: { status: "approved" }, after: { status: "rejected", rejectReason: "Wrong name" } });
+      expect((await audits("REJECT_CLINICIAN_COMPLIANCE_DOC", wrong._id))[0]).toMatchObject({ before: { status: "uploaded" }, after: { status: "rejected", rejectReason: "Wrong name" } });
     });
 
     it("a new file for an approved document is a renewal of its own, which waits for review", async () => {
       const doc = await upload("clinician", own);
-      await as("super_admin", "post", `${docs(own)}/${doc._id}/approve`);
+      await as("super_admin", "post", `${docs(own)}/${doc._id}/approve`).send({ version: await versionOf(doc._id) });
       const renew = (filename: string) =>
         as("clinician", "patch", `${docs(own)}/${doc._id}`).field("expiryDate", day(800)).attach("file", PDF, { filename, contentType: "application/pdf" });
       const renewal = (await renew("new.pdf")).body.doc;
@@ -303,7 +305,7 @@ describe("Module 06 / Step 2: compliance API", () => {
       expect((await renew("newer.pdf")).body.doc).toMatchObject({ _id: renewal._id, fileName: "newer.pdf" });
     });
 
-    it("the expiry job records the status a document really had", async () => {
+    it("the expiry job expires what was approved; an upload that waits for review stays in the queue", async () => {
       const [up, ok] = [await addDoc(other, { status: "uploaded", expiryDate: day(-2) }), await addDoc(other, { status: "approved", expiryDate: day(-2) })];
       const secret = process.env.CRON_SECRET;
       process.env.CRON_SECRET = "cps_test_cron_secret_32_characters_ok_123";
@@ -312,7 +314,10 @@ describe("Module 06 / Step 2: compliance API", () => {
       } finally {
         if (secret === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = secret;
       }
-      expect((await audits("EXPIRE_CLINICIAN_COMPLIANCE_DOC", up._id))[0]).toMatchObject({ before: { status: "uploaded" }, after: { status: "expired" } });
+      expect(await audits("EXPIRE_CLINICIAN_COMPLIANCE_DOC", up._id)).toEqual([]);
+      expect((await stored(up._id)).status).toBe("uploaded");
+      const queue = (await as("compliance_training", "get", `${V1}/review-queue`)).body.documents;
+      expect(queue.map((d: any) => d.docId)).toContain(up._id);
       expect((await audits("EXPIRE_CLINICIAN_COMPLIANCE_DOC", ok._id))[0]).toMatchObject({ before: { status: "approved" }, after: { status: "expired" } });
     });
 
@@ -338,16 +343,16 @@ describe("Module 06 / Step 2: compliance API", () => {
       expect((await as("ops_manager", "get", url)).body.certificates[0]).not.toHaveProperty("fileName");
 
       expect((await as("ops_manager", "post", `${url}/${fire._id}/approve`)).status).toBe(403);
-      expect((await as("compliance_training", "post", `${url}/${fire._id}/approve`)).body.certificate.status).toBe("approved");
+      expect((await as("compliance_training", "post", `${url}/${fire._id}/approve`).send({ version: await versionOf(doc._id, fire._id) })).body.certificate.status).toBe("approved");
       expect((await as("clinician", "patch", `${url}/${fire._id}`).send({ expiryDate: "2030-01-01" })).body.certificate.status).toBe("uploaded"); // changed, so reviewed again
-      expect((await as("compliance_training", "post", `${url}/${fire._id}/reject`).send({ reason: "Old" })).body.certificate).toMatchObject({ status: "rejected", rejectReason: "Old" });
+      expect((await as("compliance_training", "post", `${url}/${fire._id}/reject`).send({ version: await versionOf(doc._id, fire._id), reason: "Old" })).body.certificate).toMatchObject({ status: "rejected", rejectReason: "Old" });
 
       const link = (await as("clinician", "post", `${url}/${fire._id}/file-link`)).body.url;
       expect((await as("clinician", "get", `/api${link}`)).status).toBe(200);
       expect((await openings(doc._id))[0]).toMatchObject({ certificate_id: fire._id, doc_name: "Mandatory Training: Fire" });
 
       const stray = await addDoc(own);
-      expect((await as("super_admin", "post", `${docs(own)}/${stray._id}/certificates/${fire._id}/approve`)).status).toBe(404);
+      expect((await as("super_admin", "post", `${docs(own)}/${stray._id}/certificates/${fire._id}/approve`).send({ version: "any" })).status).toBe(404);
       expect((await as("compliance_training", "delete", `${url}/${fire._id}`)).status).toBe(403);
       expect((await as("super_admin", "delete", `${url}/${fire._id}`)).status).toBe(200);
       expect(await (ComplianceCertificate as any).findById(fire._id).lean()).toBeNull();

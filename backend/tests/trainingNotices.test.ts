@@ -222,7 +222,7 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
       const noAddress = await makeClinician({ email: "" });
       const { alert, emailed } = await create("Alert by email");
       for (const c of [a, b]) expect(mails("mhra_alert", c.email)).toEqual([[expect.stringContaining("Alert by email (")]]);
-      expect(emailed).toMatchObject({ failed: 0, left: 0 });
+      expect(emailed).toMatchObject({ failed: 0, postponed: 0 });
       expect(emailed.sent).toBeGreaterThanOrEqual(2);
       expect(emailed.noRecipient).toBeGreaterThanOrEqual(1);
       expect((await ok(as("compliance_training", "get", `/mhra-alerts/${alert._id}/acknowledgements`))).acknowledgements.map((k: any) => k.clinicianId)).toEqual(expect.arrayContaining([a.id, b.id, noAddress.id]));
@@ -501,7 +501,7 @@ describe("Module 07 / Step 4: daily job, reminders and alerts", () => {
       const c = await makeClinician();
       await addAlert(0, c);
       const run = await sendTrainingNotices(at(0), ["mhra_alert"], -1);
-      expect(run.sent.mhra_alert!.left).toBeGreaterThanOrEqual(1);
+      expect(run.sent.mhra_alert!.postponed).toBeGreaterThanOrEqual(1);
       expect(mail).not.toHaveBeenCalled();
       await sendTrainingNotices(at(0), ["mhra_alert"]);
       expect(mails("mhra_alert", c.email)).toHaveLength(1);

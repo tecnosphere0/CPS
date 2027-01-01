@@ -571,7 +571,7 @@ describe("Module 07 / Step 2: training API", () => {
       expect((await as("super_admin", "get", `/api${url}`)).body.code).toBe("LINK_EXPIRED"); // someone else's link
       expect((await as("director", "get", `/api${url}x`)).status).toBe(403);
       // A link of a role that may not open it does not work either, however it was made.
-      const forged = trainingLink({ kind: "original", id: _id, documentId: doc._id, userId: uid.ops_manager }).url;
+      const forged = trainingLink({ kind: "original", id: _id, documentId: doc._id, userId: uid.ops_manager }, "original.pdf").url;
       expect((await as("ops_manager", "get", `/api${forged}`)).status).toBe(403);
       expect(await openings(_id)).toHaveLength(1);
 

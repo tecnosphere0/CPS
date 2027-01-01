@@ -296,20 +296,20 @@ const release = (event: TrainingEvent, to: Recipient, notices: Notice[]) => quer
 const AT_A_TIME = 5;
 
 /**
- * Sends the notices of these kinds that are due and were not sent yet; with `subjectId` only those about it. `left`
+ * Sends the notices of these kinds that are due and were not sent yet; with `subjectId` only those about it. `postponed`
  * counts the emails for which there was no time within `limitMs`; they go with the next run.
  */
 export async function sendTrainingNotices(
   now: number, events: TrainingEvent[], limitMs = Infinity, subjectId?: string,
-): Promise<{ leaveChecked: boolean; sent: Partial<Record<TrainingEvent, SendCount & { left: number }>> }> {
+): Promise<{ leaveChecked: boolean; sent: Partial<Record<TrainingEvent, SendCount>> }> {
   const started = performance.now();
   const today = ukDay(now);
   const people = await peopleOn(today);
   const failures = { inARow: 0 }; // one mail server for all of them
-  const result: Partial<Record<TrainingEvent, SendCount & { left: number }>> = {};
+  const result: Partial<Record<TrainingEvent, SendCount>> = {};
   for (const event of events) {
     const { find, also, ...text } = KINDS[event] as Kind;
-    const count = (result[event] = { ...newCount(), left: 0 });
+    const count = (result[event] = newCount());
     const byRecipient = new Map<string, { to: Recipient; notices: Notice[] }>();
     for (const notice of (await find(today, people)).filter((n) => !subjectId || n.subjectId === subjectId)) {
       if (!notice.to.length) count.noRecipient++;
@@ -318,22 +318,21 @@ export async function sendTrainingNotices(
         byRecipient.get(to.id)!.notices.push(notice);
       }
     }
-    const sendOnce = sender(count, failures);
+    const sendOnce = sender(count, Infinity, failures);
     const waiting = [...byRecipient.values()];
     await Promise.all(Array.from({ length: AT_A_TIME }, async () => {
       for (let next = waiting.shift(); next; next = waiting.shift()) {
-        if (performance.now() - started > limitMs) { count.left++; continue; }
+        if (performance.now() - started > limitMs) { count.postponed++; continue; }
         const { to, notices } = next;
         let fresh: Notice[] = [];
-        await sendOnce(
-          async () => (fresh = await claim(event, to, notices)).length > 0,
-          () => release(event, to, fresh),
-          async () => {
-            await also?.(to, fresh);
-            await sendTrainingNoticeEmail({ ...text, event, name: to.name, email: to.email, lines: fresh.map((n) => n.line) });
-            await done(event, to, fresh);
-          },
-        );
+        await sendOnce({
+          claim: async () => (fresh = await claim(event, to, notices)).length > 0,
+          sent: () => done(event, to, fresh),
+          undo: () => release(event, to, fresh),
+        }, async () => {
+          await also?.(to, fresh);
+          await sendTrainingNoticeEmail({ ...text, event, name: to.name, email: to.email, lines: fresh.map((n) => n.line) });
+        });
       }
     }));
   }
@@ -361,7 +360,7 @@ export async function tellAboutAbsence(clinicianId: string): Promise<void> {
 }
 
 /** For the request that made the record: its emails go at once. A failure does not undo the record; the daily job tries again. */
-export async function sendAtOnce(event: TrainingEvent, subjectId?: string): Promise<(SendCount & { left: number }) | null> {
+export async function sendAtOnce(event: TrainingEvent, subjectId?: string): Promise<SendCount | null> {
   try {
     return (await sendTrainingNotices(Date.now(), [event], REQUEST_MS, subjectId)).sent[event]!;
   } catch (err: any) {

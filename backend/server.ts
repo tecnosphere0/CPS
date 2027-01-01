@@ -382,7 +382,7 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   res.status(statusCode).json({
     status: "error",
     code: err.code || "INTERNAL_ERROR",
-    message: isDev ? err.message : "Something went wrong",
+    message: isDev || err.expose ? err.message : "Something went wrong",
     ...(isDev && { stack: err.stack }),
   });
 });

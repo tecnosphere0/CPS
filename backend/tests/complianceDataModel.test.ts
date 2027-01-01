@@ -18,6 +18,7 @@ import { COMPLIANCE_DOC_TYPES } from "../config/clinicianConfig.js";
  * app_records. Test data only.
  */
 const MIGRATION = "prisma/migrations/20261226000000_module06_compliance_data_model/migration.sql";
+const REVIEW_FIXES = "prisma/migrations/20270101000000_module06_review_fixes/migration.sql";
 const ALL_TYPES = ["technician", "ip", "pharmacist"];
 const bearer = (t: string) => `Bearer ${t}`;
 const login = async (email: string) =>
@@ -65,6 +66,10 @@ describe("Module 06 / Step 1 — compliance data model", () => {
       await put("ClinicianComplianceDoc", id(20), { clinician: id(10), docName: "DBS Check/Update Service", docKey: "", status: "approved", fileUrl: "", approvedBy: user, approvedAt: "2026-05-01T10:00:00.000Z", expiryDate: "2027-03-28T23:30:00.000Z" });
       await put("ClinicianComplianceDoc", id(21), { clinician: id(10), docName: "CV", docKey: null, status: "uploaded", fileUrl: "/uploads/cv.pdf", expiryDate: "2027-07-14" });
       await put("ClinicianComplianceDoc", id(22), { clinician: id(10), docName: "Passport", docKey: "passport", status: "rejected", rejectedBy: "gone", rejectReason: "Blurred", expiryDate: "2027-02-31" });
+      // Statuses that the new table does not have.
+      await put("Clinician", id(11), { fullName: "Old Statuses", clinicianType: "IP" });
+      await put("ClinicianComplianceDoc", id(24), { clinician: id(11), docName: "CV", status: "verified", fileUrl: "/uploads/old.pdf" });
+      await put("ClinicianComplianceDoc", id(25), { clinician: id(11), docName: "Passport", status: "pending", fileUrl: "" });
       await put("ClinicianComplianceDoc", id(23), { clinician: id(99), docName: "CV", status: "uploaded" });
       await client.query(sql);
     });
@@ -103,8 +108,35 @@ describe("Module 06 / Step 1 — compliance data model", () => {
 
     it("keeps every original row, and leaves one that has no clinician where it was", async () => {
       expect(await rows(`SELECT model, count(*)::int AS n FROM compliance_app_records_legacy GROUP BY 1 ORDER BY 1`))
-        .toEqual([{ model: "ClinicianComplianceDoc", n: 4 }, { model: "ComplianceDocument", n: 3 }]);
+        .toEqual([{ model: "ClinicianComplianceDoc", n: 6 }, { model: "ComplianceDocument", n: 3 }]);
       expect(await rows(`SELECT id FROM app_records WHERE model IN ('ComplianceDocument','ClinicianComplianceDoc')`)).toEqual([{ id: id(23) }]);
+    });
+
+    it("an old status that the table does not have: a file waits for review, no file is missing; never approved", async () => {
+      expect(await rows(`SELECT id, status FROM clinician_compliance_docs WHERE clinician_id = $1 ORDER BY id`, [id(11)]))
+        .toEqual([{ id: id(24), status: "uploaded" }, { id: id(25), status: "missing" }]);
+    });
+
+    it("a second server that starts at the same time waits until the first has finished", async () => {
+      const other = new pkg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+      await other.connect();
+      try {
+        expect((await other.query(`SELECT pg_try_advisory_xact_lock(hashtext('cps-module06-migration')) AS free`)).rows[0].free).toBe(false);
+      } finally { await other.end(); }
+      expect(fs.readFileSync(REVIEW_FIXES, "utf8")).toContain("pg_advisory_xact_lock(hashtext('cps-module06-migration'))");
+    });
+
+    it("then the reminder days go into the catalogue once, and what was sent counts as sent", async () => {
+      const fixes = fs.readFileSync(REVIEW_FIXES, "utf8");
+      await client.query(`ALTER TABLE compliance_reminders_sent DROP COLUMN IF EXISTS status, DROP COLUMN IF EXISTS claimed_at`);
+      await client.query(`INSERT INTO compliance_reminders_sent (document_id, audience, reminder_point, expiry_date, sent_on) VALUES ($1, 'clinician', 30, '2027-03-28', '2027-02-26')`, [id(20)]);
+      await client.query(fixes);
+      const days = async (name: string) => (await rows(`SELECT reminder_days FROM compliance_catalogue WHERE name = $1`, [name]))[0].reminder_days;
+      expect([await days("Mandatory Training"), await days("DBS")]).toEqual([[60, 30, 7, 0], [30, 14, 7, 0]]);
+      expect(await rows(`SELECT status FROM compliance_reminders_sent`)).toEqual([{ status: "sent" }]);
+      await client.query(`UPDATE compliance_catalogue SET reminder_days = '{45}' WHERE name = 'DBS'`);
+      await client.query(fixes);
+      expect(await days("DBS")).toEqual([45]);
     });
 
     it("changes nothing when it runs again, even after CPS edits the catalogue", async () => {

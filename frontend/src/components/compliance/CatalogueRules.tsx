@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 /** The rules of a catalogue document (CMP 01), edited the same way on the catalogue's list and detail pages. */
 
 export interface CatalogueRulesValue {
@@ -6,6 +8,8 @@ export interface CatalogueRulesValue {
   /** null: not decided yet. */
   expirable: boolean | null;
   preStartRequired: boolean;
+  /** Days before the expiry date on which a reminder goes out (CMP 08). */
+  reminderDays: number[];
 }
 
 export const CLINICIAN_TYPES: [string, string][] = [["technician", "Technician"], ["ip", "IP"], ["pharmacist", "Pharmacist"]];
@@ -19,7 +23,17 @@ export const rulesOf = (doc: any): CatalogueRulesValue => ({
   requiredFor: doc?.requiredFor ?? CLINICIAN_TYPES.map(([type]) => type),
   expirable: doc?.expirable ?? null,
   preStartRequired: doc?.preStartRequired ?? false,
+  reminderDays: doc?.reminderDays ?? [30, 14, 7, 0],
 });
+
+/** "30, 14, 7" as days: whole numbers from 0 to 365, the first reminder first. Null when it is anything else. */
+export function reminderDaysFrom(text: string): number[] | null {
+  const parts = text.split(",").map((part) => part.trim()).filter(Boolean);
+  if (!parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 365)) return null;
+  return [...new Set(parts.map(Number))].sort((a, b) => b - a);
+}
+
+export const reminderDaysText = (days: number[] = []): string => (days.length ? `${days.join(", ")} days before expiry` : "No reminders");
 
 export const requiredForText = (requiredFor: string[] = []): string =>
   requiredFor.length === 0 ? "Optional"
@@ -31,6 +45,25 @@ export const expiresText = (expirable: boolean | null | undefined): string =>
 
 const labelCls = "mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-500";
 const selectCls = "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm focus:border-blue-400 focus:outline-none";
+
+/** What is typed is kept while it is not a list of days yet. */
+function ReminderDays({ days, onChange }: { days: number[]; onChange: (days: number[]) => void }) {
+  const [text, setText] = useState(days.join(", "));
+  const wrong = reminderDaysFrom(text) === null;
+  return (
+    <label className="block">
+      <span className={labelCls}>Reminders, days before expiry</span>
+      <input
+        value={text} aria-invalid={wrong} placeholder="30, 14, 7, 0" className={selectCls}
+        onChange={(e) => { setText(e.target.value); const read = reminderDaysFrom(e.target.value); if (read) onChange(read); }}
+        onBlur={() => setText(days.join(", "))}
+      />
+      <span className={`mt-1.5 block text-xs ${wrong ? "text-red-600" : "text-slate-500"}`}>
+        {wrong ? "Use whole numbers from 0 to 365, separated by commas." : "0 is the day it expires. Leave empty for no reminders to the clinician."}
+      </span>
+    </label>
+  );
+}
 
 export function CatalogueRules({ value, onChange }: { value: CatalogueRulesValue; onChange: (change: Partial<CatalogueRulesValue>) => void }) {
   const categories = CATEGORIES.some(([key]) => key === value.category) ? CATEGORIES : [...CATEGORIES, [value.category, value.category]];
@@ -73,6 +106,7 @@ export function CatalogueRules({ value, onChange }: { value: CatalogueRulesValue
           </select>
         </label>
       </div>
+      <ReminderDays days={value.reminderDays} onChange={(reminderDays) => onChange({ reminderDays })} />
       <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-700">
         <input type="checkbox" checked={value.preStartRequired} onChange={(e) => onChange({ preStartRequired: e.target.checked })} className="h-4 w-4 accent-blue-600" />
         Pre-start: must be approved before a booking can be confirmed

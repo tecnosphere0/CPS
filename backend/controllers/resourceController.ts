@@ -71,7 +71,7 @@ export const deleteResource = handle(async (req, res) => {
   const { rows: versions } = await query(`SELECT to_jsonb(v) AS row FROM resource_versions v WHERE resource_id = $1 ORDER BY version`, [id]);
   const row = await deleteOne("resources", id);
   if (!row) throw refusal(404, "Resource not found");
-  for (const version of versions) await removeFile(version.row.storage_path);
+  for (const version of versions) await removeFile(version.row);
   await auditChange(req, "DELETE_RESOURCE", "Resource", { id, detail: `Resource "${row.title}" deleted`, before: { ...row, versions: versions.map((v: any) => toApi(v.row)) } });
   res.json({ ok: true });
 });

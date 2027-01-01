@@ -15,7 +15,7 @@
  *   - one booking in a month: with a weekly one-to-one the first meeting of the month is the supervision;
  *   - a past meeting books nothing. The tracker shows it, and somebody can record the session.
  */
-import type { query } from "../config/db.js";
+import { query } from "../config/db.js";
 import { RAG_OF_STATUS } from "./supervisions.js";
 
 export interface CalendarChange { action: "booked" | "moved" | "cancelled" | "booked_again"; before: any | null; after: any }
@@ -31,21 +31,21 @@ const MONTH_HAS_ONE = `EXISTS (SELECT 1 FROM supervisions o WHERE o.clinician_id
 const UNUSED = `s.notes !~ '\\S' AND s.reflection_text IS NULL AND NOT EXISTS (SELECT 1 FROM supervision_forms f WHERE f.supervision_id = s.id)
   AND NOT EXISTS (SELECT 1 FROM supervision_documents d WHERE d.supervision_id = s.id)`;
 
-/** Brings the bookings of one supervisor in line with the meetings that were just read. Runs inside the caller's transaction. */
-export async function bookFromCalendar(run: typeof query, supervisorId: string, today: string): Promise<CalendarChange[]> {
+/** Brings the bookings of one supervisor in line with the meetings that were just read. The caller makes it one transaction (inTransaction). */
+export async function bookFromCalendar(supervisorId: string, today: string): Promise<CalendarChange[]> {
   const changes: CalendarChange[] = [];
   const keep = (action: CalendarChange["action"], rows: any[]) => changes.push(...rows.map(({ before, after }) => ({ action, before: before ?? null, after })));
   /** The sync moved these. Every meeting they had knows that, also one that is gone: otherwise it looks as if a person did it. */
-  const movedBySync = (rows: any[]) => run(
+  const movedBySync = (rows: any[]) => query(
     `UPDATE calendar_meetings m SET session_day = s.scheduled_date FROM supervisions s WHERE s.id = m.supervision_id AND s.id = ANY($1::uuid[])`, [rows.map((r) => r.after.id)]);
 
   /** A session and a meeting of the same day belong together, whoever recorded the session. */
   const link = async () => {
-    await run(
+    await query(
       `UPDATE calendar_meetings m SET supervision_id = s.id, session_day = m.day FROM supervisions s
         WHERE m.supervisor_id = $1 AND m.supervision_id IS NULL AND m.removed_at IS NULL
           AND s.clinician_id = m.clinician_id AND s.supervisor_id = m.supervisor_id AND s.scheduled_date = m.day AND s.status IS NOT NULL`, [supervisorId]);
-    await run(
+    await query(
       `UPDATE calendar_meetings m SET session_day = m.day FROM supervisions s
         WHERE m.supervisor_id = $1 AND m.removed_at IS NULL AND s.id = m.supervision_id AND s.scheduled_date = m.day AND m.session_day IS DISTINCT FROM m.day`, [supervisorId]);
   };
@@ -53,7 +53,7 @@ export async function bookFromCalendar(run: typeof query, supervisorId: string, 
 
   // The meeting is on another day: the booking goes with it, unless a person moved it or that day has a session already.
   // One the sync had cancelled is booked again when its meeting is back.
-  const followed = await run(
+  const followed = await query(
     `WITH target AS (
        SELECT DISTINCT ON (s.id) s.id, m.day FROM calendar_meetings m JOIN supervisions s ON s.id = m.supervision_id
         WHERE m.supervisor_id = $1 AND s.supervisor_id = $1 AND m.removed_at IS NULL AND m.day >= $2::date
@@ -74,7 +74,7 @@ export async function bookFromCalendar(run: typeof query, supervisorId: string, 
   // A meeting without a session, and in the same month one booking without a meeting: it is the same supervision, on
   // another day (an appointment that was made anew, or a booking recorded here with another day). A person's booking
   // moves only when there is no doubt: one booking and one meeting.
-  const matched = await run(
+  const matched = await query(
     `WITH spare AS (
        SELECT s.id, s.clinician_id, s.scheduled_date, s.source, count(*) OVER (PARTITION BY s.clinician_id, date_trunc('month', s.scheduled_date)) AS bookings
          FROM supervisions s
@@ -94,7 +94,7 @@ export async function bookFromCalendar(run: typeof query, supervisorId: string, 
   keep("moved", matched.rows);
   await movedBySync(matched.rows);
 
-  const cancelled = await run(
+  const cancelled = await query(
     `UPDATE supervisions t SET status = 'cancelled', status_reason = 'The meeting was cancelled in the supervisor''s calendar', rag_status = NULL, updated_at = now()
        FROM supervisions s
       WHERE t.id = s.id AND t.status = 'booked' AND t.source = 'calendar' AND s.supervisor_id = $1 AND s.scheduled_date >= $2::date
@@ -102,7 +102,7 @@ export async function bookFromCalendar(run: typeof query, supervisorId: string, 
       RETURNING to_jsonb(s) AS before, to_jsonb(t) AS after`, [supervisorId, today]);
   keep("cancelled", cancelled.rows);
 
-  const booked = await run(
+  const booked = await query(
     `INSERT INTO supervisions AS t (clinician_id, supervisor_id, scheduled_date, type, status, rag_status, source)
      SELECT DISTINCT ON (m.clinician_id, date_trunc('month', m.day)) m.clinician_id, $1, m.day, 'monthly', 'booked', $3, 'calendar'
        FROM calendar_meetings m JOIN app_records a ON a.model = 'Clinician' AND a.id = m.clinician_id::text

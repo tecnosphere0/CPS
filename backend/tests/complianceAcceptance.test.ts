@@ -9,6 +9,7 @@ import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import { query } from "../config/db.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
+import { versionOf } from "./helpers/reviewVersion.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
 import Shift from "../models/Shift.js";
@@ -62,7 +63,8 @@ describe("Module 06 / Step 7: section 8 acceptance", () => {
   const addAll = async (clinician: string, names = COMPLIANCE_DOC_TYPES) => { for (const name of names) await addDoc(clinician, name); };
   const send = (role: string, clinician: string, docName: string, expiryDate = day(200), file: [Buffer, string, string] = [PDF, "cert.pdf", "application/pdf"]) =>
     as(role, "patch", `${docs(clinician)}/new`).field("docName", docName).field("expiryDate", expiryDate).attach("file", file[0], { filename: file[1], contentType: file[2] });
-  const decide = (clinician: string, doc: string, what: "approve" | "reject", body: any = {}) => as("compliance_training", "post", `${docs(clinician)}/${doc}/${what}`).send(body);
+  const decide = async (clinician: string, doc: string, what: "approve" | "reject", body: any = {}) =>
+    as("compliance_training", "post", `${docs(clinician)}/${doc}/${what}`).send({ version: await versionOf(doc), ...body });
   const compliance = async (clinician: string) => (await as("workforce", "get", `${V1}/clinicians/${clinician}/percentage`)).body;
   const stored = (doc: string) => (ClinicianComplianceDoc as any).findById(doc).lean();
   const runJob = async () => {
@@ -198,7 +200,7 @@ describe("Module 06 / Step 7: section 8 acceptance", () => {
     for (const [name, expiry] of [["Fire", day(200)], ["Safeguarding", day(90)]]) {
       const added = await as("super_admin", "post", `${docs(c)}/${doc}/certificates`).field("name", name).field("expiryDate", expiry).attach("file", PDF, { filename: "c.pdf", contentType: "application/pdf" });
       certificates.push(added.body.certificate._id);
-      await as("compliance_training", "post", `${docs(c)}/${doc}/certificates/${added.body.certificate._id}/approve`).send({});
+      await as("compliance_training", "post", `${docs(c)}/${doc}/certificates/${added.body.certificate._id}/approve`).send({ version: await versionOf(doc, added.body.certificate._id) });
     }
     expect(await stored(doc)).toMatchObject({ status: "approved", expiryDate: day(90) });
     expect((await compliance(c)).valid).toBe(1);

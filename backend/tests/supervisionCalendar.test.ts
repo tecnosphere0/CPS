@@ -8,7 +8,7 @@ import path from "path";
 import request from "supertest";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
-import { query, transaction } from "../config/db.js";
+import { query, inTransaction } from "../config/db.js";
 import { CalendarError, CalendarMeeting, GraphCalendarClient, MockCalendarClient, calendarClient } from "../integrations/microsoft/microsoft.client.js";
 import { syncCalendars } from "../integrations/microsoft/microsoft.sync.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
@@ -457,9 +457,9 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       await Promise.all([1, 2, 3].map(() => syncCalendars(NOW, new MockCalendarClient({ [boss.email]: [m] }))));
       expect(await sessions(c)).toHaveLength(1);
       const other = await makeClinician({ supervisor: boss.id });
-      await expect(transaction(async (run) => {
-        await run(`INSERT INTO calendar_meetings (supervisor_id, event_id, clinician_id, starts_at, ends_at, day) VALUES ($1, 'x', $2, $3, $3, $4)`, [boss.id, other.id, new Date(at(7)), day(7)]);
-        expect(await bookFromCalendar(run, boss.id, day(0))).toHaveLength(1);
+      await expect(inTransaction(async () => {
+        await query(`INSERT INTO calendar_meetings (supervisor_id, event_id, clinician_id, starts_at, ends_at, day) VALUES ($1, 'x', $2, $3, $3, $4)`, [boss.id, other.id, new Date(at(7)), day(7)]);
+        expect(await bookFromCalendar(boss.id, day(0))).toHaveLength(1);
         throw new Error("stopped");
       })).rejects.toThrow("stopped");
       expect(await sessions(other)).toEqual([]);

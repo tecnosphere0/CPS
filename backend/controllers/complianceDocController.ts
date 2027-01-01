@@ -30,6 +30,7 @@
 
 import { Request, Response, NextFunction } from "express";
 import ComplianceDocument from "../models/ComplianceDocument.js";
+import { COMPLIANCE_REMINDER_DAYS } from "../config/clinicianConfig.js";
 import { requiredForFrom } from "../config/complianceCatalogue.js";
 import { recalcAllCompliancePercentages } from "../lib/clinicianCompliance.js";
 import DocumentGroup      from "../models/DocumentGroup.js";
@@ -182,7 +183,7 @@ export const createComplianceDoc = async (req: Request, res: Response, next: Nex
       expirable:         expirable         ?? null,
       active:            active            ?? true,
       defaultExpiryDays: defaultExpiryDays ?? null,
-      reminderDays:      Array.isArray(reminderDays) ? reminderDays : [30, 14, 7, 0],
+      reminderDays:      reminderDays ?? (category === "training" ? COMPLIANCE_REMINDER_DAYS.training : COMPLIANCE_REMINDER_DAYS.document),
       autoSendOnBooking: autoSendOnBooking ?? false,
       preStartRequired:  preStartRequired  ?? false,
       templateFileUrl:   templateFileUrl   || "",

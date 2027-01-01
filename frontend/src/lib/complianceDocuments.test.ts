@@ -1,7 +1,19 @@
 import { describe, it, expect } from "vitest";
-import { clinicianMayUpload, complianceSections, uploadProblem, waitingForReview, type ComplianceRow } from "./complianceDocuments";
+import { clinicianMayUpload, complianceSections, reviewedVersion, uploadProblem, waitingForReview, type ComplianceRow } from "./complianceDocuments";
 
 const row = (over: Partial<ComplianceRow> = {}): ComplianceRow => ({ _id: "dbs", name: "DBS", status: "missing", ...over });
+
+describe("the version a decision is about", () => {
+  it("is that of the file the reviewer opened, also when a later one is on screen by now", () => {
+    const waiting = waitingForReview(row({ status: "uploaded", docId: "d1", version: "new" }))!;
+    expect(waiting).toMatchObject({ docId: "d1", version: "new" });
+    expect(reviewedVersion({ d1: "old" }, waiting.docId, waiting.version)).toBe("old");
+    expect(reviewedVersion({}, waiting.docId, waiting.version)).toBe("new");
+  });
+  it("is that of the renewal when a renewal waits", () => {
+    expect(waitingForReview(row({ status: "approved", docId: "d1", version: "a", renewal: { docId: "d2", version: "b", status: "uploaded" } }))).toMatchObject({ docId: "d2", version: "b" });
+  });
+});
 
 describe("complianceSections", () => {
   it("lists a document once: required first, then the groups, then the rest", () => {

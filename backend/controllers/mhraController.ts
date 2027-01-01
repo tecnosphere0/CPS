@@ -70,7 +70,7 @@ export const deleteAlert = handle(async (req, res) => {
   if (given) throw refusal(409, `${given} ${given === 1 ? "clinician has" : "clinicians have"} acknowledged this alert, so it cannot be deleted`);
   const row = await deleteOne("mhra_alerts", String(req.params.alertId));
   if (!row) throw refusal(404, "Alert not found");
-  await removeFile(row.storage_path);
+  await removeFile(row);
   await auditChange(req, "DELETE_MHRA_ALERT", "MhraAlert", {
     id: row.id, detail: `MHRA alert "${row.title}" deleted`, before: { ...row, acknowledgements: acknowledgements.map((r: any) => toApi(r.row)) },
   });

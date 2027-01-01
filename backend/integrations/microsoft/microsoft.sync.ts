@@ -8,7 +8,7 @@
  * supervision: a session is booked for that clinician that day, or an earlier sync saw the meeting, or its series, with
  * one. So a guest who is added to a supervision does not make it disappear. No subject is read or kept.
  */
-import { query, transaction } from "../../config/db.js";
+import { inTransaction, query } from "../../config/db.js";
 import Clinician from "../../models/Clinician.js";
 import User from "../../models/User.js";
 import { isCurrentClinician, ukDay } from "../../lib/clinicianCompliance.js";
@@ -66,10 +66,10 @@ export function supervisionMeetings(meetings: CalendarMeeting[], book: AddressBo
 /** Stores one calendar as it is now, with the bookings that follow from it and "the sync worked", or nothing at all. */
 async function keep(supervisorId: string, meetings: KeptMeeting[], from: string, to: string, at: Date): Promise<CalendarChange[]> {
   for (const id of new Set(meetings.map((m) => m.clinician_id))) await ensureClinicianRow(id);
-  return transaction(async (run) => {
+  return inTransaction(async () => {
     // Two syncs of one calendar take turns, so that a meeting is booked once.
-    await run("SELECT pg_advisory_xact_lock(hashtext('training-calendar'), hashtext($1))", [supervisorId]);
-    await run(
+    await query("SELECT pg_advisory_xact_lock(hashtext('training-calendar'), hashtext($1))", [supervisorId]);
+    await query(
       `WITH seen AS (
          SELECT * FROM jsonb_to_recordset($2::jsonb) AS m(event_id text, clinician_id uuid, series_id text, starts_at timestamptz, ends_at timestamptz, day date)
        ), kept AS (
@@ -85,7 +85,7 @@ async function keep(supervisorId: string, meetings: KeptMeeting[], from: string,
        INSERT INTO supervisor_calendar_sync (supervisor_id, status, last_attempt_at, last_success_at) VALUES ($1, 'ok', $5, $5)
        ON CONFLICT (supervisor_id) DO UPDATE SET status = 'ok', last_attempt_at = $5, last_success_at = $5, last_error = NULL, failed_since = NULL`,
       [supervisorId, JSON.stringify(meetings), from, to, at]);
-    return bookFromCalendar(run, supervisorId, ukDay(at.getTime()));
+    return bookFromCalendar(supervisorId, ukDay(at.getTime()));
   });
 }
 

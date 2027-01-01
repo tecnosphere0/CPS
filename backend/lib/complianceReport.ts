@@ -93,8 +93,8 @@ export async function complianceReport(user: any, filters: ComplianceFilters) {
   const results = rows.map(({ clinician, docs }: any) =>
     ({ ...withoutClients(clinician), ...evaluateCompliance(clinician.clinicianType, docs, entry ? [entry] : catalogue) }));
   const sum = (field: string): number => results.reduce((n: number, r: any) => n + r[field], 0);
-  const fullyCompliant = results.filter((r: any) => !r.shortfalls.length);
-  const notCompliant = results.filter((r: any) => r.shortfalls.length);
+  const fullyCompliant = results.filter((r: any) => r.complete);
+  const notCompliant = results.filter((r: any) => !r.complete);
   const nameIn = (list: NamedRecord[], id?: string) => id && (list.find((x) => x._id === id)?.name ?? "Unknown");
   return {
     asOf: ukDay(),

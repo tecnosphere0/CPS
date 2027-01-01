@@ -7,7 +7,9 @@ import { Request, Response } from "express";
 import Clinician from "../models/Clinician.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import { safeEqualSecret } from "../lib/safeEqualSecret.js";
+import { maySeeEntry } from "../lib/complianceAccess.js";
 import {
+  activeCatalogue,
   recalcCompliancePercentage,
   markExpiredComplianceDocs,
   preStartComplete,
@@ -21,8 +23,10 @@ import { sendClinicianReminders, sendManagementAlerts, sendWeeklySummaries } fro
 /** Pre-start checklist (CMP 06): the pre-start documents for the clinician's type, and which are missing. */
 export const getPreStartChecklist = async (req: Request, res: Response) => {
   try {
-    const result = await preStartComplete(String(req.params.id));
-    return res.json(result);
+    const [result, catalogue] = await Promise.all([preStartComplete(String(req.params.id)), activeCatalogue()]);
+    // `complete` stays true to the facts; a document that is not shown to clinicians is not named to one.
+    const shown = new Set(catalogue.filter((entry) => maySeeEntry(entry, (req as any).user)).map((entry) => entry.name));
+    return res.json({ ...result, required: result.required.filter((name) => shown.has(name)), missing: result.missing.filter((name) => shown.has(name)) });
   } catch (err: any) {
     console.error("getPreStartChecklist ERROR:", err?.message);
     return res.status(500).json({ message: "Failed to compute pre-start checklist" });
@@ -34,8 +38,9 @@ export const getPreStartChecklist = async (req: Request, res: Response) => {
  * percentages, and sends the reminders (CMP 07), the alerts and the weekly summary (CMP 08). Running it again on the
  * same day sends nothing twice.
  *
- * The scheduler (GET) counts in UTC, where 06:00 in the UK is 05:00 in summer and 06:00 in winter. It calls at both,
- * and a call before 06:00 UK time does nothing. A POST, by hand, runs at any time.
+ * worker.ts calls it (GET) at 06:00, 07:00 and 08:00 UK time, so that what could not be sent is tried again. Vercel Cron,
+ * where there is no worker, counts in UTC: it calls at 05:00 and 06:00, and a call before 06:00 UK time does nothing.
+ * A POST, by hand, runs at any time.
  */
 export const complianceExpiryCron = async (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
@@ -44,6 +49,8 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
 
   try {
     const now = Date.now();
+    // Vercel ends a request after `maxDuration` (vercel.json, 60 s): what does not fit goes with the next run.
+    const stopAt = process.env.VERCEL ? now + 45_000 : Infinity;
     if (req.method === "GET" && ukHour(now) < COMPLIANCE_JOB_HOUR) {
       return res.json({ success: true, skipped: `Runs from 0${COMPLIANCE_JOB_HOUR}:00 UK time` });
     }
@@ -77,9 +84,9 @@ export const complianceExpiryCron = async (req: Request, res: Response) => {
       });
     }
 
-    const reminders = await sendClinicianReminders(now);
-    const managementAlerts = await sendManagementAlerts(now);
-    const weeklySummaries = await sendWeeklySummaries(now);
+    const reminders = await sendClinicianReminders(now, stopAt);
+    const managementAlerts = await sendManagementAlerts(now, stopAt);
+    const weeklySummaries = await sendWeeklySummaries(now, stopAt);
     return res.json({ success: true, expired: expired.length, alerts, reminders, managementAlerts, weeklySummaries });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message });

@@ -257,7 +257,7 @@ export const deleteSession = handle(async (req, res) => {
   await query(`UPDATE calendar_meetings SET dismissed_at = now() WHERE supervision_id = $1`, [sessionId]);
   const row = await unless(REFERRED_TO, 409, "This session has a locked original document and cannot be deleted", deleteOne("supervisions", sessionId));
   if (!row) throw refusal(404, "Session not found");
-  await removeFile(row.reflection_storage_path);
+  await removeFile({ storage_path: row.reflection_storage_path, bucket: row.reflection_bucket });
   await auditSession(req, "DELETE_SUPERVISION", `Supervision of ${row.scheduled_date ?? "an unknown date"} deleted`, { before: row });
   res.json({ ok: true });
 });
@@ -295,7 +295,7 @@ export const saveReflection = handle(async (req, res) => {
         reflection_doc_url: f.file_url, reflection_doc_name: f.file_name, reflection_storage_path: f.storage_path, reflection_bucket: f.bucket,
       }))
     : await save({});
-  if (file) await removeFile(changed.before.reflection_storage_path);
+  if (file) await removeFile({ storage_path: changed.before.reflection_storage_path, bucket: changed.before.reflection_bucket });
   await auditSession(req, submit ? "SUBMIT_REFLECTION" : "SAVE_REFLECTION_DRAFT", submit ? "Reflection submitted and locked" : "Reflection draft saved", changed);
   res.json({ session: (await sessionReply(req, sessionId)).view });
 });

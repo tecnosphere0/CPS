@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   ShieldCheck, Upload, Check, XCircle, Plus, FileText, Download,
   ChevronDown, ChevronUp, Settings, AlertCircle,
@@ -18,7 +18,7 @@ import { toast } from "sonner";
 import { ModalShell } from "../../../../components/ui/ModalShell";
 import { fmtDate } from "../../../../lib/formatters";
 import {
-  COMPLIANCE_ACCEPT, COMPLIANCE_FILE_HINT, complianceSections, hasCertificates, uploadProblem, waitingForReview, type ComplianceRow,
+  COMPLIANCE_ACCEPT, COMPLIANCE_FILE_HINT, complianceSections, hasCertificates, reviewedVersion, uploadProblem, waitingForReview, type ComplianceRow,
 } from "../../../../lib/complianceDocuments";
 import { ReviewModal } from "../../../../components/compliance/ReviewModal";
 import { ComplianceCertificates } from "../../../../components/compliance/ComplianceCertificates";
@@ -48,6 +48,8 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
 
   const [uploadModal,    setUploadModal]    = useState<{ doc: ComplianceRow | null } | null>(null);
   const [review,         setReview]         = useState<{ mode: "approve" | "reject"; doc: ComplianceRow } | null>(null);
+  const reviewing = review && waitingForReview(review.doc);
+  const opened    = useRef<Record<string, string>>({});
   const [form,           setForm]           = useState<UploadFormState>({});
   const [file,           setFile]           = useState<File | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -130,9 +132,10 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
     }
   };
 
-  const openFile = async (docId: string) => {
+  const openFile = async (docId: string, version = "") => {
     try {
       await clinicianService.openComplianceFile(clinicianId, docId);
+      opened.current[docId] = version;
     } catch (e: any) {
       toast.error(e?.response?.data?.message || "Failed to open the file");
     }
@@ -283,10 +286,10 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
 
                             <div className="flex flex-wrap items-center gap-1.5">
                               {doc.hasFile && (
-                                <Btn variant="ghost" size="sm" onClick={() => openFile(doc.docId!)}><Download size={12} /> View</Btn>
+                                <Btn variant="ghost" size="sm" onClick={() => openFile(doc.docId!, doc.version)}><Download size={12} /> View</Btn>
                               )}
                               {doc.renewal?.hasFile && (
-                                <Btn variant="ghost" size="sm" onClick={() => openFile(doc.renewal!.docId)}><Download size={12} /> View renewal</Btn>
+                                <Btn variant="ghost" size="sm" onClick={() => openFile(doc.renewal!.docId, doc.renewal!.version)}><Download size={12} /> View renewal</Btn>
                               )}
                               {canManage && (
                                 <>
@@ -469,13 +472,13 @@ export default function CompliancePanel({ clinicianId, canManage }: CompliancePa
       )}
 
       {/* ══════════ APPROVE / REJECT ══════════ */}
-      {review && (
+      {review && reviewing && (
         <ReviewModal
           mode={review.mode} name={review.doc.name} expirable={review.doc.expirable} dateRequired={review.doc.dateRequired}
-          expiryDate={waitingForReview(review.doc)?.expiryDate}
+          expiryDate={reviewing.expiryDate}
           pending={approveM.isPending || rejectM.isPending}
-          onApprove={(expiryDate) => approveM.mutateAsync({ docId: waitingForReview(review.doc)!.docId, expiryDate })}
-          onReject={(reason) => rejectM.mutateAsync({ docId: waitingForReview(review.doc)!.docId, reason })}
+          onApprove={(expiryDate) => approveM.mutateAsync({ docId: reviewing.docId, version: reviewedVersion(opened.current, reviewing.docId, reviewing.version), expiryDate })}
+          onReject={(reason) => rejectM.mutateAsync({ docId: reviewing.docId, version: reviewedVersion(opened.current, reviewing.docId, reviewing.version), reason })}
           onClose={() => setReview(null)}
         />
       )}

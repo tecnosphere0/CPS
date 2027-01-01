@@ -71,7 +71,7 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *       `leaveChecked: false` means that nobody was left out for leave, because Module 08 is not there yet.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ success, autoConfirmed, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, alertsToStarters, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, left } } } }, or { success, skipped }" }
+ *       200: { description: "{ success, autoConfirmed, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, alertsToStarters, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, postponed } } } }, or { success, skipped }" }
  *       401: { description: The secret is missing or wrong }
  * /api/v1/training/cron/absence-notices:
  *   post:
@@ -454,7 +454,7 @@ router.put("/clinicians/:id/cppe", ...managers, ids("id"), validateBody(updateCp
  *       not be sent goes with the daily job. `emailed` is null when the emails could not be prepared.
  *     tags: [Training]
  *     responses:
- *       201: { description: "{ alert, emailed: { sent, failed, noRecipient, left } }" }
+ *       201: { description: "{ alert, emailed: { sent, failed, noRecipient, postponed } }" }
  * /api/v1/training/mhra-alerts/{alertId}:
  *   put:
  *     summary: Correct the title or the date (super_admin, compliance_training)
@@ -509,7 +509,7 @@ router.post("/mhra-alerts/:alertId/file-link", ...contentOrOwn, ids("alertId"), 
  *     description: multipart/form-data with `title`, `category` and `file`. Each clinician gets an email, as for an MHRA alert.
  *     tags: [Training]
  *     responses:
- *       201: { description: "{ resource, emailed: { sent, failed, noRecipient, left } }" }
+ *       201: { description: "{ resource, emailed: { sent, failed, noRecipient, postponed } }" }
  * /api/v1/training/resources/{resourceId}:
  *   put:
  *     summary: Change the title or the category (super_admin, compliance_training)

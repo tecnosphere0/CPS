@@ -1,4 +1,4 @@
-import { transaction } from "../../config/db.js";
+import { inTransaction, query } from "../../config/db.js";
 
 /**
  * Takes records of a test away that nobody can delete in the application or the database, such as a submitted reflection
@@ -6,8 +6,8 @@ import { transaction } from "../../config/db.js";
  */
 const LOCKED = ["supervisions", "mhra_acknowledgements"];
 export const removeTestData = (...statements: string[]): Promise<void> =>
-  transaction(async (run) => {
-    for (const table of LOCKED) await run(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
-    for (const statement of statements) await run(statement);
-    for (const table of LOCKED) await run(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
+  inTransaction(async () => {
+    for (const table of LOCKED) await query(`ALTER TABLE ${table} DISABLE TRIGGER USER`);
+    for (const statement of statements) await query(statement);
+    for (const table of LOCKED) await query(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
   });

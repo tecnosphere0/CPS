@@ -164,14 +164,14 @@ const DocModal: React.FC<DocModalProps> = ({ existing, onClose, onSave }) => {
                 className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm focus:border-blue-400 focus:outline-none" />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">Default Expiry Days</label>
+              <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">Client Documents: Expiry Days</label>
               <input type="number" value={form.defaultExpiryDays ?? ""} onChange={e => set("defaultExpiryDays")(e.target.value === "" ? null : Number(e.target.value))}
                 className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm focus:border-blue-400 focus:outline-none" />
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">Default Reminder Days</label>
+            <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-slate-500">Client Documents: Reminder Days</label>
             <input type="number" value={form.defaultReminderDays ?? ""} onChange={e => set("defaultReminderDays")(e.target.value === "" ? null : Number(e.target.value))}
               className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm focus:border-blue-400 focus:outline-none" />
           </div>

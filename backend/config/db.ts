@@ -1,8 +1,9 @@
-import dotenv from "dotenv";
-import pkg from "pg";
+import { AsyncLocalStorage } from "async_hooks";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import dotenv from "dotenv";
+import pkg from "pg";
 
 dotenv.config();
 
@@ -60,28 +61,39 @@ async function rawQuery(text: string, params: any[] = []) {
   return pool.query(text, params);
 }
 
-export async function query(text: string, params: any[] = []) {
-  try {
-    return await pool.query(text, params);
-  } catch (err: any) {
-    console.error("[DB QUERY ERROR]", err.message);
-    throw err;
-  }
-}
+const transaction = new AsyncLocalStorage<pkg.PoolClient>();
 
-/** Runs `work` on one connection, as one transaction: all of it is stored, or nothing. */
-export async function transaction<T>(work: (run: typeof query) => Promise<T>): Promise<T> {
+/**
+ * Runs `work` in one database transaction: every query() inside it, however deep, is part of it. When `work`
+ * throws, nothing of it is kept. Prisma, and so the audit log, has its own connection and stays outside.
+ */
+export async function inTransaction<T>(work: () => Promise<T>): Promise<T> {
+  if (transaction.getStore()) return work();
   const client = await pool.connect();
+  let broken: Error | undefined;
+  // Without a listener, a connection that is lost during the transaction would end the whole process.
+  const onError = (err: Error) => { broken = err; };
+  client.on("error", onError);
   try {
     await client.query("BEGIN");
-    const result = await work((text, params = []) => client.query(text, params));
+    const result = await transaction.run(client, work);
     await client.query("COMMIT");
     return result;
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
+    await client.query("ROLLBACK").catch((e: Error) => { broken = e; });
     throw err;
   } finally {
-    client.release();
+    client.release(broken);
+    client.removeListener("error", onError);
+  }
+}
+
+export async function query(text: string, params: any[] = []) {
+  try {
+    return await (transaction.getStore() ?? pool).query(text, params);
+  } catch (err: any) {
+    console.error("[DB QUERY ERROR]", err.message);
+    throw err;
   }
 }
 
@@ -274,6 +286,7 @@ const DATA_MODELS: { module: string; table: string; column?: string; migration: 
   { module: "Module 07 supervision rules", table: "supervisions", column: "empty_month", migration: "20261228000000_module07_supervision_rules" },
   { module: "Module 07 calendar and automatic confirmation", table: "calendar_meetings", migration: "20261229000000_module07_calendar_and_auto_confirm" },
   { module: "Module 07 calendar bookings and locks", table: "supervisions", column: "source", migration: "20261230000000_module07_calendar_bookings_and_locks" },
+  { module: "Module 06 review fixes", table: "compliance_reminders_sent", column: "status", migration: "20270101000000_module06_review_fixes" },
 ];
 const isApplied = ({ table, column }: { table: string; column?: string }) => (column ? columnExists(table, column) : tableExists(table));
 

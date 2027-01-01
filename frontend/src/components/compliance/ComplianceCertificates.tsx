@@ -1,11 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Check, Loader2, Plus, Upload, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import {
   useApproveCertificate, useCertificates, useRejectCertificate, useSaveCertificate,
 } from "../../hooks/useClinicianCompliance";
 import { clinicianService } from "../../services/api";
-import { COMPLIANCE_ACCEPT, COMPLIANCE_FILE_HINT, uploadProblem, type ComplianceRow } from "../../lib/complianceDocuments";
+import { COMPLIANCE_ACCEPT, COMPLIANCE_FILE_HINT, reviewedVersion, uploadProblem, type ComplianceRow } from "../../lib/complianceDocuments";
 import { fmtDate } from "../../lib/formatters";
 import { Btn, FormField, StatusBadge } from "../../pages/super-admin/Clinician-Management/panels/shared";
 import { ReviewModal } from "./ReviewModal";
@@ -26,6 +26,7 @@ export function ComplianceCertificates({ clinicianId, entry, canUpload, canRevie
 
   const [form, setForm]     = useState<{ certificateId: string | null; name: string; expiryDate: string; file: File | null } | null>(null);
   const [review, setReview] = useState<{ mode: "approve" | "reject"; certificate: any } | null>(null);
+  const opened = useRef<Record<string, string>>({});
 
   const save = async () => {
     if (!form) return;
@@ -43,8 +44,9 @@ export function ComplianceCertificates({ clinicianId, entry, canUpload, canRevie
     }
   };
 
-  const open = (certificateId: string) =>
-    clinicianService.openComplianceFile(clinicianId, entry.docId!, certificateId)
+  const open = (certificate: any) =>
+    clinicianService.openComplianceFile(clinicianId, entry.docId!, certificate._id)
+      .then(() => { opened.current[certificate._id] = certificate.version; })
       .catch((e: any) => toast.error(e?.response?.data?.message || "Failed to open the file"));
 
   return (
@@ -67,7 +69,7 @@ export function ComplianceCertificates({ clinicianId, entry, canUpload, canRevie
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <StatusBadge status={c.expiring ? "expiring" : c.status} />
-            {c.hasFile && <Btn variant="ghost" size="sm" onClick={() => open(c._id)}>View</Btn>}
+            {c.hasFile && <Btn variant="ghost" size="sm" onClick={() => open(c)}>View</Btn>}
             {canUpload && c.status !== "uploaded" && (
               <Btn variant="ghost" size="sm" onClick={() => setForm({ certificateId: c._id, name: c.name, expiryDate: "", file: null })}>
                 <Upload size={12} /> Replace
@@ -109,8 +111,8 @@ export function ComplianceCertificates({ clinicianId, entry, canUpload, canRevie
         <ReviewModal
           mode={review.mode} name={review.certificate.name} expirable={entry.expirable} dateRequired={entry.dateRequired} expiryDate={review.certificate.expiryDate}
           pending={approveM.isPending || rejectM.isPending}
-          onApprove={(expiryDate) => approveM.mutateAsync({ docId: entry.docId!, certificateId: review.certificate._id, expiryDate })}
-          onReject={(reason) => rejectM.mutateAsync({ docId: entry.docId!, certificateId: review.certificate._id, reason })}
+          onApprove={(expiryDate) => approveM.mutateAsync({ docId: entry.docId!, certificateId: review.certificate._id, version: reviewedVersion(opened.current, review.certificate._id, review.certificate.version), expiryDate })}
+          onReject={(reason) => rejectM.mutateAsync({ docId: entry.docId!, certificateId: review.certificate._id, version: reviewedVersion(opened.current, review.certificate._id, review.certificate.version), reason })}
           onClose={() => setReview(null)}
         />
       )}

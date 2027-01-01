@@ -561,6 +561,9 @@ export const updateClinicianComplianceDocSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
+/** Days before expiry, the first reminder first. */
+const reminderDays = z.array(z.coerce.number().int().min(0).max(365)).max(20).transform((days) => [...new Set(days)].sort((a, b) => b - a));
+
 /* ── Module 06: clinicians' compliance documents ─────────────────────────── */
 export const uuidParam = z.string().trim().refine(isUuid, "Not a valid id");
 
@@ -596,8 +599,11 @@ export const addCertificateSchema = z.object({
 });
 export const updateCertificateSchema = addCertificateSchema.partial();
 
+/** The version the reviewer looked at: a decision is about that file and that date only. */
+const reviewedVersion = z.string({ message: "version is required: open the document before you decide" }).trim().min(1).max(64);
+
 /** The reviewer confirms the expiry date, or corrects it (CMP 02). */
-export const approveComplianceDocSchema = z.object({ expiryDate: calendarDay.optional() }).default({});
+export const approveComplianceDocSchema = z.object({ expiryDate: calendarDay.optional(), version: reviewedVersion });
 
 const fromJson = (value: unknown) => {
   if (typeof value !== "string") return value;
@@ -617,12 +623,12 @@ export const bulkComplianceSchema = z.object({
   })).min(1, "documents[] must not be empty").max(COMPLIANCE_BULK_MAX_FILES)),
 });
 
-/** Either our own check before an upload, or the object store's handshake (its own fields are passed on). */
+/** What the browser is about to upload. */
 export const blobUploadTokenSchema = z.object({
-  type:        z.string().max(100).optional(),
   contentType: z.string().trim().max(200).optional(),
   size:        z.coerce.number().nonnegative().optional(),
-}).passthrough();
+  fileName:    z.string().trim().max(400).optional(),
+});
 
 export const fileLinkSchema = z.object({ download: z.boolean().optional() }).default({});
 
@@ -637,6 +643,7 @@ export const complianceExportQuerySchema = complianceListQuerySchema.extend({ fo
 
 export const rejectComplianceDocSchema = z.object({
   reason: z.string().trim().min(1, "reason is required").max(1000),
+  version: reviewedVersion,
 });
 
 export const assignComplianceGroupsSchema = z.object({
@@ -1122,7 +1129,7 @@ export const createComplianceDocSchema = z.object({
   expirable: z.boolean().nullable().optional(),
   active: z.boolean().optional(),
   defaultExpiryDays: z.union([z.number(), z.string()]).nullable().optional(),
-  reminderDays: z.array(z.coerce.number().int()).max(20).optional(),
+  reminderDays: reminderDays.optional(),
   autoSendOnBooking: z.boolean().optional(),
   preStartRequired: z.boolean().optional(),
   templateFileUrl: z.string().trim().max(500).optional(),
@@ -1144,7 +1151,7 @@ export const updateComplianceDocSchema = z.object({
   expirable: z.boolean().nullable().optional(),
   active: z.boolean().optional(),
   defaultExpiryDays: z.union([z.number(), z.string()]).nullable().optional(),
-  reminderDays: z.array(z.coerce.number().int()).max(20).optional(),
+  reminderDays: reminderDays.optional(),
   autoSendOnBooking: z.boolean().optional(),
   preStartRequired: z.boolean().optional(),
   templateFileUrl: z.string().trim().max(500).optional(),

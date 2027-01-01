@@ -11,19 +11,21 @@ import ClinicianComplianceDoc    from "../models/ClinicianComplianceDoc.js";
 import Clinician                 from "../models/Clinician.js";
 import DocumentGroup             from "../models/DocumentGroup.js";
 import { logAudit }              from "../middleware/auditLogger.js";
+import { inTransaction, query }  from "../config/db.js";
 import {
   activeCatalogue, complianceOf, documentState, evaluateCompliance, isExpiring, isFor, recalcCompliancePercentage,
   remindersOf, requiredDocuments, statusOn, syncFromCertificates, ukDay,
 } from "../lib/clinicianCompliance.js";
-import { catalogueEntryFor, expiryDateFor, sendRejection, syncGphcExpiry } from "../lib/complianceReview.js";
+import { catalogueEntryFor, decisionRefusal, expiryDateFor, reviewVersion, sendRejection, syncGphcExpiry } from "../lib/complianceReview.js";
 import { normalizeId }           from "../lib/ids.js";
-import { uploadBufferToStorage, storageService } from "../services/storageService.js";
-import { complianceRole, complianceView, isComplianceManager, userIdOf } from "../lib/complianceAccess.js";
-import { COMPLIANCE_FOLDER, fileInUse, fileUrlRefusal, storedPathOf } from "../lib/complianceFiles.js";
+import { directUpload, privateStorage } from "../services/privateStorage.js";
+import { complianceRole, complianceView, isComplianceManager, maySeeEntry, uploadRefusal, userIdOf } from "../lib/complianceAccess.js";
+import { COMPLIANCE_FOLDER, adoptStoredFile, clinicianFolder, deleteStoredFile } from "../lib/complianceFiles.js";
+import { markAuditActionLogged } from "../middleware/auditContext.js";
 import ComplianceCertificate from "../models/ComplianceCertificate.js";
 import ComplianceDocument from "../models/ComplianceDocument.js";
 import { COMPLIANCE_MAX_FILE_MB } from "../config/clinicianConfig.js";
-import { COMPLIANCE_MAX_FILE_BYTES, COMPLIANCE_MIME_TYPES, complianceFileRefusal } from "../middleware/upload.js";
+import { COMPLIANCE_MAX_FILE_BYTES, COMPLIANCE_MIME_TYPES, complianceFileRefusal, isComplianceFileName } from "../middleware/upload.js";
 
 /* ─── helpers */
 const safeJson = (v: any) => JSON.parse(JSON.stringify(v ?? null));
@@ -36,7 +38,7 @@ export const entryOf = (record: any, catalogue: any[]): any =>
 
 /** A document or certificate as this user may see it, with the status it has today. */
 export const present = (record: any, entry: any, user: any) =>
-  complianceView({ ...safeJson(record), status: statusOn(record), expiring: isExpiring(record, entry?.category) }, user);
+  complianceView({ ...safeJson(record), status: statusOn(record), expiring: isExpiring(record, entry), version: reviewVersion(record) }, user);
 
 /** One line of a checklist: a catalogue entry with the state of the clinician's document for it. */
 function documentRow(entry: any, docs: any[], user: any) {
@@ -49,7 +51,11 @@ function documentRow(entry: any, docs: any[], user: any) {
     expirable: entry.expirable ?? null, dateRequired: "refused" in expiryDateFor(entry, null), clinicianCanUpload: entry.clinicianCanUpload ?? false,
     visibleToClinician: entry.visibleToClinician !== false,
     status, expiring, expiryDate: current?.expiryDate ?? null, docId: current?._id ?? null,
-    renewal: later && { docId: later._id, status: later.status, expiryDate: later.expiryDate, fileName: later.fileName, hasFile: later.hasFile, rejectReason: later.rejectReason },
+    renewal: later && {
+      docId: later._id, status: later.status, expiryDate: later.expiryDate, fileName: later.fileName, hasFile: later.hasFile, rejectReason: later.rejectReason,
+      ...(isComplianceManager(user) && { version: reviewVersion(renewal) }),
+    },
+    ...(current && isComplianceManager(user) && { version: reviewVersion(current) }),
     // Only for those who may open the file.
     ...(view && "hasFile" in view && {
       hasFile: view.hasFile, fileName: view.fileName || null, uploadedAt: view.uploadedAt || null, rejectReason: view.rejectReason || null,
@@ -63,27 +69,23 @@ export async function storeFileContent(buffer: Buffer, fileName: string, content
   const refused = complianceFileRefusal(buffer, fileName);
   if (refused) return { refused };
   try {
-    const stored = await uploadBufferToStorage({ buffer, contentType, fileName, subfolder: COMPLIANCE_FOLDER });
-    return { file: { fileUrl: stored.publicUrl, fileName, storagePath: stored.path, bucket: stored.bucket, uploadedAt: new Date().toISOString() } };
+    const store = privateStorage();
+    const stored = await store.uploadBuffer(buffer, fileName, contentType, COMPLIANCE_FOLDER);
+    return { file: { fileUrl: stored.fileUrl, fileName, storagePath: stored.storedPath, bucket: store.bucket, uploadedAt: new Date().toISOString() } };
   } catch (err: any) {
     if (err?.name === "FileValidationError") return { refused: err.message };
     throw err;
   }
 }
 
-/** The file fields of a record whose file the browser sent straight to the object store. */
-export const recordedFile = (fileUrl: string, fileName: string) =>
-  ({ fileUrl, fileName: fileName.trim() || "document", storagePath: fileUrl, bucket: "blob", uploadedAt: new Date().toISOString() });
-
 /** The stored file for an upload, or the refusal to answer with. Shared by documents and certificates. */
 export async function storeComplianceFile(req: Request, clinicianId: string): Promise<{ file: any } | { refused: string }> {
   const file = (req as any).file;
   if (file?.buffer) return storeFileContent(file.buffer, file.originalname, file.mimetype);
-  // Direct-to-Blob: the browser sent the file straight to the object store and records its address here.
+  // The browser sent the file straight to the store and records it here.
   const fileUrl = String(req.body.fileUrl || "").trim();
   if (!fileUrl) return { file: null };
-  const refused = await fileUrlRefusal(fileUrl, clinicianId, complianceRole((req as any).user) === "clinician");
-  return refused ? { refused } : { file: recordedFile(fileUrl, String(req.body.fileName || "")) };
+  return adoptStoredFile(fileUrl, String(req.body.fileName || ""), clinicianId, complianceRole((req as any).user) === "clinician");
 }
 
 /** A new file starts a new review: the last decision was about the file it replaces. */
@@ -108,14 +110,15 @@ export const getCompliance = async (req: Request, res: Response, next: NextFunct
     const [docs, all] = await Promise.all([ClinicianComplianceDoc.find({ clinician: String(req.params.id) }).lean() as Promise<any[]>, wholeCatalogue()]);
     docs.sort((a, b) => String(a.docName || "").localeCompare(String(b.docName || "")));
     const catalogue = all.filter((e) => e.active).sort((a, b) => a.displayOrder - b.displayOrder || a.name.localeCompare(b.name));
-    const views = docs.map((d) => present(d, entryOf(d, all), user));
+    const shown = catalogue.filter((entry) => maySeeEntry(entry, user));
+    const views = docs.filter((d) => maySeeEntry(entryOf(d, all), user)).map((d) => present(d, entryOf(d, all), user));
 
     res.json({
       docs:         views,
-      checklist:    requiredDocuments(catalogue, clinicianType).map((entry) => documentRow(entry, docs, user)),
+      checklist:    requiredDocuments(shown, clinicianType).map((entry) => documentRow(entry, docs, user)),
       percentage:   evaluateCompliance(clinicianType, docs, catalogue).percentage,
-      reminders:    remindersOf(catalogue, docs),
-      total:        docs.length,
+      reminders:    remindersOf(shown, docs),
+      total:        views.length,
       expiringSoon: views.filter((d) => d.expiring).length,
     });
   } catch (err) {
@@ -126,7 +129,9 @@ export const getCompliance = async (req: Request, res: Response, next: NextFunct
 /* ─── PERCENTAGE (CMP 05) */
 export const getPercentage = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    res.json(await complianceOf(res.locals.clinician));
+    const [result, catalogue] = await Promise.all([complianceOf(res.locals.clinician), activeCatalogue()]);
+    const hidden = new Set(catalogue.filter((entry) => !maySeeEntry(entry, (req as any).user)).map((entry) => entry.name));
+    res.json({ ...result, shortfalls: result.shortfalls.filter((s) => !hidden.has(s.document)) });
   } catch (err) {
     next(err);
   }
@@ -160,13 +165,16 @@ export const upsertDoc = async (req: Request, res: Response, next: NextFunction)
     // A key that only repeats the old link does not outlive the old name.
     if (named && existing && body.docKey === undefined && existing.docKey === existing.catalogueId) asked.docKey = "";
     const entry = (!named && entryOf(existing, catalogue)) || catalogueEntryFor(catalogue, asked);
+    const mayNot = uploadRefusal(entry, user) ?? uploadRefusal(existing && entryOf(existing, catalogue), user);
+    if (mayNot) return res.status(403).json({ message: mayNot });
     const sameDocument = existing && (entry
       ? String(existing.catalogueId) === String(entry._id)
       : asked.docName === existing.docName && asked.docKey === existing.docKey);
 
     // A new file for a document that is approved or expired is a renewal: a record of its own, so that the
-    // earlier one keeps counting until it expires and is kept afterwards (section 10 pt15).
-    if (hasNewFile && existing && ["approved", "expired"].includes(existing.status) && !existing.noFileOnRecord) {
+    // earlier one keeps counting until it expires and is kept afterwards (section 10 pt15). The same goes for an
+    // entry with no file on record: it counts as compliant until the file is approved (section 10 pt16).
+    if (hasNewFile && existing && ["approved", "expired"].includes(existing.status)) {
       const own = entry ? await ClinicianComplianceDoc.find({ clinician: id }).lean() : [];
       existing = entry && sameDocument ? documentState(entry, own).renewal : null;
     }
@@ -246,21 +254,29 @@ export const decision = (req: Request, status: "approved" | "rejected") => {
 const reviewDoc = (status: "approved" | "rejected") => async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = String(req.params.id);
-    const existing = await documentOf(req, res);
-    if (!existing) return;
     const approved = status === "approved";
-    if (existing.status === "missing") return res.status(409).json({ message: "Nothing has been uploaded for this document yet" });
-    if (await ComplianceCertificate.findOne({ document: existing._id }).lean()) {
-      return res.status(409).json({ message: `Review the certificates of "${existing.docName}": it is valid when all of them are` });
-    }
-
-    const entry = entryOf(existing, await wholeCatalogue());
-    const date = expiryDateFor(entry, req.body.expiryDate !== undefined ? req.body.expiryDate : existing.expiryDate);
-    if (approved && "refused" in date) return res.status(400).json({ message: date.refused });
-
-    const updated: any = await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, {
-      ...decision(req, status), ...(approved && "expiryDate" in date && { expiryDate: date.expiryDate }),
-    }, { new: true });
+    const catalogue = await wholeCatalogue();
+    // The row is locked from the check to the change, so of two decisions, or a decision and an upload, one comes first.
+    const reviewed = await inTransaction(async () => {
+      await query("SELECT 1 FROM clinician_compliance_docs WHERE id = $1 FOR UPDATE", [req.params.docId]);
+      const existing = await documentOf(req, res);
+      if (!existing) return null;
+      const refuse = (code: number, message: string) => { res.status(code).json({ message }); return null; };
+      if (await ComplianceCertificate.findOne({ document: existing._id }).lean()) {
+        return refuse(409, `Review the certificates of "${existing.docName}": it is valid when all of them are`);
+      }
+      const refused = decisionRefusal(existing, req.body.version);
+      if (refused) return refuse(409, refused);
+      const entry = entryOf(existing, catalogue);
+      const date = expiryDateFor(entry, req.body.expiryDate !== undefined ? req.body.expiryDate : existing.expiryDate);
+      if (approved && "refused" in date) return refuse(400, date.refused);
+      const updated: any = await ClinicianComplianceDoc.findByIdAndUpdate(existing._id, {
+        ...decision(req, status), ...(approved && "expiryDate" in date && { expiryDate: date.expiryDate }),
+      }, { new: true });
+      return { existing, updated, entry };
+    });
+    if (!reviewed) return;
+    const { existing, updated, entry } = reviewed;
 
     await logAudit(req, approved ? "APPROVE_CLINICIAN_COMPLIANCE_DOC" : "REJECT_CLINICIAN_COMPLIANCE_DOC", "ClinicianComplianceDoc", {
       resourceId: existing._id,
@@ -310,68 +326,34 @@ export const deleteDoc = async (req: Request, res: Response, next: NextFunction)
 
 /** The record is gone already, so a file that cannot be removed is reported and does not fail the request. */
 export async function removeStoredFile(record: any): Promise<void> {
-  const stored = storedPathOf(record);
-  if (!stored || await fileInUse(stored)) return; // another record still points at the same file
   try {
-    await storageService.deleteFile(stored);
+    await deleteStoredFile(record);
   } catch (err: any) {
     console.error("[compliance] a deleted document's file could not be removed:", err.message);
   }
 }
 
-/* ─── DIRECT-TO-BLOB CLIENT UPLOAD TOKEN ──────────────────────────────────
-   POST /api/v1/compliance/clinicians/:id/documents/blob-upload-token
-
-   Supports the large-file path (files above the ~4.5MB serverless body limit):
-   the browser uploads straight to Vercel Blob, then records the returned URL
-   via PATCH /clinicians/:id/documents/:docId (metadata-record path in upsertDoc).
-
-   Only active when STORAGE_DRIVER=blob; otherwise returns 409 so the client
-   falls back to the existing multipart (Multer) upload — local/dev unchanged.
-   RBAC + own-record are enforced by the route middleware.
-─────────────────────────────────────────────────────────────────────────── */
+/**
+ * POST /clinicians/:id/documents/blob-upload-token: how the browser sends a file. To the private store itself when
+ * that is possible ("blob"): the answer is the path and a token for that one file, and the path is then recorded as
+ * `fileUrl`. Otherwise in the request that saves the document (409, "multipart").
+ */
 export const blobUploadToken = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const driver = String(process.env.STORAGE_DRIVER || "local").toLowerCase();
-    const blobMode = driver === "blob" || driver === "vercel-blob";
-    // Object storage not enabled → tell the client to use the multipart path.
-    if (!blobMode) {
-      return res.status(409).json({ success: false, mode: "multipart", message: "Direct-to-blob upload is not enabled; use multipart upload." });
+    const { contentType = "", size = 0, fileName = "" } = req.body; // whether this document may be uploaded is checked when it is recorded
+    if (privateStorage().driver !== "blob") {
+      return res.status(409).json({ success: false, mode: "multipart", message: "Send the file in the request itself" });
     }
-
-    const id = toId(req.params.id);
-    if (!id) return res.status(400).json({ message: "Invalid clinician id" });
-
-    const body = req.body || {};
-
-    // Real Vercel client-upload handshake → delegate to the SDK's handleUpload.
-    if (typeof body.type === "string") {
-      // @ts-ignore — optional dependency, present only when the blob driver is deployed
-      const { handleUpload } = await import("@vercel/blob/client");
-      const jsonResponse = await handleUpload({
-        body,
-        request: req as any,
-        onBeforeGenerateToken: async () => ({
-          allowedContentTypes: COMPLIANCE_MIME_TYPES,
-          maximumSizeInBytes: COMPLIANCE_MAX_FILE_BYTES,
-          tokenPayload: JSON.stringify({ clinicianId: id, docId: req.params.docId || null }),
-        }),
-        onUploadCompleted: async () => { /* client records metadata via PATCH afterwards */ },
-      });
-      return res.json(jsonResponse);
+    if (!COMPLIANCE_MIME_TYPES.includes(contentType.toLowerCase())) {
+      return res.status(400).json({ success: false, message: `Content type not allowed: ${contentType || "none"}` });
     }
-
-    // Lightweight precheck (client calls this before starting an upload): validate the
-    // intended content type + size against the allowlist so bad uploads fail fast.
-    const contentType = String(body.contentType || "").toLowerCase();
-    if (contentType && !COMPLIANCE_MIME_TYPES.includes(contentType)) {
-      return res.status(400).json({ success: false, message: `Content type not allowed: ${contentType}` });
-    }
-    const size = Number(body.size || 0);
-    if (size && size > COMPLIANCE_MAX_FILE_BYTES) {
+    if (!isComplianceFileName(fileName)) return res.status(400).json({ success: false, message: "File type not allowed" });
+    if (size > COMPLIANCE_MAX_FILE_BYTES) {
       return res.status(400).json({ success: false, message: `File exceeds ${COMPLIANCE_MAX_FILE_MB}MB limit` });
     }
-    return res.json({ success: true, mode: "blob", allowedContentTypes: COMPLIANCE_MIME_TYPES, maxBytes: COMPLIANCE_MAX_FILE_BYTES });
+    const upload = await directUpload(clinicianFolder(String(req.params.id)), fileName, { contentTypes: COMPLIANCE_MIME_TYPES, maxBytes: COMPLIANCE_MAX_FILE_BYTES });
+    markAuditActionLogged(); // nothing is stored yet; the record that follows has its entry
+    return res.json({ success: true, mode: "blob", ...upload });
   } catch (err) {
     next(err);
   }
@@ -406,7 +388,7 @@ export const getClinicianComplianceGroups = async (req: Request, res: Response, 
     })
       .populate({
         path:   "documents",
-        select: "name aliases category mandatory preStartRequired expirable active clinicianCanUpload visibleToClinician",
+        select: "name aliases category mandatory preStartRequired expirable active reminderDays clinicianCanUpload visibleToClinician",
         match:  { active: { $ne: false } },
       })
       .lean();
@@ -416,7 +398,7 @@ export const getClinicianComplianceGroups = async (req: Request, res: Response, 
     // @ts-ignore
     const result = groups.map((group) => {
       const docs = (group.documents || [])
-        .filter((doc: any) => doc && doc.active !== false)
+        .filter((doc: any) => doc && doc.active !== false && maySeeEntry(doc, (req as any).user))
         .map((doc: any) => documentRow(doc, existingDocs, (req as any).user));
 
       const total    = docs.length;
