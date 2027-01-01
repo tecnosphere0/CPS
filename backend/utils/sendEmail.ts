@@ -1,6 +1,7 @@
 import nodemailer from "nodemailer";
 import {
   complianceAlertTemplate, complianceRejectedTemplate, complianceReminderTemplate, complianceSummaryTemplate, EmailResult,
+  trainingNoticeTemplate,
 } from "../lib/emailTemplates.js";
 
 const transporter = nodemailer.createTransport({
@@ -36,6 +37,8 @@ export type ComplianceReminderEmailArgs = Addressed<typeof complianceReminderTem
 export type ComplianceAlertEmailArgs = Addressed<typeof complianceAlertTemplate, "clinicianUrl"> & { clinicianId: string };
 export type ComplianceSummaryEmailArgs = Addressed<typeof complianceSummaryTemplate, "listUrl">;
 
+export type TrainingNoticeEmailArgs = Addressed<typeof trainingNoticeTemplate, "url"> & { event: string; path: string };
+
 /** The address of the site, for links in emails. */
 const siteUrl = () =>
   (process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",")[0].trim() : "") || process.env.FRONTEND_URL || "http://localhost:5173";
@@ -58,6 +61,8 @@ export const emailServiceDelegate = {
     deliver(email, complianceAlertTemplate({ ...about, fullName: name, clinicianUrl: `${siteUrl()}/dashboard/clinicians/${clinicianId}?tab=compliance` }), "COMPLIANCE_ALERT"),
   sendComplianceSummaryEmail: ({ name, email, ...summary }: ComplianceSummaryEmailArgs) =>
     deliver(email, complianceSummaryTemplate({ ...summary, fullName: name, listUrl: `${siteUrl()}/dashboard/clinicians?tab=compliance` }), "COMPLIANCE_WEEKLY_SUMMARY"),
+  sendTrainingNoticeEmail: ({ name, email, event, path, ...notice }: TrainingNoticeEmailArgs) =>
+    deliver(email, trainingNoticeTemplate({ ...notice, fullName: name, url: siteUrl() + path }), `TRAINING_${event.toUpperCase()}`),
   sendWelcomeEmail: async ({ name, email, setPasswordToken, role }: WelcomeEmailArgs) => {
     const baseUrl = siteUrl();
 
@@ -273,4 +278,5 @@ export const sendWelcomeEmail = async (args: WelcomeEmailArgs) => {
 export const sendComplianceRejectedEmail = (args: ComplianceRejectedEmailArgs) => emailServiceDelegate.sendComplianceRejectedEmail(args);
 export const sendComplianceReminderEmail = (args: ComplianceReminderEmailArgs) => emailServiceDelegate.sendComplianceReminderEmail(args);
 export const sendComplianceAlertEmail = (args: ComplianceAlertEmailArgs) => emailServiceDelegate.sendComplianceAlertEmail(args);
+export const sendTrainingNoticeEmail = (args: TrainingNoticeEmailArgs) => emailServiceDelegate.sendTrainingNoticeEmail(args);
 export const sendComplianceSummaryEmail = (args: ComplianceSummaryEmailArgs) => emailServiceDelegate.sendComplianceSummaryEmail(args);

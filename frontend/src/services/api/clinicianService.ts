@@ -5,6 +5,8 @@ import type { BulkDraft } from "../../lib/complianceBulk";
 import type { ComplianceFilters } from "../../lib/complianceOverview";
 
 const base = "/clinicians";
+/** Training and supervision have their own versioned API too (Module 07). */
+const training = "/v1/training";
 /** A clinician's compliance documents (Module 06). */
 const complianceOf = (id: string | number): string => `/v1/compliance/clinicians/${id}`;
 
@@ -46,6 +48,36 @@ const SHOWN_IN_BROWSER = ["application/pdf", "image/jpeg", "image/png"];
 
 const bulkRows = (drafts: BulkDraft[]) => drafts.map(({ file, clinicianId, catalogueId, certificateName, expiryDate }) =>
   ({ clinicianId, catalogueId, certificateName, expiryDate: expiryDate || null, fileName: file.name, size: file.size }));
+
+/**
+ * Opens a file in a new tab, through a link that is made for this user and works for a short time. The page itself
+ * fetches the file: a new tab that goes to the API would leave the session cookie behind when the API is on another
+ * site. What a browser cannot show is saved instead.
+ */
+export async function openThroughLink(linkUrl: string, which: object = {}): Promise<void> {
+  // The tab is opened by the click itself; after the request a browser would block it as a pop-up.
+  const tab = window.open("", "_blank");
+  if (tab) tab.opener = null;
+  try {
+    const { data } = await apiClient.post(linkUrl, which);
+    const file: Blob = (await apiClient.get(data.url, { responseType: "blob" })).data;
+    const url = URL.createObjectURL(file);
+    if (tab && SHOWN_IN_BROWSER.includes(file.type)) {
+      tab.location.href = url;
+    } else {
+      tab?.close();
+      Object.assign(document.createElement("a"), { href: url, download: data.fileName || "document" }).click();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (err: any) {
+    tab?.close();
+    // The answer to a request for a file is a file as well, also when it says what went wrong.
+    if (err?.response?.data instanceof Blob) {
+      err.response.data = await new Response(err.response.data).json().catch(() => ({}));
+    }
+    throw err;
+  }
+}
 
 export const clinicianService = {
   /* ── Step 5: availability / cover search / access / combined leave ── */
@@ -146,35 +178,9 @@ export const clinicianService = {
     return apiClient.post(url, fd, { headers: { "Content-Type": "multipart/form-data" } });
   },
 
-  /**
-   * Opens the file of a document in a new tab, through a link made for this user that works for a short time.
-   * The page itself fetches the file: a new tab that goes to the API would leave the session cookie behind when the
-   * API is on another site. What a browser cannot show is saved instead.
-   */
-  openComplianceFile: async (id: string | number, docId: string | number, certificateId?: string): Promise<void> => {
-    // The tab is opened by the click itself; after the request a browser would block it as a pop-up.
-    const tab = window.open("", "_blank");
-    if (tab) tab.opener = null;
-    try {
-      const { data } = await apiClient.post(`${complianceOf(id)}/documents/${docId}${certificateId ? `/certificates/${certificateId}` : ""}/file-link`, {});
-      const file: Blob = (await apiClient.get(data.url, { responseType: "blob" })).data;
-      const url = URL.createObjectURL(file);
-      if (tab && SHOWN_IN_BROWSER.includes(file.type)) {
-        tab.location.href = url;
-      } else {
-        tab?.close();
-        Object.assign(document.createElement("a"), { href: url, download: data.fileName || "document" }).click();
-      }
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    } catch (err: any) {
-      tab?.close();
-      // The answer to a request for a file is a file as well, also when it says what went wrong.
-      if (err?.response?.data instanceof Blob) {
-        err.response.data = await new Response(err.response.data).json().catch(() => ({}));
-      }
-      throw err;
-    }
-  },
+  /** Opens the file of a compliance document or certificate. */
+  openComplianceFile: (id: string | number, docId: string | number, certificateId?: string): Promise<void> =>
+    openThroughLink(`${complianceOf(id)}/documents/${docId}${certificateId ? `/certificates/${certificateId}` : ""}/file-link`),
 
   /* ── Tab 3 — Compliance Groups ──────────────────────── */
   getClinicianComplianceGroups: (id: string | number): Promise<AxiosResponse> =>
@@ -202,15 +208,29 @@ export const clinicianService = {
   updateLeave: (id: string | number, entryId: string | number, d: Record<string, unknown>): Promise<AxiosResponse>  => apiClient.put(`${base}/${id}/leave/${entryId}`, d),
   deleteLeave: (id: string | number, entryId: string | number): Promise<AxiosResponse>     => apiClient.delete(`${base}/${id}/leave/${entryId}`),
 
-  /* ── Tab 6 — Supervision ────────────────────────────── */
-  getSupervision:    (id: string | number): Promise<AxiosResponse>            => apiClient.get(`${base}/${id}/supervision`),
-  addSupervision:    (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse>      => apiClient.post(`${base}/${id}/supervision`, data),
-  updateSupervision: (id: string | number, logId: string | number, d: Record<string, unknown>): Promise<AxiosResponse>  => apiClient.put(`${base}/${id}/supervision/${logId}`, d),
-  deleteSupervision: (id: string | number, logId: string | number): Promise<AxiosResponse>     => apiClient.delete(`${base}/${id}/supervision/${logId}`),
+  /* ── Tab 6: supervision (Module 07). A session's own address is enough to change it. ── */
+  getSupervisions:      (id: string | number): Promise<AxiosResponse> => apiClient.get(`${training}/clinicians/${id}/supervisions`),
+  getSupervision:       (sessionId: string): Promise<AxiosResponse> => apiClient.get(`${training}/supervisions/${sessionId}`),
+  getSupervisors:       (): Promise<AxiosResponse> => apiClient.get(`${training}/supervisors`),
+  addSupervision:       (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post(`${training}/clinicians/${id}/supervisions`, data),
+  updateSupervision:    (sessionId: string, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`${training}/supervisions/${sessionId}`, data),
+  setSupervisionStatus: (sessionId: string, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.patch(`${training}/supervisions/${sessionId}/status`, data),
+  setSupervisionRag:    (sessionId: string, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.patch(`${training}/supervisions/${sessionId}/rag`, data),
+  saveReflection:       (sessionId: string, { file, ...data }: { text: string; submit: boolean; file?: File | null }): Promise<AxiosResponse> => {
+    if (!file) return apiClient.put(`${training}/supervisions/${sessionId}/reflection`, data);
+    const body = new FormData();
+    Object.entries(data).forEach(([name, value]) => body.append(name, String(value)));
+    body.append("file", file);
+    return apiClient.put(`${training}/supervisions/${sessionId}/reflection`, body);
+  },
+  deleteSupervision:    (sessionId: string): Promise<AxiosResponse> => apiClient.delete(`${training}/supervisions/${sessionId}`),
+  /** Opens a version of the original or, without a document, the file of the reflection. */
+  openSupervisionFile:  (sessionId: string, documentId?: string): Promise<void> =>
+    openThroughLink(`${training}/supervisions/${sessionId}/${documentId ? `documents/${documentId}` : "reflection"}/file-link`),
 
-  /* ── Tab 7 — CPPE ───────────────────────────────────── */
-  getCPPE:    (id: string | number): Promise<AxiosResponse>        => apiClient.get(`${base}/${id}/cppe`),
-  updateCPPE: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse>  => apiClient.put(`${base}/${id}/cppe`, data),
+  /* ── Tab 7: CPPE (Module 07) ── */
+  getCPPE:    (id: string | number): Promise<AxiosResponse> => apiClient.get(`${training}/clinicians/${id}/cppe`),
+  updateCPPE: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`${training}/clinicians/${id}/cppe`, data),
 
   /* ── Tab 8 — Onboarding ─────────────────────────────── */
   updateOnboarding: (id: string | number, data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.put(`${base}/${id}/onboarding`, data),

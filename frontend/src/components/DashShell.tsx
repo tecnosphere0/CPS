@@ -14,9 +14,11 @@ interface DashShellProps {
   colorClass: string;
   gradientClass?: string;
   stats: Stat[];
+  /** The panels of the dashboard; without them it says that everything is ready. */
+  children?: React.ReactNode;
 }
 
-const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, stats }) => {
+const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, stats, children }) => {
   const { user } = useAuth();
 
   const today = new Date().toLocaleDateString("en-GB", {
@@ -120,7 +122,7 @@ const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, 
       </div>
 
       {/* ── Ready Banner ── */}
-      <div
+      {children ?? <div
         className="
           group flex flex-col items-center justify-center gap-3
           rounded-2xl border border-slate-200 bg-white
@@ -152,7 +154,7 @@ const DashShell: React.FC<DashShellProps> = ({ role, colorClass, gradientClass, 
           <ShieldCheck size={12} className="text-green-500" />
           Role-based access active
         </div>
-      </div>
+      </div>}
     </div>
   );
 };

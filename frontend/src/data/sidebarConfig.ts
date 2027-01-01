@@ -15,6 +15,8 @@
  *    containing Xero Codes and HubSpot
  */
 
+import { TRAINING_PAGES } from "../config/training";
+
 export interface SidebarItem {
   icon: string;
   label: string;
@@ -38,6 +40,21 @@ export interface SidebarSection {
 }
 
 export type SidebarConfigType = Record<string, SidebarSection[]>;
+
+const TRAINING_ITEMS: [keyof typeof TRAINING_PAGES, string, string][] = [
+  ["tracker",      "CalendarCheck", "Supervision Tracker"],
+  ["missedLog",    "XCircle",       "Missed and Cancelled"],
+  ["remote",       "Monitor",       "Remote Supervision"],
+  ["competencies", "Award",         "Competency Framework"],
+  ["cppe",         "GraduationCap", "CPPE Progress"],
+  ["mhra",         "AlertOctagon",  "MHRA Alerts"],
+  ["resources",    "FolderOpen",    "Resources"],
+];
+/** The screens of Module 07 that this role may open. */
+const trainingSection = (role: string): SidebarSection => ({
+  section: "TRAINING",
+  items: TRAINING_ITEMS.filter(([page]) => TRAINING_PAGES[page].roles.includes(role)).map(([page, icon, label]) => ({ icon, label, path: TRAINING_PAGES[page].path })),
+});
 
 export const sidebarConfig: SidebarConfigType = {
 
@@ -92,16 +109,7 @@ export const sidebarConfig: SidebarConfigType = {
         
       ],
     },
-    {
-      section: "TRAINING",
-      items: [
-        { icon: "CalendarCheck", label: "Supervision",  path: "/dashboard/supervision" },
-        { icon: "Award",         label: "Competency",   path: "/dashboard/competency"  },
-        { icon: "GraduationCap", label: "CPPE Tracker", path: "/dashboard/cppe"        },
-        { icon: "FolderOpen",    label: "Resources",    path: "/dashboard/resources"   },
-        { icon: "AlertOctagon",  label: "MHRA Alerts",  path: "/dashboard/mhra"        },
-      ],
-    },
+    trainingSection("super_admin"),
     {
       section: "HR & COMPLIANCE",
       items: [
@@ -176,6 +184,7 @@ export const sidebarConfig: SidebarConfigType = {
         { icon: "Bell",          label: "Notifications",        path: "/dashboard/notifications" },
       ],
     },
+    trainingSection("director"),
     {
       section: "SYSTEM SETTINGS",
       items: [
@@ -240,6 +249,7 @@ export const sidebarConfig: SidebarConfigType = {
         { icon: "Key",      label: "System Access",        path: "/dashboard/access"        },
       ],
     },
+    trainingSection("ops_manager"),
     {
       section: "OTHER",
       items: [
@@ -322,52 +332,15 @@ export const sidebarConfig: SidebarConfigType = {
         { icon: "LayoutDashboard", label: "Dashboard", path: "/dashboard/training" },
       ],
     },
+    trainingSection("compliance_training"),
     {
-      section: "SUPERVISION",
+      section: "CLINICIANS",
       items: [
-        {
-          icon: "CalendarCheck",
-          label: "Supervision",
-          children: [
-            { icon: "CalendarCheck", label: "Supervision Tracker",  path: "/dashboard/supervision"               },
-            { icon: "FileText",      label: "Supervision Forms",    path: "/dashboard/supervision-forms"         },
-            { icon: "XCircle",       label: "Cancellations",        path: "/dashboard/supervision-cancellations" },
-            { icon: "Monitor",       label: "Remote Supervision",   path: "/dashboard/remote-supervision"        },
-          ],
-        },
-      ],
-    },
-    {
-      section: "COMPETENCY",
-      items: [
-        {
-          icon: "Award",
-          label: "Competency",
-          children: [
-            { icon: "Award",      label: "New Starter Competency", path: "/dashboard/competency-new"     },
-            { icon: "TrendingUp", label: "Ongoing Competency",     path: "/dashboard/competency-ongoing" },
-            { icon: "Clipboard",  label: "Reflection / Incidents", path: "/dashboard/reflection"         },
-          ],
-        },
-      ],
-    },
-    {
-      section: "CPPE & TRAINING",
-      items: [
-        { icon: "GraduationCap", label: "CPPE Tracker",      path: "/dashboard/cppe"        },
-        { icon: "BookMarked",    label: "Study Leave Log",   path: "/dashboard/study-leave" },
-        { icon: "Compass",       label: "Scope of Practice", path: "/dashboard/scope"       },
-      ],
-    },
-    {
-      section: "RESOURCES",
-      items: [
-        { icon: "FolderOpen",   label: "SOPs & Guides",       path: "/dashboard/resources"          },
-        { icon: "Upload",       label: "Training Materials",  path: "/dashboard/training-materials" },
-        { icon: "AlertOctagon", label: "MHRA Alerts",         path: "/dashboard/mhra"               },
-        { icon: "CalendarOff",  label: "Absences (View)",     path: "/dashboard/absences"           },
-        { icon: "Users",        label: "Clinician Directory", path: "/dashboard/directory"          },
-        { icon: "Bell",         label: "Notifications",       path: "/dashboard/notifications"      },
+        { icon: "Users",        label: "Clinician Directory", path: "/dashboard/clinicians"    },
+        { icon: "BookMarked",   label: "Study Leave Log",     path: "/dashboard/study-leave"   },
+        { icon: "Compass",      label: "Scope of Practice",   path: "/dashboard/scope"         },
+        { icon: "CalendarOff",  label: "Absences (View)",     path: "/dashboard/absences"      },
+        { icon: "Bell",         label: "Notifications",       path: "/dashboard/notifications" },
       ],
     },
     {
@@ -409,6 +382,7 @@ export const sidebarConfig: SidebarConfigType = {
         { icon: "AlertCircle", label: "Rota Gaps",      path: "/dashboard/rota-gaps" },
       ],
     },
+    trainingSection("workforce"),
     {
       section: "HR & COMPLIANCE",
       items: [
@@ -456,6 +430,8 @@ export const sidebarConfig: SidebarConfigType = {
       items: [
         { icon: "CalendarCheck", label: "My Supervision",     path: "/portal/clinician/supervision"        },
         { icon: "Monitor",       label: "Remote Supervision", path: "/portal/clinician/remote-supervision" },
+        { icon: "AlertOctagon",  label: "MHRA Alerts",        path: "/portal/clinician/mhra"               },
+        { icon: "Award",         label: "My Competencies",    path: "/portal/clinician/competencies"       },
         { icon: "GraduationCap", label: "My CPPE Progress",   path: "/portal/clinician/cppe"               },
       ],
     },

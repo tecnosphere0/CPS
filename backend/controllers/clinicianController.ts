@@ -17,6 +17,7 @@ import { getRestrictedEntities } from "../lib/clinicianRestriction.js";
 import { normalizeId }         from "../lib/ids.js";
 import { activeCatalogue, complianceOf, documentsByClinician, evaluateCompliance, recalcCompliancePercentage } from "../lib/clinicianCompliance.js";
 import { maySeeCompliance } from "../lib/complianceAccess.js";
+import { withoutCppe } from "../lib/trainingAccess.js";
 import { calcAllBalances }     from "../lib/leaveCalc.js";
 import { linkUserToClinician, unlinkUserFromClinician } from "../lib/clinicianLink.js";
 import { syncClinicianStub } from "../lib/syncClinicianStub.js";
@@ -159,7 +160,7 @@ export const getClinicians = async (req: Request, res: Response, next: NextFunct
       const primaryBalance = balances.find((b) => b.contract === d.contractType) || balances[0];
       const shiftCount = shiftCounts.get(String(d._id)) || 0;
       const complianceSummary = complianceById.get(String(d._id)) ?? null;
-      const { compliancePercentage, ...record } = d;
+      const { compliancePercentage, cppeStatus, ...record } = d;
 
       return {
         ...record,
@@ -273,7 +274,7 @@ export const createClinician = async (req: Request, res: Response, next: NextFun
     syncClinicianToXero(created._id, created.fullName || created.email, created.contractType).catch(e => console.error("Xero Clinician sync failed:", e));
 
     res.status(201).json({
-      clinician: created,
+      clinician: withoutCppe(created),
       userCreated: userCreated ? {
         id:    userCreated._id,
         email: userCreated.email,
@@ -299,7 +300,7 @@ export const getClinicianById = async (req: Request, res: Response, next: NextFu
     if (!found)
       return res.status(404).json({ message: "Clinician not found" });
 
-    const { compliancePercentage, ...record } = found as any;
+    const { compliancePercentage, cppeStatus, ...record } = found as any; // CPPE: /api/v1/training
     const clinician = maySeeCompliance(found, (req as any).user)
       ? { ...record, compliancePercentage: (await complianceOf(found)).percentage } : record;
 
@@ -341,7 +342,7 @@ export const linkClinicianUser = async (req: Request, res: Response, next: NextF
         .populate("supervisor", "fullName email role")
         .populate("user", "fullName email role")
         .lean();
-      return res.json({ clinician, linked: false });
+      return res.json({ clinician: withoutCppe(clinician), linked: false });
     }
 
     const userRow = await prisma.user.findUnique({
@@ -369,7 +370,7 @@ export const linkClinicianUser = async (req: Request, res: Response, next: NextF
       after: { userId, clinicianId: id },
     });
 
-    res.json({ clinician, linked: true, userId: String(userId) });
+    res.json({ clinician: withoutCppe(clinician), linked: true, userId: String(userId) });
   } catch (err) {
     // @ts-ignore
     if (err.statusCode) return res.status(err.statusCode).json({ message: err.message });
@@ -425,7 +426,7 @@ export const updateClinician = async (req: Request, res: Response, next: NextFun
       after:  safeJson(clinician),
     });
 
-    res.json({ clinician });
+    res.json({ clinician: withoutCppe(clinician) });
   } catch (err) {
     next(err);
   }
@@ -589,7 +590,7 @@ export const restrictClinician = async (req: Request, res: Response, next: NextF
       after:  { isRestricted: true, restrictReason: reason },
     });
 
-    res.json({ clinician: updated });
+    res.json({ clinician: withoutCppe(updated) });
   } catch (err) {
     next(err);
   }
@@ -614,7 +615,7 @@ export const unrestrictClinician = async (req: Request, res: Response, next: Nex
       after:  { isRestricted: false, restrictReason: "" },
     });
 
-    res.json({ clinician: updated });
+    res.json({ clinician: withoutCppe(updated) });
   } catch (err) {
     next(err);
   }

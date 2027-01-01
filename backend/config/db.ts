@@ -274,25 +274,65 @@ async function ensureProjectMappingsTable() {
   );
 }
 
-// ─── Module 06 compliance tables ──────────────────────────────────────────────
-// The Prisma migration is the one definition of the catalogue, the clinicians' documents (as
-// extended), certificates, reminders sent and the file access log. A database that has not had it
-// runs the same file here.
-async function ensureComplianceDataModel() {
-  if (!(await tableExists("compliance_file_access_log"))) await runMigrationFile("20261226000000_module06_compliance_data_model");
-  if (!(await columnExists("compliance_reminders_sent", "status"))) await runMigrationFile("20270101000000_module06_review_fixes");
+// ─── Module data models ───────────────────────────────────────────────────────
+// The Prisma migration is the one definition of these tables, and of the move of the old records into
+// them. In production and on Vercel `npm run db:deploy` applies it before the new version starts, and a
+// server that starts without it stops: a move of clinical records is never a side effect of a restart
+// (DEPLOYMENT.md). A local or test database that does not have the table (or, where one is named, its
+// column) yet runs the same file here, in this order.
+const DATA_MODELS: { module: string; table: string; column?: string; migration: string }[] = [
+  { module: "Module 06 compliance", table: "compliance_file_access_log", migration: "20261226000000_module06_compliance_data_model" },
+  { module: "Module 07 training",   table: "supervisions",               migration: "20261227000000_module07_training_data_model" },
+  { module: "Module 07 supervision rules", table: "supervisions", column: "empty_month", migration: "20261228000000_module07_supervision_rules" },
+  { module: "Module 07 calendar and automatic confirmation", table: "calendar_meetings", migration: "20261229000000_module07_calendar_and_auto_confirm" },
+  { module: "Module 07 calendar bookings and locks", table: "supervisions", column: "source", migration: "20261230000000_module07_calendar_bookings_and_locks" },
+  { module: "Module 06 review fixes", table: "compliance_reminders_sent", column: "status", migration: "20270101000000_module06_review_fixes" },
+];
+const isApplied = ({ table, column }: { table: string; column?: string }) => (column ? columnExists(table, column) : tableExists(table));
+
+/** The lock `prisma migrate deploy` takes, so that only one of them changes the tables at a time. */
+const MIGRATION_LOCK = 72707369;
+
+export async function ensureDataModels() {
+  const missing: string[] = [];
+  for (const model of DATA_MODELS) if (!(await isApplied(model))) missing.push(model.module);
+  if (!missing.length) return;
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error(`The database does not have this data model yet: ${missing.join(", ")}. Run "npm run db:deploy" before this version starts (DEPLOYMENT.md)`);
+  }
+  const lock = await pool.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK]);
+    await applyDataModels();
+  } finally {
+    await lock.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK]).catch(() => {});
+    lock.release();
+  }
 }
 
-async function runMigrationFile(name: string) {
-  const migration = path.join("prisma", "migrations", name, "migration.sql");
+async function applyDataModels() {
   // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
-    .map((dir) => path.join(dir, migration))
-    .find((p) => fs.existsSync(p));
-  if (!file) throw new Error(`Migration file not found: ${migration}`);
-  await rawQuery(fs.readFileSync(file, "utf8"));
-  console.log(`[DB MIGRATE] ${name} applied`);
+  for (const model of DATA_MODELS) {
+    if (await isApplied(model)) continue; // also when another server did it while this one waited for the lock
+    const { module, migration } = model;
+    const relative = path.join("prisma", "migrations", migration, "migration.sql");
+    const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
+      .map((dir) => path.join(dir, relative))
+      .find((p) => fs.existsSync(p));
+    if (!file) throw new Error(`${module} migration file not found: ${relative}`);
+    // The pool drops notices, and a WARNING is how the file reports records it could not move.
+    const client = await pool.connect();
+    const report = (notice: any) => { if (notice.severity === "WARNING") console.warn(`[DB MIGRATE] ${notice.message}`); };
+    client.on("notice", report);
+    try {
+      await client.query(fs.readFileSync(file, "utf8"));
+    } finally {
+      client.off("notice", report);
+      client.release();
+    }
+    console.log(`[DB MIGRATE] ${module} data model applied`);
+  }
 }
 
 // ─── Main schema setup ────────────────────────────────────────────────────────
@@ -538,7 +578,7 @@ export async function ensureSchema() {
     await createIndexSafe("idx_revoked_tokens_expires_at", `CREATE INDEX idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);`);
 
     await ensureProjectMappingsTable();
-    await ensureComplianceDataModel();
+    await ensureDataModels();
 
     console.log("[DB] Schema ensured — all tables ready");
   } catch (err: any) {

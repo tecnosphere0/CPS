@@ -10,6 +10,7 @@ import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
 import { validateDocumentFile } from "./documentPolicy.js";
 import { isUuid, toDateColumn } from "./tableStore.js";
+import { CPPE_PROGRESS, CPPE_STATUSES } from "./cppe.js";
 import { COMPLIANCE_BULK_MAX_FILES } from "../config/clinicianConfig.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
@@ -552,15 +553,6 @@ export const addProjectMappingSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
-export const addSupervisionLogSchema = z.object({
-  supervisorId: z.string().trim().max(100).optional(),
-  supervisor: z.string().trim().max(255).optional(),
-  sessionDate: z.string().trim().max(50).optional(),
-  notes: z.string().trim().max(2000).optional(),
-  competencies: z.any().optional(),
-  status: z.string().trim().max(50).optional(),
-});
-
 export const updateClinicianComplianceDocSchema = z.object({
   docType: z.string().trim().max(100).optional(),
   documentName: z.string().trim().max(255).optional(),
@@ -658,13 +650,117 @@ export const assignComplianceGroupsSchema = z.object({
   groupIds: z.array(z.union([z.string().trim().max(100), z.number()])).max(100),
 });
 
-export const updateCPPEDocSchema = z.object({
-  cppePathway: z.string().trim().max(100).optional(),
-  status: z.string().trim().max(50).optional(),
-  mentorAssigned: z.string().trim().max(255).optional(),
-  mentorEmail: z.string().trim().email().max(255).optional(),
-  notes: z.string().trim().max(2000).optional(),
+/* ── Module 07: training and supervision ───────────────────────────────────
+   Every body here is a strictObject: a field it does not know is refused with a 400. A plain z.object drops such
+   a field and lets the request through, so the screen said "saved" while a reflection, a RAG status, action items
+   and the CPPE status were thrown away. */
+
+/** A day that exists, kept as "YYYY-MM-DD". */
+const isDay = (value: string) => { try { return /^\d{4}-\d{2}-\d{2}$/.test(value) && toDateColumn(value) === value; } catch { return false; } };
+const day = z.string().trim().refine(isDay, "Not a valid date (YYYY-MM-DD)");
+const month = z.string().trim().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Not a valid month (YYYY-MM)");
+const filled = (what: string, max: number) => z.string().trim().min(1, `${what} is required`).max(max);
+/** A flag in JSON, or as text next to a file. */
+const flag = z.union([z.boolean(), z.enum(["true", "false"]).transform((v) => v === "true")]);
+const longText = z.string().max(20_000);
+const notEmpty = [(body: object) => Object.keys(body).length > 0, "Nothing to change"] as const;
+
+const sessionType = z.enum(["monthly", "remote", "reflection_incident"]);
+const sessionStatus = z.enum(["booked", "attended", "missed", "cancelled"]);
+const ragStatus = z.enum(["red", "amber", "green"]);
+/** Section 10 pt9: a missed or cancelled session needs a reason. */
+const reasonWhenNotHeld = (body: { status?: string; statusReason?: string }, ctx: z.RefinementCtx) => {
+  if (["missed", "cancelled"].includes(body.status ?? "") && !body.statusReason)
+    ctx.addIssue({ code: "custom", path: ["statusReason"], message: "A missed or cancelled session needs a reason" });
+};
+/** Other keys of an item or a CPPE module come from older records and are kept. */
+const actionItems = z.array(z.looseObject({
+  text: filled("text", 1000), dueDate: z.string().trim().max(50).nullable().optional(), done: z.boolean().optional(),
+})).max(100);
+const cppeModules = z.array(z.looseObject({
+  name: z.string().trim().max(255), status: z.string().trim().max(50).optional(), completedAt: z.string().trim().max(50).nullable().optional(),
+})).max(200);
+
+export const createSessionSchema = z.strictObject({
+  scheduledDate: day,
+  type:          sessionType,
+  supervisorId:  uuidParam.optional(),
+  status:        sessionStatus.optional(),
+  statusReason:  z.string().trim().max(1000).optional(),
+  notes:         longText.optional(),
+  actionItems:   actionItems.optional(),
+}).superRefine(reasonWhenNotHeld);
+export const updateSessionSchema = z.strictObject({
+  scheduledDate: day.optional(),
+  type:          sessionType.optional(),
+  supervisorId:  uuidParam.optional(),
+  notes:         longText.optional(),
+  actionItems:   actionItems.optional(),
+}).refine(...notEmpty);
+export const sessionStatusSchema = z.strictObject({
+  status: sessionStatus, statusReason: z.string().trim().max(1000).optional(),
+  /** true = a colour that was set by hand goes, and the colour follows the status again. */
+  resetRag: z.boolean().optional(),
+}).superRefine(reasonWhenNotHeld);
+export const sessionRagSchema = z.strictObject({ ragStatus, reason: filled("A reason", 1000) });
+export const reflectionSchema = z.strictObject({ text: longText.optional(), submit: flag.default(false) });
+export const sessionListQuerySchema = z.object({
+  clinician: uuidParam.optional(), supervisor: uuidParam.optional(), type: sessionType.optional(), status: sessionStatus.optional(), rag: ragStatus.optional(),
+  reflection: z.enum(["pending", "in_progress", "completed", "overdue"]).optional(),
+  from: day.optional(), to: day.optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(200), offset: z.coerce.number().int().min(0).default(0),
 });
+
+export const supervisionFormSchema = z.strictObject({
+  answers:       z.record(z.string().trim().min(1).max(200), z.union([longText, z.number(), z.boolean(), z.null()]))
+    .refine((answers) => Object.keys(answers).length <= 200, "Too many answers").optional(),
+  clinicalCases: longText.optional(),
+  complete:      z.literal(true).optional(),
+}).refine(...notEmpty);
+
+export const missedLogQuerySchema = z.object({
+  period: z.enum(["3m", "6m", "9m", "12m", "ytd"]).optional(), month: month.optional(), clinician: uuidParam.optional(),
+}).refine((q) => !(q.period && q.month), { message: "Choose a period or a month, not both", path: ["month"] });
+export const rebookingSchema = z.strictObject({ rebookedSessionId: uuidParam.nullable() });
+
+export const createCompetencySchema = z.strictObject({ name: filled("name", 255), group: z.string().trim().max(255).optional(), active: z.boolean().optional() });
+export const updateCompetencySchema = z.strictObject({ name: filled("name", 255).optional(), group: z.string().trim().max(255).optional(), active: z.boolean().optional() }).refine(...notEmpty);
+export const clinicianCompetencySchema = z.strictObject({
+  status: z.enum(["not_yet", "achieved_this_session", "reviewed_previously"]), dateDemonstrated: day.nullable().optional(), sessionId: uuidParam.nullable().optional(),
+}).refine((body) => body.status === "not_yet" || body.dateDemonstrated, { message: "The date it was demonstrated is required", path: ["dateDemonstrated"] });
+export const selfAssessmentSchema = z.strictObject({
+  answers: z.array(z.strictObject({ competencyId: uuidParam, selfAssessment: z.string().trim().max(2000) })).max(500).default([]),
+  submit:  z.boolean().default(false),
+});
+
+export const updateCppeSchema = z.strictObject({
+  enrolled:     z.boolean().optional(),
+  exempt:       z.boolean().optional(),
+  completed:    z.boolean().optional(),
+  exemptReason: z.string().trim().max(1000).nullable().optional(),
+  startDate:    day.nullable().optional(),
+  /** The days used before Module 08 counts them. null = not known. */
+  daysUsedBefore: z.number().min(0).max(366).multipleOf(0.01).nullable().optional(),
+  modules:      cppeModules.optional(),
+  notes:        longText.optional(),
+}).refine(...notEmpty);
+
+/** The limits of TRN 09: the days of CPPE leave and the length of the course. */
+export const cppeSettingsSchema = z.strictObject({ maxDays: z.number().int().min(1).max(366).optional(), courseMonths: z.number().int().min(1).max(120).optional() }).refine(...notEmpty);
+
+export const cppeListQuerySchema = z.object({
+  status: z.enum(CPPE_STATUSES).optional(), progress: z.enum(CPPE_PROGRESS).optional(), maxMonthsRemaining: z.coerce.number().int().min(0).max(120).optional(),
+});
+
+export const createAlertSchema = z.strictObject({ title: filled("title", 500), alertDate: day });
+export const updateAlertSchema = z.strictObject({ title: filled("title", 500).optional(), alertDate: day.optional() }).refine(...notEmpty);
+export const createResourceSchema = z.strictObject({ title: filled("title", 500), category: filled("category", 255) });
+export const updateResourceSchema = createResourceSchema.partial().refine(...notEmpty);
+export const resourceListQuerySchema = z.object({ category: z.string().trim().max(255).optional(), search: z.string().trim().max(255).optional() });
+/** `version` is for a resource; without it the link is to the current file. */
+export const trainingFileLinkSchema = z.strictObject({ download: z.boolean().optional(), version: z.number().int().min(1).optional() }).default({});
+/** For a route that takes nothing, or only a file. */
+export const emptyBodySchema = z.strictObject({}).default({});
 
 export const updateOnboardingDocSchema = z.object({
   status: z.string().trim().max(50).optional(),

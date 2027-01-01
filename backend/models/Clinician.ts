@@ -1,4 +1,5 @@
 import { createModel } from "../lib/model.js";
+import { clinicianStore, CPPE_DEFAULTS } from "../lib/clinicianStore.js";
 
 /**
  * Clinician model — Module 3 (Clinician Management)
@@ -10,6 +11,7 @@ import { createModel } from "../lib/model.js";
 
 const Clinician = createModel({
   modelName: "Clinician",
+  store: clinicianStore,
   refs: {
     user:       { model: "User" },
     opsLead:    { model: "User" },
@@ -84,17 +86,7 @@ const Clinician = createModel({
     },
 
     // ── CPPE training tracker ───────────────────────────────
-    cppeStatus: {
-      enrolled:     false,
-      exempt:       false,
-      completed:    false,
-      startDate:    null, // §6.2 Tab7 CPPE start (drives the §10 pt8 28-day/18-month deadlines)
-      enrolledAt:   null,
-      completedAt:  null,
-      progressPct:  0,
-      modules:      [],   // [{ name, status, completedAt }]
-      notes:        "",
-    },
+    cppeStatus: CPPE_DEFAULTS,   // stored in cppe_records
 
     // ── Flags ───────────────────────────────────────────────
     isRestricted:   false,

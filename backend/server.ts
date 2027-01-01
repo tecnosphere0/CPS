@@ -20,6 +20,7 @@ import clientRoutes from "./routes/clientRoutes.js";
 import complianceDocRoutes from "./routes/complianceDocRoutes.js";
 import complianceRoutes from "./routes/complianceRoutes.js";
 import externalComplianceRoutes from "./routes/externalComplianceRoutes.js";
+import trainingRoutes from "./routes/trainingRoutes.js";
 import clinicianRoutes from "./routes/clinicianRoutes.js";
 import leaveRoutes from "./routes/leaveRoutes.js";
 import restrictedClinicianRoutes from "./routes/restrictedClinicianRoutes.js";    
@@ -48,6 +49,7 @@ import { validateSecurityConfig } from "./lib/crypto.js";
 import { verifyEmailHashBootGuard } from "./lib/bootGuard.js";
 import { detectFileSignature } from "./middleware/upload.js";
 import { isComplianceFile } from "./lib/complianceFiles.js";
+import { isTrainingFile } from "./lib/trainingFiles.js";
 
 dotenv.config();
 
@@ -187,14 +189,15 @@ app.get("/uploads/:filename(*)", verifyToken, asyncHandler(async (req: Request, 
     return res.status(404).json({ success: false, message: "File not found" });
   }
 
-  // CMP 11: a compliance file is only opened through its own checked and logged link.
-  if (await isComplianceFile(fullPath)) {
-    await logAudit(req as any, "ACCESS_DENIED", "Compliance", {
-      detail: "Compliance file requested through /uploads",
+  // CMP 11, TRN 12: these files are only opened through their own checked and logged link.
+  const owner = isTrainingFile(fullPath) ? "Training" : (await isComplianceFile(fullPath)) ? "Compliance" : null;
+  if (owner) {
+    await logAudit(req as any, "ACCESS_DENIED", owner, {
+      detail: `${owner} file requested through /uploads`,
       status: "forbidden",
       before: { role: (req as any).user?.role, file: path.basename(fullPath) },
     });
-    return res.status(403).json({ success: false, message: "Compliance files are opened from the compliance screens" });
+    return res.status(403).json({ success: false, message: `${owner} files are opened from the ${owner.toLowerCase()} screens` });
   }
 
   // Asynchronously read only header bytes (up to 4096) for signature detection
@@ -291,6 +294,7 @@ app.use("/api/audit", auditRoutes);
 app.use("/api/clients", clientRoutes);
 app.use("/api/v1/compliance", complianceDocRoutes, complianceRoutes);
 app.use("/api/v1/external/compliance", externalComplianceRoutes);
+app.use("/api/v1/training", trainingRoutes);
 app.use("/api/clinicians", clinicianRoutes);
 app.use("/api/leaves", leaveBalanceRedactionMiddleware, leaveRoutes);
 app.use("/api/restricted-clinicians", restrictedClinicianRoutes);

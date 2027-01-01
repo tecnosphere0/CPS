@@ -341,7 +341,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
 
     it("[IDOR 05: cppe] clinician A cannot access clinician B's CPPE documents", async () => {
       const res = await request(app)
-        .get(`/api/clinicians/${clinicianB._id}/cppe`)
+        .get(`/api/v1/training/clinicians/${clinicianB._id}/cppe`)
         .set("Authorization", `Bearer ${tokenClinicianA}`);
       expect([403, 404]).toContain(res.status);
       expect(res.status).not.toBe(200);
@@ -350,7 +350,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
 
     it("[IDOR 06: supervision] clinician A cannot access clinician B's supervision logs", async () => {
       const res = await request(app)
-        .get(`/api/clinicians/${clinicianB._id}/supervision`)
+        .get(`/api/v1/training/clinicians/${clinicianB._id}/supervisions`)
         .set("Authorization", `Bearer ${tokenClinicianA}`);
       expect([403, 404]).toContain(res.status);
       expect(res.status).not.toBe(200);

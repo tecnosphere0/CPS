@@ -102,7 +102,7 @@ export async function dueReminders(audience: Audience, now = Date.now()): Promis
  * `postponed`: the run was out of time; the next one sends them.
  */
 export interface SendCount { sent: number; failed: number; noRecipient: number; postponed: number }
-const newCount = (): SendCount => ({ sent: 0, failed: 0, noRecipient: 0, postponed: 0 });
+export const newCount = (): SendCount => ({ sent: 0, failed: 0, noRecipient: 0, postponed: 0 });
 
 /** How a message is remembered. `claim` is false when another run is sending it, or has sent it. */
 interface SentRecord { claim: () => Promise<boolean>; sent: () => Promise<any>; undo: () => Promise<any> }
@@ -110,26 +110,25 @@ interface SentRecord { claim: () => Promise<boolean>; sent: () => Promise<any>; 
 /**
  * Sends one email. It is recorded as pending before it is sent, so two runs at the same time do not both send it, and
  * as sent once the mail server has it. When sending fails the record goes, and when the run is cut off it stays
- * pending; in both cases a later run sends the message.
+ * pending; in both cases a later run sends the message. `failures` can be shared by several kinds of email.
  */
-function sender(count: SendCount, stopAt: number) {
-  let failuresInARow = 0;
+export function sender(count: SendCount, stopAt = Infinity, failures = { inARow: 0 }) {
   return async (record: SentRecord, send: () => Promise<any>): Promise<void> => {
     if (Date.now() >= stopAt) { count.postponed++; return; }
-    if (failuresInARow >= MAX_FAILURES_IN_A_ROW) { count.failed++; return; }
+    if (failures.inARow >= MAX_FAILURES_IN_A_ROW) { count.failed++; return; }
     if (!(await record.claim())) return;
     try {
       await send();
     } catch (err: any) {
       await record.undo();
       count.failed++;
-      failuresInARow++;
-      console.error("[compliance] an email of the daily job could not be sent:", err.message);
+      failures.inARow++;
+      console.error("[notices] an email could not be sent:", err.message);
       return;
     }
     await record.sent();
     count.sent++;
-    failuresInARow = 0;
+    failures.inARow = 0;
   };
 }
 

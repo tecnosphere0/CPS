@@ -1,22 +1,12 @@
 import { createModel } from "../lib/model.js";
-import { createTableStore, isUuid } from "../lib/tableStore.js";
-import { syncClinicianStub } from "../lib/syncClinicianStub.js";
+import { createTableStore } from "../lib/tableStore.js";
+import { ensureClinicianRow } from "../lib/syncClinicianStub.js";
 import { query } from "../config/db.js";
-import Clinician from "./Clinician.js";
 
 /**
  * ClinicianComplianceDoc — one compliance document of one clinician (CMP 02).
  * Stored in the table `clinician_compliance_docs`, linked to `clinicians` and to the catalogue.
  */
-
-/** The documents hang off `clinicians`: a clinician that is only in app_records gets their row first. */
-async function ensureClinicianRow(clinicianId: string): Promise<void> {
-  const found = await query(`SELECT 1 FROM clinicians WHERE id = $1`, [clinicianId]);
-  if (found.rows.length) return;
-  const clinician = await (Clinician as any).findById(clinicianId).lean();
-  if (!clinician) throw Object.assign(new Error("Clinician not found"), { statusCode: 404, code: "CLINICIAN_NOT_FOUND" });
-  await syncClinicianStub(clinician);
-}
 
 /** The catalogue entry a document is for: the one in its key or, without one, the one it is named after. */
 async function findCatalogueId(docKey: string, docName: string): Promise<string | null> {
@@ -55,9 +45,7 @@ const store = createTableStore({
     { field: "notes",          column: "notes",             type: "text" },
   ],
   async write(record) {
-    const clinicianId = String(record.clinician?._id ?? record.clinician ?? "");
-    if (!isUuid(clinicianId)) throw Object.assign(new Error("clinician is required"), { statusCode: 400, code: "INVALID_VALUE" });
-    await ensureClinicianRow(clinicianId);
+    await ensureClinicianRow(String(record.clinician?._id ?? record.clinician ?? ""));
     if (!record.catalogueId) record.catalogueId = await findCatalogueId(record.docKey, record.docName);
     if (!record.docKey) record.docKey = record.catalogueId ?? "";
     if (record.fileUrl) record.noFileOnRecord = false;

@@ -132,6 +132,11 @@ export function hashEmail(email: string): string {
   return crypto.createHmac("sha256", key).update(normalized).digest("hex");
 }
 
+/** A keyed hash (HMAC-SHA256) of any text, exactly as it is: it shows that a text changed, and not what it says. */
+export function keyedHash(text: string): string {
+  return crypto.createHmac("sha256", getHashKey()).update(text).digest("hex");
+}
+
 /**
  * Encrypts an email address using AES-256-GCM (authenticated encryption).
  * Format: iv_hex:auth_tag_hex:ciphertext_hex

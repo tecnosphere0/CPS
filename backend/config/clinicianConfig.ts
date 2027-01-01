@@ -34,13 +34,6 @@ export const BASIC_INFO_REQUIRED_FIELDS = ["fullName", "clinicianType", "gphcNum
 export const BASIC_INFO_REMINDER_RECIPIENTS = ["ops_manager"] as const;
 
 /**
- * §10 pt8 — CPPE deadlines. ASSUMED 28-day enrolment window + 18-month completion window.
- * ASSUMPTION TO CONFIRM (§10 pt8).
- */
-export const CPPE_ENROL_DEADLINE_DAYS = 28;
-export const CPPE_COMPLETE_DEADLINE_MONTHS = 18;
-
-/**
  * §10 pt9 — availability shape. ASSUMED a recurring weekly pattern (days + hours), not a
  * date-by-date calendar. ASSUMPTION TO CONFIRM (§10 pt9).
  */

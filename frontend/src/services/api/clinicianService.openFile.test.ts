@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-/** Opening a compliance file: the page fetches it with its session, so that it also works when the API is on another site. */
+/** Opening a file of compliance or training: the page fetches it with its session, so that it also works when the API is on another site. */
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("./client", () => ({ default: { get, post, defaults: { baseURL: "http://api.test/api" } } }));
 vi.mock("@vercel/blob/client", () => ({ put: vi.fn() }));
 
 import { clinicianService } from "./clinicianService";
+import { trainingService } from "./trainingService";
 
 describe("openComplianceFile", () => {
   const tab = { opener: {} as unknown, location: { href: "" }, close: vi.fn() };
@@ -42,6 +43,23 @@ describe("openComplianceFile", () => {
     expect(tab.location.href).toBe("");
     expect(link).toMatchObject({ href: "blob:here", download: "contract.docx" });
     expect(link.click).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the files of training in the same way", async () => {
+    get.mockResolvedValue({ data: new Blob(["%PDF"], { type: "application/pdf" }) });
+    post.mockResolvedValue({ data: { url: "/v1/training/files/token", fileName: "original.pdf" } });
+    for (const [open, asked, which] of [
+      [() => clinicianService.openSupervisionFile("s1", "d1"), "supervisions/s1/documents/d1", {}],
+      [() => clinicianService.openSupervisionFile("s1"), "supervisions/s1/reflection", {}],
+      [() => trainingService.openAlert("a1"), "mhra-alerts/a1", {}],
+      [() => trainingService.openResource("r1", 2), "resources/r1", { version: 2 }],
+    ] as const) {
+      tab.location.href = "";
+      await open();
+      expect(post).toHaveBeenLastCalledWith(`/v1/training/${asked}/file-link`, which);
+      expect(get).toHaveBeenLastCalledWith("/v1/training/files/token", { responseType: "blob" });
+      expect(tab.location.href).toBe("blob:here");
+    }
   });
 
   it("closes the tab and passes on what the server said", async () => {

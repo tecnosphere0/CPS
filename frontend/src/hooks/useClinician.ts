@@ -64,6 +64,7 @@ export const useUpdateClinicianCPPE = (id: string): UseMutationResult<CPPEData, 
     mutationFn: (data) =>
       clinicianService.updateCPPE(id, data).then((r: { data: CPPEData }) => r.data),
     onSuccess: async () => {
+      qc.invalidateQueries({ queryKey: QK.TRAINING() });
       await qc.invalidateQueries({ queryKey: QK.CLINICIAN_CPPE(id) });
       qc.invalidateQueries({ queryKey: QK.CLINICIAN(id) });
     },

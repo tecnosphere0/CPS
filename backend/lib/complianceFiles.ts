@@ -1,14 +1,12 @@
 /**
  * lib/complianceFiles.ts: the stored files of compliance documents and certificates (CMP 11).
  *
- * A file is opened in two steps. A checked request returns a link; the link carries a signed token for
- * one file and one user, works for COMPLIANCE_FILE_LINK_SECONDS, and is only accepted together with that
- * user's session. Each opening is written to `compliance_file_access_log` before the file is sent.
+ * A file is opened through a link (lib/fileLinks.ts) that works for COMPLIANCE_FILE_LINK_SECONDS. Each opening is
+ * written to `compliance_file_access_log` before the file is sent.
  */
-import crypto from "crypto";
 import fs from "fs";
 import path from "path";
-import jwt from "jsonwebtoken";
+import { signLink, readLink } from "./fileLinks.js";
 import { query } from "../config/db.js";
 import { storageService, isInternallyStoredUrl, UPLOADS_DIR } from "../services/storageService.js";
 import { privateStorage } from "../services/privateStorage.js";
@@ -25,21 +23,9 @@ export interface FileLink {
   download?: boolean;
 }
 
-/** Its own key, so that a link is never accepted as a session token or the other way round. */
-const linkKey = () => crypto.createHmac("sha256", String(process.env.JWT_SECRET)).update("compliance-file-link").digest("hex");
-
-export function signFileLink(link: FileLink, seconds: number = COMPLIANCE_FILE_LINK_SECONDS): string {
-  return jwt.sign({ ...link }, linkKey(), { algorithm: "HS256", expiresIn: seconds });
-}
-
-/** The link, or null when it is not genuine or its time is over. */
-export function readFileLink(token: string): FileLink | null {
-  try {
-    return jwt.verify(token, linkKey(), { algorithms: ["HS256"] }) as unknown as FileLink;
-  } catch {
-    return null;
-  }
-}
+const LINK = "compliance-file-link";
+export const signFileLink = (link: FileLink, seconds: number = COMPLIANCE_FILE_LINK_SECONDS): string => signLink(LINK, link, seconds);
+export const readFileLink = (token: string): FileLink | null => readLink<FileLink>(LINK, token);
 
 export async function logFileAccess(entry: {
   userId: string; documentId: string; certificateId?: string; clinicianId: string;
@@ -55,13 +41,17 @@ export async function logFileAccess(entry: {
 /** Where a record's file is stored: its path in the private store or, from before there was one, its address in the public one. */
 export const storedPathOf = (record: any): string => record.storagePath || storageService.storedPathFromUrl(record.fileUrl || "");
 
+/** The path of a file under /uploads. The real one, so that another spelling (case, a trailing dot, a link) is not a way round. */
+export const uploadedPath = (fullPath: string): string =>
+  path.relative(fs.realpathSync.native(UPLOADS_DIR), fs.realpathSync.native(fullPath)).replace(/\\/g, "/");
+
 /** The folder of one clinician: a browser may only record a file that is in it. */
 export const clinicianFolder = (clinicianId: string): string => `${COMPLIANCE_FOLDER}/${clinicianId}`;
 
-const isPrivate = (record: any): boolean => String(record.bucket ?? "").startsWith("private-");
+const isPrivate = (record: { bucket?: string | null }): boolean => String(record.bucket ?? "").startsWith("private-");
 
 /** The store that a record's file is in. */
-function storeOf(record: any) {
+export function storeOf(record: { bucket?: string | null }) {
   if (!isPrivate(record)) return storageService;
   const store = privateStorage();
   if (store.bucket !== record.bucket) throw new Error(`The file is in "${record.bucket}" and the server is set up for "${store.bucket}"`);
@@ -85,8 +75,7 @@ export async function deleteStoredFile(record: any): Promise<void> {
  * uploaded before the folder existed and a document or certificate points at it.
  */
 export async function isComplianceFile(fullPath: string): Promise<boolean> {
-  // The real path, so that another spelling of the folder (case, a trailing dot, a link) is not a way round.
-  const relative = path.relative(fs.realpathSync.native(UPLOADS_DIR), fs.realpathSync.native(fullPath)).replace(/\\/g, "/");
+  const relative = uploadedPath(fullPath);
   if (relative.split("/")[0].toLowerCase() === COMPLIANCE_FOLDER) return true;
   return fileInUse(relative);
 }

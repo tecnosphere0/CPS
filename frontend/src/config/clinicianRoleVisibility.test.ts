@@ -19,12 +19,12 @@ describe("clinician role-based tab visibility (§10 pt5/pt6 flagged defaults)", 
     expect(visibleTabsForRole("finance", RENDERED)).toEqual([]);
   });
 
-  it("compliance_training sees only basic/compliance/scope/cppe", () => {
-    expect(visibleTabsForRole("compliance_training", RENDERED)).toEqual(["basic", "compliance", "cppe", "scope"]);
+  it("compliance_training sees only basic/compliance/scope/supervision/cppe", () => {
+    expect(visibleTabsForRole("compliance_training", RENDERED)).toEqual(["basic", "compliance", "supervision", "cppe", "scope"]);
   });
 
-  it("workforce sees only basic/compliance/scope/calendar", () => {
-    expect(visibleTabsForRole("workforce", RENDERED)).toEqual(["basic", "compliance", "calendar", "scope"]);
+  it("workforce sees only basic/compliance/scope/calendar/supervision/cppe", () => {
+    expect(visibleTabsForRole("workforce", RENDERED)).toEqual(["basic", "compliance", "calendar", "supervision", "cppe", "scope"]);
   });
 
   it("an unknown role sees only basic", () => {
@@ -50,8 +50,8 @@ describe("clinician role-based tab visibility (§10 pt5/pt6 flagged defaults)", 
   });
 
   it("later-module tabs are flagged (empty state until their module ships)", () => {
-    expect(LATER_MODULE_TAB_IDS).toEqual(["calendar", "supervision", "cppe", "onboarding"]);
-    expect(isLaterModuleTab("cppe")).toBe(true);
+    expect(LATER_MODULE_TAB_IDS).toEqual(["calendar", "onboarding"]);
+    expect(isLaterModuleTab("cppe")).toBe(false);
     expect(isLaterModuleTab("basic")).toBe(false);
   });
 

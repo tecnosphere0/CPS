@@ -12,16 +12,14 @@ export type ClinicianTabId =
   | "calendar" | "supervision" | "cppe" | "onboarding" | "projects";
 
 /** Live this phase (CLN 02–10): Basic Info, Skills, Compliance, Scope, Client History. */
-export const LIVE_TAB_IDS: ClinicianTabId[] = ["basic", "skills", "compliance", "scope", "history", "projects"];
+export const LIVE_TAB_IDS: ClinicianTabId[] = ["basic", "skills", "compliance", "scope", "history", "projects", "supervision", "cppe"];
 
 /** Owning module not shipped yet → layout + empty state, NO fake data (§2.2). */
-export const LATER_MODULE_TAB_IDS: ClinicianTabId[] = ["calendar", "supervision", "cppe", "onboarding"];
+export const LATER_MODULE_TAB_IDS: ClinicianTabId[] = ["calendar", "onboarding"];
 
 /** Which module owns the full view of each later-module tab (shown as a small indicator). */
 export const LATER_MODULE_OWNER: Record<string, string> = {
   calendar:    "Module 08 (Calendar & Leave)",
-  supervision: "Module 07 (Supervision)",
-  cppe:        "Module 05 (CPPE)",
   onboarding:  "Module 11 (Onboarding & IT)",
 };
 
@@ -31,17 +29,18 @@ const MANAGEMENT = ["super_admin", "director", "ops_manager"];
  * Tabs a role may see (intersected with the tabs actually rendered).
  * - management + clinician (own record only): all rendered tabs
  * - finance: none (§10 pt6 ASSUMPTION — finance not named for clinician profiles)
- * - compliance_training: basic/compliance/scope/cppe
- * - workforce: basic/compliance/scope/calendar
+ * - compliance_training: basic/compliance/scope/supervision/cppe
+ * - workforce: basic/compliance/scope/calendar/supervision/cppe
+ *   (supervision and CPPE: Module 07 section 4, decided 24 December 2026; what each sees there is in config/training.ts)
  */
 export function visibleTabsForRole(role: string | undefined, rendered: string[]): string[] {
   const r = String(role || "").toLowerCase();
   if (MANAGEMENT.includes(r)) return rendered;
   if (r === "clinician") return rendered; // own record only — enforced by API/route guard
   if (r === "compliance_training" || r === "training")
-    return rendered.filter((t) => ["basic", "compliance", "scope", "cppe"].includes(t));
+    return rendered.filter((t) => ["basic", "compliance", "scope", "supervision", "cppe"].includes(t));
   if (r === "workforce" || r === "workforce_manager")
-    return rendered.filter((t) => ["basic", "compliance", "scope", "calendar"].includes(t));
+    return rendered.filter((t) => ["basic", "compliance", "scope", "calendar", "supervision", "cppe"].includes(t));
   if (r === "finance") return []; // §10 pt6 ASSUMPTION (flagged)
   return rendered.filter((t) => t === "basic");
 }

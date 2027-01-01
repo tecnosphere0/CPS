@@ -3,8 +3,10 @@ import { GraduationCap, Plus, Trash2, Save } from "lucide-react";
 import {
   useClinicianCPPE, useUpdateClinicianCPPE,
 } from "../../../../hooks/useClinician";
-import { Btn, FormField, Spinner, ToggleRow } from "./shared";
+import { Btn, DetailRow, FormField, Spinner, ToggleRow } from "./shared";
 import { fmtDate } from "../../../../lib/formatters";
+import { cppeDays, cppeFlags, cppeProgressLabel, refusalText } from "../../../../config/training";
+import { Flag } from "../../../../components/training/parts";
 import { toast } from "sonner";
 
 const MOD_STATUS = ["pending", "in_progress", "completed"];
@@ -24,6 +26,9 @@ interface CPPEState {
   progressPct: number;
   modules: CPPEModule[];
   notes: string;
+  startDate?: string | null;
+  exemptReason?: string | null;
+  daysUsedBefore?: number | string | null;
 }
 
 interface CPPEPanelProps {
@@ -92,11 +97,15 @@ export default function CPPEPanel({ clinicianId, canManage }: CPPEPanelProps) {
         completed: !!state.completed,
         modules:   state.modules || [],
         notes:     state.notes || "",
+        startDate: state.startDate || null,
+        exemptReason: state.exemptReason?.trim() || null,
+        // Empty is "not known", which is not the same as 0.
+        daysUsedBefore: state.daysUsedBefore == null || state.daysUsedBefore === "" ? null : Number(state.daysUsedBefore),
       });
       toast.success("CPPE training updated successfully");
       setDirty(false);
     } catch (err: any) {
-      toast.error(err.response?.data?.message || "Failed to update CPPE training. Please try again.");
+      toast.error(refusalText(err, "Failed to update CPPE training. Please try again."));
     }
   };
 
@@ -121,14 +130,41 @@ export default function CPPEPanel({ clinicianId, canManage }: CPPEPanelProps) {
       </div>
 
       <div className="grid md:grid-cols-3 gap-3 mb-6">
-        <ToggleRow label="Enrolled"  checked={state.enrolled}  onChange={(v) => set({ enrolled: v })}  disabled={!canManage} />
-        <ToggleRow label="Exempt"    checked={state.exempt}    onChange={(v) => set({ exempt: v })}    disabled={!canManage} />
-        <ToggleRow label="Completed" checked={state.completed} onChange={(v) => set({ completed: v })} disabled={!canManage} />
+        {/* Someone who is exempt is not enrolled or completed: the server refuses both at once. */}
+        <ToggleRow label="Enrolled"  checked={state.enrolled}  onChange={(v) => set({ enrolled: v, ...(v && { exempt: false }) })}  disabled={!canManage} />
+        <ToggleRow label="Exempt"    checked={state.exempt}    onChange={(v) => set({ exempt: v, ...(v && { enrolled: false, completed: false }) })} disabled={!canManage} />
+        <ToggleRow label="Completed" checked={state.completed} onChange={(v) => set({ completed: v, ...(v && { exempt: false }) })} disabled={!canManage} />
       </div>
+
+      <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {canManage ? (
+          <>
+            <FormField label="Course start date" type="date" value={state.startDate} onChange={(startDate) => set({ startDate })} />
+            <FormField label="Days used before the platform counted them" type="number" value={state.daysUsedBefore} onChange={(daysUsedBefore) => set({ daysUsedBefore })} placeholder="Not known" />
+            {state.exempt && <FormField label="Reason for the exemption" value={state.exemptReason} onChange={(exemptReason) => set({ exemptReason })} cls="sm:col-span-2" />}
+          </>
+        ) : (
+          <>
+            <DetailRow label="Course start date" value={fmtDate(state.startDate)} />
+            {data?.cppe?.exemptReason && <DetailRow label="Reason for the exemption" value={data.cppe.exemptReason} />}
+          </>
+        )}
+      </div>
+
+      {/* What the server works out from the saved record. */}
+      {data?.cppe && ["enrolled", "completed", "to_check"].includes(data.cppe.status) && (
+        <div className="mb-6 rounded-xl border border-slate-200 p-3">
+          <DetailRow label="Days" value={cppeDays(data.cppe)} />
+          {data.cppe.courseEndsOn && <DetailRow label="Course ends" value={fmtDate(data.cppe.courseEndsOn)} />}
+          {data.cppe.monthsRemaining !== null && <DetailRow label="Months remaining" value={data.cppe.monthsRemaining} />}
+          {data.cppe.progress && <DetailRow label="On track" value={cppeProgressLabel(data.cppe.progress)} />}
+          {cppeFlags(data.cppe).map((flag) => <Flag key={flag}>{flag}</Flag>)}
+        </div>
+      )}
 
       <div className="grid grid-cols-3 gap-3 mb-6">
         <div className="rounded-xl bg-blue-50 text-blue-700 p-3">
-          <p className="text-[11px] font-bold uppercase tracking-wider opacity-70">Progress</p>
+          <p className="text-[11px] font-bold uppercase tracking-wider opacity-70">Modules done</p>
           <p className="text-2xl font-extrabold mt-1">{computedPct}%</p>
         </div>
         <div className="rounded-xl bg-slate-50 text-slate-600 p-3">
@@ -187,13 +223,15 @@ export default function CPPEPanel({ clinicianId, canManage }: CPPEPanelProps) {
         )}
       </div>
 
-      <FormField
-        label="Notes"
-        value={state.notes}
-        onChange={(v) => set({ notes: v })}
-        textarea
-        rows={4}
-      />
+      {/* The server sends the notes only to the roles that may read them. */}
+      {canManage ? (
+        <FormField label="Notes" value={state.notes} onChange={(v) => set({ notes: v })} textarea rows={4} />
+      ) : data?.cppe?.notes ? (
+        <div>
+          <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">Notes</p>
+          <p className="text-sm text-slate-700 whitespace-pre-wrap break-words">{data.cppe.notes}</p>
+        </div>
+      ) : null}
     </div>
   );
 }
