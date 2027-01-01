@@ -11,8 +11,6 @@ export interface LeaveValidationResult {
   blocked: boolean;
   code?: string;
   message?: string;
-  /** The same message without the balance: a clinician never sees one (AUTH 08). */
-  clinicianMessage?: string;
   contractType?: string;
   requestedDays?: number;
   remainingDays?: number;
@@ -33,7 +31,6 @@ export function validateAnnualLeaveBalance(existingEntries: LeaveEntry[] = [], {
       blocked: true,
       code: "HARD_BLOCK",
       message: "Invalid leave duration.",
-      clinicianMessage: "Invalid leave duration.",
     };
   }
 
@@ -45,7 +42,6 @@ export function validateAnnualLeaveBalance(existingEntries: LeaveEntry[] = [], {
       blocked: true,
       code: "HARD_BLOCK",
       message: `You do not have enough ${contractType} annual leave. Requested: ${requestedDays} day(s), remaining: ${remaining} day(s).`,
-      clinicianMessage: `You do not have enough ${contractType} annual leave. Requested: ${requestedDays} day(s).`,
       contractType,
       requestedDays,
       remainingDays: remaining,

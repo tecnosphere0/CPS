@@ -93,16 +93,23 @@ export const dayCount = (startISO: string | null | undefined, endISO: string | n
   return Math.floor(ms / (1000 * 60 * 60 * 24)) + 1;
 };
 
+/** The day number of a calendar date (YYYY-MM-DD, a time after it is ignored), or null when there is no such date. */
+const dayNumber = (iso: string | null | undefined): number | null => {
+  const date = String(iso ?? "").slice(0, 10);
+  const ms = Date.parse(`${date}T00:00:00Z`);
+  return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== date ? null : ms / 86_400_000;
+};
+
 /**
- * Working days (Monday to Friday) from one date to another, both included. Bank holidays are not taken out:
- * the leave screen counts the same way. It reads the calendar date only, as the rota does, so the time zone
- * of the server does not matter. Returns 0 when a date is invalid or the end is before the start.
+ * Working days (Monday to Friday) from one date to another, both included, or null when a date does not exist
+ * or the end is before the start. Bank holidays are not taken out: the leave screen counts the same way.
+ * It reads the calendar date only, as the rota does, so the time zone of the server does not matter.
  */
-export const workingDays = (startISO: string | null | undefined, endISO: string | null | undefined): number => {
-  const day = (iso: string | null | undefined) => Date.parse(`${String(iso ?? "").slice(0, 10)}T00:00:00Z`) / 86_400_000;
-  const start = day(startISO);
-  const total = day(endISO) - start + 1;
-  if (!(total > 0)) return 0;
+export const workingDays = (startISO: string | null | undefined, endISO: string | null | undefined): number | null => {
+  const start = dayNumber(startISO);
+  const end = dayNumber(endISO);
+  if (start === null || end === null || end < start) return null;
+  const total = end - start + 1;
   let count = Math.floor(total / 7) * 5;
   for (let i = 0; i < total % 7; i++) {
     const weekday = new Date((start + i) * 86_400_000).getUTCDay();
@@ -111,11 +118,29 @@ export const workingDays = (startISO: string | null | undefined, endISO: string 
   return count;
 };
 
+/**
+ * The days of a leave request, always counted from its dates. A number sent with the request is only compared:
+ * when it differs, the request is refused, because the balance would use the one and the rota the other.
+ */
+export const leaveDays = (
+  startISO: string | null | undefined,
+  endISO: string | null | undefined,
+  sent?: number | string | null
+): { days: number } | { code: string; message: string } => {
+  const days = workingDays(startISO, endISO);
+  if (days === null)
+    return { code: "INVALID_LEAVE_DATES", message: "The leave dates must exist, and the end cannot be before the start." };
+  if (sent != null && sent !== "" && Number(sent) !== days)
+    return { code: "LEAVE_DAYS_MISMATCH", message: `The number of days does not match the dates, which cover ${days} working day(s).` };
+  return { days };
+};
+
 export default {
   calcLeaveBalance,
   calcAllBalances,
   calcOtherLeave,
   dayCount,
   workingDays,
+  leaveDays,
   DEFAULT_ALLOWANCE,
 };

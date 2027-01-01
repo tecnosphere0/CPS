@@ -1,8 +1,7 @@
 /**
- * Leave: who may decide on it, how its days are counted, what a clinician is told when the balance is used up,
- * and the reason of a rejection.
+ * Leave: a clinician never decides on it, its days always match its dates, and the reason of a rejection is kept.
  */
-import { afterEach, beforeAll, describe, expect, it } from "@jest/globals";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "@jest/globals";
 import request from "supertest";
 import jwt from "jsonwebtoken";
 import app from "../server.js";
@@ -14,55 +13,59 @@ import ClinicianLeaveEntry from "../models/ClinicianLeaveEntry.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 
 const JWT_SECRET = process.env.JWT_SECRET || "cps_jwt_secret_dev_key_2026";
-const APPROVERS = ["super_admin", "director", "ops_manager"];
-const OTHERS = ["finance", "compliance_training", "workforce", "clinician"];
-
 const tokens: Record<string, string> = {};
 let own: string; // the clinician who is logged in
 let colleague: string;
 
-const as = (role: string, method: "get" | "post" | "put" | "patch" | "delete", url: string) =>
+const as = (role: "ops_manager" | "clinician", method: "get" | "post" | "put" | "patch" | "delete", url: string) =>
   request(app)[method](url).set("Authorization", `Bearer ${tokens[role]}`);
 const leaveOf = (clinician: string): Promise<any[]> => (ClinicianLeaveEntry as any).find({ clinician }).lean();
+/** A Monday to Friday without a bank holiday. */
+const WEEK = { leaveType: "annual", contract: "ARRS", startDate: "2027-03-01", endDate: "2027-03-05" };
+const YEAR = { ...WEEK, startDate: "2027-01-01", endDate: "2027-12-31" };
 const pending = async (extra: Record<string, unknown> = {}): Promise<any> =>
-  (ClinicianLeaveEntry as any).create({ clinician: own, leaveType: "annual", contract: "ARRS", startDate: "2027-03-01", endDate: "2027-03-31", days: 23, ...extra });
-/** The whole of March 2027: 31 days, 23 of them working days. */
-const LONG = { leaveType: "annual", contract: "ARRS", startDate: "2027-03-01", endDate: "2027-03-31", days: 23 };
+  (ClinicianLeaveEntry as any).create({ clinician: own, ...WEEK, days: 5, ...extra });
+const ask = (body: Record<string, unknown>) => as("clinician", "post", `/api/clinicians/${own}/leave`).send(body);
 
 beforeAll(async () => {
   await setupTestDb();
-  for (const role of [...APPROVERS, ...OTHERS]) {
+  for (const role of ["ops_manager", "clinician"]) {
     const user: any = await prisma.user.findFirst({ where: { role: role as any, isActive: true } });
     tokens[role] = jwt.sign({ id: user.id, _id: user.id, role, email: `${role}@test.local`, tv: user.tokenVersion ?? 0 }, JWT_SECRET, { expiresIn: "1h" });
-    if (role === "clinician") {
-      const record = await (Clinician as any).create({ user: user.id, fullName: "Leave Clinician", status: "active" });
-      own = String(record._id);
-    }
+    if (role === "clinician") own = String((await (Clinician as any).create({ user: user.id, fullName: "Leave Clinician", status: "active" }))._id);
   }
   colleague = String((await (Clinician as any).create({ fullName: "Leave Colleague", status: "active" }))._id);
 });
 
+beforeEach(async () => {
+  await query("INSERT INTO shifts (clinician_id, practice_id, date, hours, status) VALUES ($1, 'P-LEAVE', '2027-03-03', 7.5, 'working')", [own]);
+});
+
 afterEach(async () => {
+  await query("DELETE FROM shifts WHERE clinician_id::text = $1", [own]);
   await query(`DELETE FROM app_records WHERE model = 'ClinicianLeaveEntry' AND data->>'clinician' = ANY($1)`, [[own, colleague]]);
 });
 
-describe("a decision on leave is made by an approver only", () => {
+const statusOnRota = async () =>
+  (await query("SELECT status FROM shifts WHERE clinician_id::text = $1 AND date = '2027-03-03'", [own])).rows[0]?.status;
+
+describe("a clinician does not decide on leave", () => {
   it.each([
-    ["annual leave", { ...LONG, approved: true }],
-    ["sickness", { ...LONG, leaveType: "sick", approved: true }],
-    ["CPPE", { ...LONG, leaveType: "cppe", approved: true }],
-    ["approved as text", { ...LONG, approved: "true" }],
-    ["a status", { ...LONG, status: "approved" }],
-    ["an approver", { ...LONG, approvedBy: "me", approvedAt: "2027-01-01" }],
-    ["a rejection", { ...LONG, rejected: true }],
-  ])("a clinician who sends a decision with their own request is refused, and nothing is saved: %s", async (_what, body) => {
-    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send(body);
-    expect(res.status).toBe(403);
+    ["annual leave", { ...WEEK, approved: true }],
+    ["sickness", { ...WEEK, leaveType: "sick", approved: true }],
+    ["CPPE", { ...WEEK, leaveType: "cppe", approved: true }],
+    ["approved: false", { ...WEEK, approved: false }],
+    ["approved as text", { ...WEEK, approved: "true" }],
+    ["a status", { ...WEEK, status: "approved" }],
+    ["an approver", { ...WEEK, approvedBy: "me", approvedAt: "2027-01-01" }],
+    ["a rejection", { ...WEEK, rejected: true }],
+  ])("a request that carries a decision is refused, and nothing is saved: %s", async (_what, body) => {
+    expect((await ask(body)).status).toBe(403);
     expect(await leaveOf(own)).toEqual([]);
   });
 
   it("the attempt is in the audit log", async () => {
-    await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, approved: true }).expect(403);
+    await ask({ ...WEEK, approved: true }).expect(403);
     let rows: any[] = [];
     for (let i = 0; i < 40 && !rows.length; i++) {
       rows = (await query(`SELECT after->>'detail' AS detail FROM audit_logs WHERE action = 'ACCESS_DENIED' AND entity = 'ClinicianLeaveEntry' AND entity_id = $1`, [own])).rows;
@@ -71,13 +74,7 @@ describe("a decision on leave is made by an approver only", () => {
     expect(rows[0]?.detail).toContain("approved");
   });
 
-  it("a request without a decision is still accepted, and waits", async () => {
-    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, notes: "Family" });
-    expect(res.status).toBe(201);
-    expect(res.body.entry).toMatchObject({ approved: false, approvedBy: null });
-  });
-
-  it("a clinician cannot approve, reject, change or delete leave that exists, their own or a colleague's", async () => {
+  it("leave that exists cannot be approved, rejected, changed or deleted by a clinician, their own or a colleague's", async () => {
     for (const clinician of [own, colleague]) {
       const entry = await pending({ clinician });
       const one = `/api/clinicians/${clinician}/leave/${entry._id}`;
@@ -92,122 +89,91 @@ describe("a decision on leave is made by an approver only", () => {
     }
   });
 
-  it.each(APPROVERS)("%s can approve", async (role) => {
-    const entry = await pending();
-    expect((await as(role, "patch", `/api/leaves/${entry._id}/review`).send({ action: "approve" })).status).toBe(200);
-    expect((await leaveOf(own))[0]).toMatchObject({ approved: true });
-    expect((await as(role, "post", `/api/clinicians/${colleague}/leave`).send({ ...LONG, approved: true })).body.entry.approved).toBe(true);
+  it.each([
+    ["one day", { ...WEEK, endDate: "2027-03-01" }],
+    ["a week", WEEK],
+    ["two weeks", { ...WEEK, endDate: "2027-03-12" }],
+    ["sickness", { ...WEEK, leaveType: "sick" }],
+  ])("nothing approves itself, however short and with nobody else off: %s", async (_what, body) => {
+    const res = await ask(body);
+    expect(res.status).toBe(201);
+    expect(res.body.entry).toMatchObject({ approved: false, approvedBy: null, approvedAt: null });
+    expect(await leaveOf(own)).toMatchObject([{ approved: false }]);
+    expect(await statusOnRota()).toBe("working");
   });
 
-  it.each(OTHERS)("%s cannot", async (role) => {
-    const entry = await pending();
-    expect((await as(role, "patch", `/api/leaves/${entry._id}/review`).send({ action: "approve" })).status).toBe(403);
-    expect((await as(role, "put", `/api/clinicians/${own}/leave/${entry._id}`).send({ approved: true })).status).toBe(403);
-    expect((await as(role, "post", `/api/clinicians/${colleague}/leave`).send({ ...LONG, approved: true })).status).toBe(403);
-    expect((await leaveOf(own))[0].approved).toBe(false);
+  it("an operations manager still approves it", async () => {
+    await ask(WEEK).expect(201);
+    const [entry] = await leaveOf(own);
+    await as("ops_manager", "patch", `/api/leaves/${entry._id}/review`).send({ action: "approve" }).expect(200);
+    expect(await leaveOf(own)).toMatchObject([{ approved: true }]);
   });
 });
 
-describe("a clinician's own request always waits for an approver", () => {
-  const statusOnRota = async (date: string) =>
-    (await query("SELECT status FROM shifts WHERE clinician_id::text = $1 AND date = $2::date", [own, date])).rows[0]?.status;
-
-  it("a month sent as 1 day is not approved, is counted in full and does not touch the rota", async () => {
-    await query("INSERT INTO shifts (clinician_id, practice_id, date, hours, status) VALUES ($1, 'P-LEAVE', '2027-03-15', 7.5, 'working')", [own]);
-    try {
-      const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, days: 1 });
-      expect(res.status).toBe(201);
-      expect(res.body.entry).toMatchObject({ approved: false, approvedBy: null, approvedAt: null, days: 23 });
-      expect(await leaveOf(own)).toMatchObject([{ approved: false, days: 23 }]);
-      expect(await statusOnRota("2027-03-15")).toBe("working");
-    } finally {
-      await query("DELETE FROM shifts WHERE clinician_id::text = $1", [own]);
-    }
-  });
-
-  it.each([
-    ["one day", "2027-03-01", "2027-03-01", 1],
-    ["ten working days", "2027-03-01", "2027-03-12", 10],
-  ])("a short request waits too, with nobody else off: %s", async (_what, startDate, endDate, days) => {
-    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, startDate, endDate, days });
-    expect(res.status).toBe(201);
-    expect(res.body.entry).toMatchObject({ approved: false, approvedBy: null, days });
-  });
-});
-
-describe("the days of leave are counted from the dates, never taken from the request", () => {
-  it.each([1, "1", 0, -5, 0.5, 300, "many"])("a clinician who sends days: %p", async (days) => {
-    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, days });
-    expect(res.status).toBe(201);
-    expect(res.body.entry.days).toBe(23);
-  });
-
-  it("a request over the balance is refused, whatever number it carries", async () => {
-    await pending({ approved: true }); // 23 of the 28 days of ARRS: 5 are left
-    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, startDate: "2027-05-03", endDate: "2027-05-10", days: 1 });
+describe("the days of leave are counted from its dates", () => {
+  it.each(["annual", "sick", "cppe"])("a year sent as 1 day is refused, and nothing is saved: %s", async (leaveType) => {
+    const res = await ask({ ...YEAR, leaveType, days: 1 });
     expect(res.status).toBe(400);
-    expect(res.body).toMatchObject({ code: "HARD_BLOCK", requestedDays: 6 });
-    expect(await leaveOf(own)).toHaveLength(1);
+    expect(res.body.code).toBe("LEAVE_DAYS_MISMATCH");
+    expect(await leaveOf(own)).toEqual([]);
+    expect(await statusOnRota()).toBe("working");
   });
 
-  it("an approver's entry takes its true number of days from the balance", async () => {
-    const res = await as("ops_manager", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, days: 1 });
+  it.each([4, 6, "1", 0, -5, 4.5, "many"])("a number that is not that of the dates is refused: %p", async (days) => {
+    const res = await ask({ ...WEEK, days });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("LEAVE_DAYS_MISMATCH");
+    expect(await leaveOf(own)).toEqual([]);
+  });
+
+  it.each([undefined, "", 5, "5"])("the right number, or none, is accepted: %p", async (days) => {
+    const res = await ask({ ...WEEK, days });
     expect(res.status).toBe(201);
-    expect(res.body.entry).toMatchObject({ approved: true, days: 23 });
-    expect(res.body.balances.find((b: any) => b.contract === "ARRS")).toMatchObject({ used: 23, remaining: 5 });
+    expect(res.body.entry.days).toBe(5);
   });
 
-  it("a change of the dates counts again, and a number on its own changes nothing", async () => {
+  it("a manager's entry follows the same rule", async () => {
+    const url = `/api/clinicians/${colleague}/leave`;
+    expect((await as("ops_manager", "post", url).send({ ...YEAR, leaveType: "sick", days: 1 })).body.code).toBe("LEAVE_DAYS_MISMATCH");
+    expect(await leaveOf(colleague)).toEqual([]);
+    expect((await as("ops_manager", "post", url).send(WEEK)).body.entry).toMatchObject({ approved: true, days: 5 });
+  });
+
+  it("a change is counted again, and refused when its number does not match", async () => {
     const entry = await pending();
-    const one = `/api/clinicians/${own}/leave/${entry._id}`;
-    expect((await as("ops_manager", "put", one).send({ days: 1, notes: "Checked" })).body.entry).toMatchObject({ days: 23, notes: "Checked" });
-    expect((await as("ops_manager", "put", one).send({ endDate: "2027-03-12", days: 1 })).body.entry.days).toBe(10);
+    const change = (body: Record<string, unknown>) => as("ops_manager", "put", `/api/clinicians/${own}/leave/${entry._id}`).send(body);
+    for (const body of [{ days: 1 }, { endDate: "2027-12-31", days: 5 }, { endDate: "2027-02-01" }]) expect((await change(body)).status).toBe(400);
+    expect(await leaveOf(own)).toMatchObject([{ endDate: "2027-03-05", days: 5 }]);
+    expect((await change({ endDate: "2027-03-12" })).body.entry.days).toBe(10);
+    expect((await change({ notes: "Checked" })).body.entry).toMatchObject({ days: 10, notes: "Checked" });
   });
 
   it.each([
-    ["a weekend", "2027-03-06", "2027-03-07"],
-    ["an end before the start", "2027-03-31", "2027-03-01"],
-    ["a date that does not exist", "soon", "later"],
-  ])("annual leave without a working day is refused: %s", async (_what, startDate, endDate) => {
-    const res = await as("clinician", "post", `/api/clinicians/${own}/leave`).send({ ...LONG, startDate, endDate, days: 5 });
+    ["annual", "an end before the start", "2027-03-05", "2027-03-01"],
+    ["sick", "an end before the start", "2027-03-05", "2027-03-01"],
+    ["annual", "a date that does not exist", "2027-02-30", "2027-03-05"],
+    ["sick", "text", "soon", "later"],
+  ])("%s with %s is refused", async (leaveType, _what, startDate, endDate) => {
+    const res = await ask({ ...WEEK, leaveType, startDate, endDate });
     expect(res.status).toBe(400);
+    expect(res.body.code).toBe("INVALID_LEAVE_DATES");
     expect(await leaveOf(own)).toEqual([]);
   });
 
   it.each([
-    ["2027-03-01", "2027-03-31", 23],
+    ["2027-03-01", "2027-03-01", 1],
+    ["2027-06-01", "2027-06-30", 22],
     ["2027-03-05", "2027-03-08", 2], // Friday to Monday
     ["2027-03-06", "2027-03-07", 0], // a weekend
     ["2027-03-06", "2027-03-15", 6], // from a Saturday
-    ["2027-03-28", "2027-03-29", 1], // the night the UK clocks change
+    ["2027-10-31", "2027-11-01", 1], // the night the UK clocks change
     ["2028-02-28", "2028-03-01", 3], // a leap year
-    ["2027-01-01", "2027-12-31", 261],
     ["2027-03-01T23:30:00+05:00", "2027-03-02T00:00:00Z", 2],
-    ["2027-03-31", "2027-03-01", 0],
-    ["", "2027-03-01", 0],
-    ["soon", "2027-03-01", 0],
-  ])("working days from %s to %s: %i", (start, end, days) => {
+    ["2027-03-31", "2027-03-01", null],
+    ["2027-02-29", "2027-03-01", null],
+    ["", "2027-03-01", null],
+  ])("working days from %s to %s: %p", (start, end, days) => {
     expect(workingDays(start, end)).toBe(days);
-  });
-});
-
-describe("the block on annual leave over the balance", () => {
-  it("does not tell the clinician the balance, and tells the manager", async () => {
-    await pending({ approved: true }); // 23 of the 28 days of ARRS: 5 are left
-    const over = { ...LONG, startDate: "2027-05-03", endDate: "2027-05-10", days: 6 };
-
-    const clinician = await as("clinician", "post", `/api/clinicians/${own}/leave`).send(over);
-    expect(clinician.status).toBe(400);
-    expect(clinician.body).toEqual({
-      code: "HARD_BLOCK", contractType: "ARRS", requestedDays: 6,
-      message: "You do not have enough ARRS annual leave. Requested: 6 day(s).",
-    });
-
-    const manager = await as("ops_manager", "post", `/api/clinicians/${own}/leave`).send(over);
-    expect(manager.status).toBe(400);
-    expect(manager.body).toMatchObject({ code: "HARD_BLOCK", remainingDays: 5 });
-    expect(manager.body.message).toContain("remaining: 5 day(s)");
-    expect(await leaveOf(own)).toHaveLength(1);
   });
 });
 

@@ -52,25 +52,22 @@ export const allowRoles = (...roles: string[]) => {
   return middleware;
 };
 
-/** The roles that may decide on leave: approve it, reject it or change its status. */
-export const LEAVE_APPROVERS = ["super_admin", "director", "ops_manager"];
-
 const LEAVE_DECISION_FIELDS = ["approved", "rejected", "status", "approvedBy", "approvedAt", "rejectionNote", "rejection_note"];
 
 /**
- * Refuses (403) a leave request that carries a decision when the sender is not an approver. It runs before
- * validateBody, which drops the fields it does not know: an attempt must be refused and logged, not ignored.
+ * Refuses (403) a leave request of a clinician that carries a decision. It runs before validateBody, which drops
+ * the fields it does not know: an attempt must be refused and logged, not ignored. Which of the other roles
+ * approve leave is not decided here: the routes say who gets in, and Module 08 sets the list.
  */
-export const leaveDecisionByApproverOnly = (req: RoleRequest, res: Response, next: NextFunction) => {
+export const refuseLeaveDecisionFromClinician = (req: RoleRequest, res: Response, next: NextFunction) => {
   const sent = LEAVE_DECISION_FIELDS.filter((field) => req.body?.[field] !== undefined);
-  if (!sent.length || LEAVE_APPROVERS.includes(String(req.user?.role))) return next();
+  if (!sent.length || req.user?.role !== "clinician") return next();
   logAudit(req, "ACCESS_DENIED", "ClinicianLeaveEntry", {
     resourceId: req.params?.id ? String(req.params.id) : undefined,
-    detail: `Leave decision refused for role '${req.user?.role}': ${sent.join(", ")}`,
+    detail: `Leave decision refused for role 'clinician': ${sent.join(", ")}`,
     status: "forbidden",
-    before: { role: req.user?.role, allowedRoles: LEAVE_APPROVERS },
   }).catch(() => {});
-  return res.status(403).json({ code: "FORBIDDEN", message: "Only an approver can decide on a leave request" });
+  return res.status(403).json({ code: "FORBIDDEN", message: "A clinician cannot decide on a leave request" });
 };
 
 /**

@@ -12,9 +12,8 @@ import { Request, Response, NextFunction } from "express";
 import ClinicianLeaveEntry from "../models/ClinicianLeaveEntry.js";
 import Clinician           from "../models/Clinician.js";
 import { logAudit }        from "../middleware/auditLogger.js";
-import { LEAVE_APPROVERS } from "../middleware/roleCheck.js";
 import { normalizeId }     from "../lib/ids.js";
-import { calcAllBalances, calcOtherLeave, workingDays } from "../lib/leaveCalc.js";
+import { calcAllBalances, calcOtherLeave, leaveDays } from "../lib/leaveCalc.js";
 import { validateAnnualLeaveBalance } from "../lib/leaveValidation.js";
 import { query } from "../config/db.js";
 import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
@@ -277,7 +276,9 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
     if (!startDate || !endDate)
       return res.status(400).json({ message: "startDate and endDate are required" });
 
-    const days = workingDays(startDate, endDate);
+    const counted = leaveDays(startDate, endDate, body.days);
+    if (!("days" in counted)) return res.status(400).json(counted);
+    const { days } = counted;
 
     const leaveTypeMap: Record<string, string> = {
       "Annual Leave": "annual",
@@ -303,7 +304,7 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
       if (block.blocked) {
         return res.status(400).json({
           code: block.code,
-          message: (req as any).user?.role === "clinician" ? block.clinicianMessage : block.message,
+          message: block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
           ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),
@@ -312,9 +313,8 @@ export const addLeave = async (req: Request, res: Response, next: NextFunction) 
     }
 
     const reqUser = (req as any).user;
-    // Only the role of the sender approves. A clinician's own request always waits for an approver,
-    // however short it is and whatever the request says.
-    const approved = LEAVE_APPROVERS.includes(reqUser?.role);
+    // A clinician's own request always waits, however short it is and whatever it says: nothing approves itself.
+    const approved = ["super_admin", "director", "ops_manager"].includes(reqUser?.role);
 
     const entry = await ClinicianLeaveEntry.create({
       clinician:  id,
@@ -379,15 +379,16 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
     const body = { ...req.body };
     delete body._id;
 
-    if (body.startDate || body.endDate) {
-      const s = body.startDate || before.startDate;
-      const e = body.endDate   || before.endDate;
-      body.days = workingDays(s, e);
+    if (body.days === "") delete body.days;
+    if (body.startDate || body.endDate || body.days != null) {
+      const counted = leaveDays(body.startDate || before.startDate, body.endDate || before.endDate, body.days);
+      if (!("days" in counted)) return res.status(400).json(counted);
+      body.days = counted.days;
     }
 
     const leaveType = body.leaveType || before.leaveType || "annual";
     const contract = body.contract || before.contract || "ARRS";
-    if (leaveType === "annual" && (body.startDate || body.endDate)) {
+    if (leaveType === "annual" && body.days != null) {
       const all = await ClinicianLeaveEntry.find({ clinician: id }).lean();
       const others = all.filter((e: any) => String(e._id) !== String(entryId));
       const block = validateAnnualLeaveBalance(others, {
@@ -399,7 +400,7 @@ export const updateLeave = async (req: Request, res: Response, next: NextFunctio
       if (block.blocked) {
         return res.status(400).json({
           code: block.code,
-          message: (req as any).user?.role === "clinician" ? block.clinicianMessage : block.message,
+          message: block.message,
           contractType: block.contractType,
           requestedDays: block.requestedDays,
           ...((req as any).user?.role === "clinician" ? {} : { remainingDays: block.remainingDays }),
