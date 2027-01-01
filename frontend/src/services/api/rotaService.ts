@@ -86,6 +86,7 @@ export const rotaService = {
   // ── Confirm and send (ROT 03) ─────────────────────────────────────────────
   getMonthStatus: (month: number, year: number): Promise<AxiosResponse> => apiClient.get(`${base}/month-status`, { params: { month, year } }),
   confirmRota: (data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post(`${base}/confirmations`, data),
+  confirmClientShifts: (data: Record<string, unknown>): Promise<AxiosResponse> => apiClient.post(`${base}/confirm-shifts`, data),
   getRotaSettings: (): Promise<AxiosResponse> => apiClient.get(`${base}/settings`),
   saveRotaSettings: (send_day: number | null): Promise<AxiosResponse> => apiClient.put(`${base}/settings`, { send_day }),
 

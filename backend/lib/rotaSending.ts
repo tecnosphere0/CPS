@@ -31,11 +31,14 @@ export type NotSent = "not_confirmed" | "no_contacts" | "no_shifts" | "failed";
 
 const refuse = (status: number, message: string, reason: NotSent = "failed") => Object.assign(new Error(message), { statusCode: status, reason });
 
-/** The bookings of a client's month: what the client is sent, and what is confirmed. */
+/** The bookings of a client's month, confirmed and provisional. */
 export async function bookingsOf(clientId: string, month: number, year: number): Promise<any[]> {
   const start = monthStart(month, year);
   return (await fetchShiftRows({ start, end: addMonths(start, 1), clientId })).filter((s: any) => isBooking(s.status));
 }
+
+/** What the client is sent, and what the two people confirm: a provisional booking is not in it. */
+export const confirmedOnly = (bookings: any[]): any[] => bookings.filter((s) => s.booking_status === "confirmed");
 
 /** Who confirmed another rota than the one with this content: it was changed since, so they have to confirm again. */
 export function confirmationState(confirmation: any, content: string) {
@@ -46,11 +49,15 @@ export function confirmationState(confirmation: any, content: string) {
 
 /** Some mail servers check an attachment before they answer. */
 const ANSWER_WITHIN_MS = 5 * 60_000;
+/** A send that is still "pending" after this long was cut off: nobody knows whether the client has the email. */
+const CUT_OFF_AFTER_MINUTES = 10;
 
 /**
  * Sends the rota of one client's month and records it: in rota_sends, on the shifts and in the client's contact
- * history. All of it is kept only when the mail server took the email. It also stays when the server never
- * answered, because the client may have the email: a person has to find out, and it is not sent twice.
+ * history. The send is recorded as "pending" first, so that it cannot happen twice, and no transaction is open while
+ * the mail server is asked. When the server refuses the email the record is taken away again. It stays when the server
+ * never answered, or when this process stopped half-way, because the client may have the email: a person has to find
+ * out, and it is not sent twice.
  *
  * A first send needs the rota as both people confirmed it (pt13); when the month was sent before, null is returned.
  * A resend (`again`) is marked "updated". ASSUMPTION: whoever sends it again by hand answers for the change, so it
@@ -59,9 +66,9 @@ const ANSWER_WITHIN_MS = 5 * 60_000;
 export async function sendClientRota(
   req: Request | null, client: RotaClient, month: number, year: number, recipients: string[], { again = false } = {}
 ): Promise<any | null> {
-  const shifts = await bookingsOf(client.id, month, year);
+  const shifts = confirmedOnly(await bookingsOf(client.id, month, year));
   if (!again) {
-    if (shifts.length === 0) throw refuse(409, "There are no shifts to send for this month", "no_shifts");
+    if (shifts.length === 0) throw refuse(409, "There are no confirmed shifts to send for this month", "no_shifts");
     const state = confirmationState(await RotaConfirmation.findOne(client.id, month, year), contentOf(shifts));
     if (state.workforce_changed_since || state.ops_changed_since) {
       throw refuse(409, "The rota was changed after it was confirmed. It has to be confirmed again before it is sent", "not_confirmed");
@@ -69,58 +76,66 @@ export async function sendClientRota(
     if (!state.is_confirmed) throw refuse(409, "The rota is not confirmed yet by both the Workforce VA and the ops manager", "not_confirmed");
   }
   if (!mailIsConfigured()) throw refuse(503, "Email is not set up on this server, so the rota was not sent");
+  if (again && (await RotaSend.isBeingSent(client.id, month, year, CUT_OFF_AFTER_MINUTES))) {
+    throw refuse(409, "This rota is being sent at this moment. Try again in a few minutes");
+  }
 
   const title = monthName(month, year);
   const pdf = await rotaPdf(client.name, month, year, shifts.map((s: any) => ({
     date: s.date, start_time: s.start_time, end_time: s.end_time, clinician_name: s.clinician_name || "To be confirmed",
   })));
 
-  let delivery: Delivery = { rejected: [], unconfirmed: false };
-  const send: any = await inTransaction(async () => {
-    const recorded: any = await RotaSend.record({
-      client_id: client.id, client_type: client.type, client_name: client.name, month, year,
+  const recorded: any = await inTransaction(async () => {
+    const pending: any = await RotaSend.record({
+      client_id: client.id, client_type: client.type, client_name: client.name, month, year, delivery_status: "pending",
       sent_by: req ? userIdOf(req) || null : null, sent_by_type: req ? "user" : "job", recipient_emails: recipients,
     }, { firstOnly: !again });
-    if (!recorded) return null;
-    await query(`UPDATE shifts SET sent_to_client = true, updated_at = NOW() WHERE id = ANY($1::uuid[]) AND sent_to_client IS NOT TRUE`, [shifts.map((s: any) => s.id)]);
-    await RotaSend.keepContent(recorded.id, contentOf(shifts));
-    const what = `${recorded.is_update ? "Updated rota" : "Rota"} for ${title}`;
-    const history: any = await ContactHistory.create({
-      entityType: client.type, entityId: client.id, type: "email",
-      subject: `${recorded.is_update ? "Updated rota" : "Rota"} sent for ${title}`,
-      notes: `${what} sent as a PDF to ${recipients.join(", ")}${req ? "" : " (automatic)"}`,
-      date: new Date().toISOString(),
-      createdBy: recorded.sent_by || null,
-      metadata: { rota_send_id: recorded.id, sent_by_type: recorded.sent_by_type, recipient_emails: recipients },
-    });
-    // After all that can fail, so that an email that was sent is always recorded.
-    try {
-      delivery = await sendMail({
-        to: recipients,
-        subject: `CPS ${recorded.is_update ? "updated rota" : "rota"} for ${title}`,
-        html: mailHtml(
-          what,
-          !recorded.is_update ? "Please find the rota attached."
-            : shifts.length ? "The rota has changed. Please use the attached version instead of the one you have."
-              : "No shifts are booked for this month any more. Please do not use the rota you have."
-        ),
-        attachments: [{ filename: `Rota ${title}.pdf`, content: pdf, contentType: "application/pdf" }],
-      }, { answerWithinMs: ANSWER_WITHIN_MS });
-    } catch (err: any) {
-      console.error(`[ROTA] The rota of client ${client.id} for ${month}/${year} was not sent: ${err.message}`);
-      throw refuse(502, "The email could not be sent. Nothing was recorded as sent: please try again");
-    }
-    if (!delivery.rejected.length && !delivery.unconfirmed) return recorded;
-    // The record says who received it.
-    const reached = recipients.filter((r) => !delivery.rejected.includes(r));
-    const problem = delivery.unconfirmed ? "The mail server did not say whether it was delivered" : `Not delivered to ${delivery.rejected.join(", ")}`;
-    await (ContactHistory as any).findByIdAndUpdate(history._id, {
-      notes: `${what} sent as a PDF to ${reached.join(", ")}${req ? "" : " (automatic)"}. ${problem}`,
-      metadata: { ...history.metadata, recipient_emails: reached },
-    });
-    return delivery.rejected.length ? RotaSend.setRecipients(recorded.id, reached) : recorded;
+    if (pending) await RotaSend.keepContent(pending.id, contentOf(shifts));
+    return pending;
   });
-  if (!send) return null;
+  if (!recorded) return null;
+
+  const what = `${recorded.is_update ? "Updated rota" : "Rota"} for ${title}`;
+  let delivery: Delivery;
+  try {
+    delivery = await sendMail({
+      to: recipients,
+      subject: `CPS ${recorded.is_update ? "updated rota" : "rota"} for ${title}`,
+      html: mailHtml(
+        what,
+        !recorded.is_update ? "Please find the rota attached."
+          : shifts.length ? "The rota has changed. Please use the attached version instead of the one you have."
+            : "No shifts are booked for this month any more. Please do not use the rota you have."
+      ),
+      attachments: [{ filename: `Rota ${title}.pdf`, content: pdf, contentType: "application/pdf" }],
+    }, { answerWithinMs: ANSWER_WITHIN_MS });
+  } catch (err: any) {
+    console.error(`[ROTA] The rota of client ${client.id} for ${month}/${year} was not sent: ${err.message}`);
+    await RotaSend.remove(recorded.id);
+    throw refuse(502, "The email could not be sent. Nothing was recorded as sent: please try again");
+  }
+
+  const reached = recipients.filter((r) => !delivery.rejected.includes(r));
+  const problem = delivery.unconfirmed ? ". The mail server did not say whether it was delivered"
+    : delivery.rejected.length ? `. Not delivered to ${delivery.rejected.join(", ")}` : "";
+  let send: any = recorded;
+  try {
+    send = await inTransaction(async () => {
+      await query(`UPDATE shifts SET sent_to_client = true, updated_at = NOW() WHERE id = ANY($1::uuid[]) AND sent_to_client IS NOT TRUE`, [shifts.map((s: any) => s.id)]);
+      await ContactHistory.create({
+        entityType: client.type, entityId: client.id, type: "email",
+        subject: `${recorded.is_update ? "Updated rota" : "Rota"} sent for ${title}`,
+        notes: `${what} sent as a PDF to ${reached.join(", ")}${req ? "" : " (automatic)"}${problem}`,
+        date: new Date().toISOString(),
+        createdBy: recorded.sent_by || null,
+        metadata: { rota_send_id: recorded.id, sent_by_type: recorded.sent_by_type, recipient_emails: reached },
+      });
+      return RotaSend.finish(recorded.id, delivery.unconfirmed ? "unconfirmed" : "sent", reached); // the record says who received it
+    });
+  } catch (err: any) {
+    // The client has the email. The record stays "pending", so it is not sent again, and the next run of the job tells people.
+    console.error(`[ROTA] The rota of client ${client.id} for ${month}/${year} was sent, but that could not be recorded: ${err.message}`);
+  }
 
   await logAudit(req as any, "SEND_ROTA_TO_CLIENT", "RotaSend", {
     resourceId: send.id,
@@ -138,6 +153,16 @@ export async function sendClientRota(
     { clientId: client.id, month, year });
   }
   return { ...send, rejected_emails: delivery.rejected, unconfirmed: delivery.unconfirmed };
+}
+
+/** Sends that were cut off half-way: people are told, once, that somebody has to ask the client. */
+async function reportCutOffSends(): Promise<void> {
+  for (const send of await RotaSend.takeCutOff(CUT_OFF_AFTER_MINUTES)) {
+    const client = await findRotaClient(send.client_id).catch(() => null);
+    await raiseEvent("rota_not_sent", await peopleFor(client),
+      `It is not known whether ${client?.name || send.client_name} received the rota for ${monthName(send.month, send.year)}: sending it was cut off. Ask the client before it is sent again`,
+      { clientId: send.client_id, month: send.month, year: send.year }, `${send.id}|cut off`);
+  }
 }
 
 /** The two people who confirm (pt13): the client's ops manager and the Workforce VA. A client without an ops manager goes to the super admins. */
@@ -212,6 +237,7 @@ const LATE_UNTIL_DAY = 7;
  * rota that is confirmed after the send day is not sent by itself any more: that is done by hand.
  */
 export async function sendDueRotas(now = new Date()) {
+  await reportCutOffSends();
   const settings = await RotaSettings.get();
   const today = londonToday(now);
   const thisMonth = `${today.slice(0, 7)}-01`;

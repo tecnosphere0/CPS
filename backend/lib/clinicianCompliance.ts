@@ -132,7 +132,8 @@ export async function complianceReminders(now = Date.now()): Promise<Array<{ doc
  * `preStartRequired` for this clinician. Each needs an approved document of the clinician that has not expired.
  *
  * The catalogue says who a document is for in `applicableTo`: "Clinician", "All", or a clinician type.
- * Until Module 06 marks its 10 documents pre-start required the list is empty, and an empty list is complete.
+ * With an empty list nothing was checked, so that is not complete: no booking can be confirmed until the catalogue
+ * marks at least one document for this clinician (Module 06 marks its 10).
  */
 export async function preStartComplete(
   clinicianId: string, now = Date.now()
@@ -153,5 +154,5 @@ export async function preStartComplete(
   const approved = new Set(docs.filter((d) => isEffectivelyApproved(d, now)).map((d) =>
     known.has(String(d.docKey)) ? String(d.docKey) : names.get(normType(d.docName)) ?? names.get(normType(d.docKey))));
   const missing = required.filter((d) => !approved.has(String(d._id))).map((d) => d.name);
-  return { complete: missing.length === 0, required: required.map((d) => d.name), missing, startDate: clinicians[0]?.startDate ?? null };
+  return { complete: required.length > 0 && missing.length === 0, required: required.map((d) => d.name), missing, startDate: clinicians[0]?.startDate ?? null };
 }

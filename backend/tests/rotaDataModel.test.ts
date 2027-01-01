@@ -212,7 +212,9 @@ describe("Module 05 / Step 1 — rota data model", () => {
       const wf = (await prisma.user.findFirst({ where: { role: "workforce" as any } }))!.id;
       const both: any = await RotaConfirmation.confirm({ ...key, by: "workforce", user_id: wf });
       expect(both).toMatchObject({ is_confirmed: true, workforce_confirmed_by: wf, ops_confirmed_by: opsId });
-      expect((await RotaConfirmation.confirm({ ...key, by: "ops", user_id: wf }) as any).ops_confirmed_by).toBe(opsId);
+      const third = (await prisma.user.findFirst({ where: { role: "super_admin" as any } }))!.id;
+      expect((await RotaConfirmation.confirm({ ...key, by: "ops", user_id: third }) as any).ops_confirmed_by).toBe(opsId);
+      await expect(RotaConfirmation.confirm({ ...key, by: "ops", user_id: wf })).rejects.toMatchObject({ statusCode: 403 }); // one person is not both
       expect((await query(`SELECT COUNT(*)::int AS n FROM rota_confirmations`)).rows[0].n).toBe(1);
     });
 
@@ -429,8 +431,8 @@ describe("Module 05 / Step 1 — rota data model", () => {
     });
 
     it("two shifts at one practice on a day are one timesheet entry with the hours of both", async () => {
-      const morning = await shift({ end_time: "13:00" });
-      const afternoon = await shift({ start_time: "14:00" });
+      const morning = await shift({ end_time: "13:00", booking_status: "confirmed" });
+      const afternoon = await shift({ start_time: "14:00", booking_status: "confirmed" });
       const entries = async () =>
         (await query(`SELECT expected_hours, actual_hours FROM timesheet_entries`)).rows.map((e: any) => [Number(e.expected_hours), e.actual_hours]);
       for (const path of ["/api/v1/rota/timesheet/my?month=2&year=2027", "/api/timesheets/my/2/2027"]) {
@@ -451,13 +453,17 @@ describe("Module 05 / Step 1 — rota data model", () => {
       }
     });
 
-    it("a clinician's timesheet is filled from the same shifts, on the right day", async () => {
-      await shift({ date: "2027-02-01" });
-      await shift({ date: "2027-02-02", status: "annual_leave" });
+    it("a clinician's timesheet is filled from the confirmed shifts, on the right day (ROT 16)", async () => {
+      await shift({ date: "2027-02-01", booking_status: "confirmed" });
+      await shift({ date: "2027-02-02", status: "annual_leave", booking_status: "confirmed" });
+      const later = await shift({ date: "2027-02-03" }); // provisional
       const r = await auth(request(app).get("/api/v1/rota/timesheet/my?month=2&year=2027"), clinToken);
       expect(r.status).toBe(200);
       const { rows } = await query(`SELECT shift_date, expected_hours FROM timesheet_entries`);
       expect(rows.map((e: any) => [toDateOnly(e.shift_date), Number(e.expected_hours)])).toEqual([["2027-02-01", 8]]);
+      await Shift.findByIdAndUpdate(later.id, { booking_status: "confirmed" });
+      await auth(request(app).get("/api/timesheets/my/2/2027"), clinToken);
+      expect((await query(`SELECT 1 FROM timesheet_entries`)).rows).toHaveLength(2);
     });
   });
 });

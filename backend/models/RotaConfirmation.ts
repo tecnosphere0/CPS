@@ -2,7 +2,7 @@
  * models/RotaConfirmation.ts — Module 05 ROT 03 (§10 pt13)
  *
  * One row per client and month. Both the Workforce VA and the ops manager confirm; the rota is
- * confirmed when both have. Who may confirm is checked by the endpoint, not here.
+ * confirmed when both have, and they are two people. Which role confirms which side is checked by the endpoint.
  *
  * What each of them confirmed is kept with it (`content`, one value for the whole rota), in the records of the
  * application: with another content the rota was changed since, and that person has to confirm again.
@@ -24,7 +24,13 @@ class RotaConfirmation {
   }) {
     const side = data.by === "ops" ? "ops" : "workforce";
     return inTransaction(async () => {
+      // Two confirmations at one moment: the second one has to see who gave the first.
+      await query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`rota-confirmation:${data.client_id}|${data.year}-${data.month}`]);
       const before: any = await this.findOne(data.client_id, data.month, data.year);
+      const other = side === "ops" ? "workforce" : "ops";
+      if (before?.[`${other}_confirmed_at`] && before[`${other}_confirmed_by`] === data.user_id && !this.changedSince(before, other, data.content)) {
+        throw Object.assign(new Error("You gave the other confirmation of this rota. Somebody else has to give this one"), { statusCode: 403 });
+      }
       const changed = this.changedSince(before, side, data.content);
       const { rows } = await query(
         `INSERT INTO rota_confirmations AS rc (client_id, client_type, month, year, ${side}_confirmed_by, ${side}_confirmed_at)

@@ -258,7 +258,7 @@ function ClinicianDetails({ clinician }: { clinician: GapClinician }) {
       <span className="block text-slate-600">{clinicianTypeLabel(clinician.clinicianType)}</span>
       {clinician.worked_here_before && <span className="block text-emerald-800">Has worked here before</span>}
       {!clinician.can_confirm && (
-        <span className="block text-amber-900">Can only be booked as provisional. Missing: {clinician.missing.join(", ")}</span>
+        <span className="block text-amber-900">Can only be booked as provisional. {clinician.missing.length ? `Missing: ${clinician.missing.join(", ")}` : "No document is marked as required before the start"}</span>
       )}
     </>
   );

@@ -346,7 +346,9 @@ export interface MonthClient {
   /** Only for the roles that send. */
   contact_emails?: string[];
   /** Newest first. */
-  sends: { id: string; sent_at: string; sent_by_name: string | null; sent_by_type: "user" | "job"; recipient_emails?: string[]; is_update: boolean }[];
+  sends: { id: string; sent_at: string; sent_by_name: string | null; sent_by_type: "user" | "job"; recipient_emails?: string[]; is_update: boolean;
+    /** Pending while it is being sent; unconfirmed when nobody knows whether the client has it. */
+    delivery_status?: "pending" | "sent" | "unconfirmed" }[];
   /** Null when it is not known what the client was sent. */
   changed_since_send: boolean | null;
   can_edit: boolean;
@@ -373,6 +375,24 @@ export const useConfirmRota = (options: any = {}): UseMutationResult<any, Error,
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data) => rotaService.confirmRota(data).then((r: any) => r.data),
+    onSuccess: (...args: any[]) => {
+      qc.invalidateQueries({ queryKey: ["rota"] });
+      options.onSuccess?.(...args);
+    },
+    onError: options.onError,
+  });
+};
+
+export interface ConfirmShiftsResult {
+  confirmed: number;
+  not_confirmed: { shift_id: string; date: string; clinician_id: string; clinician_name: string | null; practice_name: string | null; reason: string }[];
+}
+
+/** Confirms the provisional shifts of a client's month; each one is checked as when it is confirmed by itself. */
+export const useConfirmClientShifts = (options: any = {}): UseMutationResult<{ message?: string; data: ConfirmShiftsResult }, Error, { client_id: string; month: number; year: number }> => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (data) => rotaService.confirmClientShifts(data).then((r: any) => r.data),
     onSuccess: (...args: any[]) => {
       qc.invalidateQueries({ queryKey: ["rota"] });
       options.onSuccess?.(...args);

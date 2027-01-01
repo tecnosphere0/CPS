@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { confirmSides, confirmationOf, describeSendReply, describeSendResult, monthState, sendDateText, serverMessage } from "./rotaMessages";
+import { confirmSides, confirmationOf, describeNotConfirmed, describeSendReply, describeSendResult, monthState, sendDateText, serverMessage } from "./rotaMessages";
 
 describe("describeSendResult", () => {
   it("names who got the email and why the others did not", () => {
@@ -17,6 +17,23 @@ describe("describeSendResult", () => {
     expect(describeSendResult({ sent: [], skipped: [{ client_name: "South PCN", reason: "no_contacts" }] }).title).toBe("No rota was emailed.");
     expect(describeSendResult({ sent: [], skipped: [] }).title).toMatch(/^No rota was emailed/);
     expect(describeSendResult(undefined).title).toMatch(/^No rota was emailed/);
+  });
+});
+
+describe("describeNotConfirmed", () => {
+  const shift = (date: string, over = {}) => ({ shift_id: date, date, clinician_id: "c1", clinician_name: "Ann Lee", practice_name: "Mill Practice", reason: "Missing pre-start documents: DBS", ...over });
+
+  it("gives one line for each clinician and reason", () => {
+    const lines = describeNotConfirmed([shift("2027-03-01"), shift("2027-03-02"), shift("2027-03-03", { reason: "Restricted at this practice" }), shift("2027-03-01", { clinician_id: "c2", clinician_name: null })]);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatch(/^Ann Lee \(.+, .+\): Missing pre-start documents: DBS$/);
+    expect(lines[1]).toMatch(/^Ann Lee \(.+\): Restricted at this practice$/);
+    expect(lines[2]).toMatch(/^A clinician \(/);
+  });
+
+  it("counts the shifts instead of listing more than three dates", () => {
+    expect(describeNotConfirmed(["01", "02", "03", "04"].map((d) => shift(`2027-03-${d}`)))).toEqual(["Ann Lee (4 shifts): Missing pre-start documents: DBS"]);
+    expect(describeNotConfirmed([])).toEqual([]);
   });
 });
 

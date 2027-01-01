@@ -46,10 +46,12 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     await w.prisma.$disconnect();
   });
 
+  /** A confirmed booking: clients are sent nothing else. */
+  const shift = (over: any = {}) => w.shift({ booking_status: "confirmed", ...over });
   const confirm = (role: any, client_id = w.ids.ownPcn, over: any = {}) => w.as(role).post("/rota/confirmations", { client_id, ...FEB, ...over });
   /** Both people confirmed, on a day before the send day. */
   const confirmBoth = async (client_id = w.ids.ownPcn, on = "2027-01-10T10:00:00Z") => {
-    for (const by of ["ops", "workforce"]) await confirm("super_admin", client_id, { by });
+    for (const [role, by] of [["super_admin", "ops"], ["workforce", "workforce"]]) expect((await confirm(role, client_id, { by })).status).toBe(200);
     await w.query(`UPDATE rota_confirmations SET ops_confirmed_at = $2, workforce_confirmed_at = $2 WHERE client_id = $1`, [client_id, on]);
   };
   const setSendDay = (send_day: number | null) => RotaSettings.save({ send_day, changed_on: "2026-12-01" });
@@ -62,7 +64,7 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
 
   describe("the job of the send day", () => {
     it("a rota only the Workforce VA confirmed is not sent; both people are alerted, once", async () => {
-      await w.shift();
+      await shift();
       await setSendDay(20);
       await confirm("workforce");
       expect(await sendDueRotas(SEND_DAY)).toMatchObject({ due: true, sent: 0, not_confirmed: 1 });
@@ -75,9 +77,9 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     });
 
     it("a rota both confirmed is sent once, to the contacts, with a PDF, and recorded", async () => {
-      await w.shift();
-      await w.shift({ date: "2027-02-02", status: "sick" });
-      await w.shift({ practice_id: w.ids.other, date: "2027-02-03" });
+      await shift();
+      await shift({ date: "2027-02-02", status: "sick" });
+      await shift({ practice_id: w.ids.other, date: "2027-02-03" });
       await setSendDay(20);
       await confirmBoth();
       expect(await sendDueRotas(at("2027-01-19T10:00:00Z"))).toMatchObject({ due: false, sent: 0 });
@@ -103,8 +105,8 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     });
 
     it("one confirmed after the send day is not sent by itself; one the mail server refused is, on the next run", async () => {
-      await w.shift();
-      await w.shift({ practice_id: w.ids.other });
+      await shift();
+      await shift({ practice_id: w.ids.other });
       await setSendDay(20);
       await confirmBoth(w.ids.ownPcn, "2027-01-21T09:00:00Z");
       await confirmBoth(w.ids.otherPcn);
@@ -119,7 +121,7 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
 
     it("a rota that was changed after it was confirmed waits for both people to confirm it again", async () => {
       expect((await confirm("workforce")).status).toBe(409); // nothing to confirm yet
-      const { id } = await w.shift();
+      const { id } = await shift();
       await setSendDay(20);
       await confirmBoth();
       await w.as("ops_manager").patch(`/rota/shift/${id}`, { start_time: "10:00" });
@@ -136,7 +138,7 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     });
 
     it("a rota that keeps failing is alerted once and tried until the first days of its month", async () => {
-      await w.shift();
+      await shift();
       await setSendDay(28);
       await confirmBoth();
       sendMail.mockRejectedValue(new Error("refused"));
@@ -150,8 +152,8 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     });
 
     it("a practice that joins a PCN is on the PCN's rota from then on, which has to be confirmed as it is now", async () => {
-      await w.shift();
-      await w.shift({ practice_id: w.ids.direct, clinician_id: w.ids.bob });
+      await shift();
+      await shift({ practice_id: w.ids.direct, clinician_id: w.ids.bob });
       await setSendDay(20);
       await confirmBoth();
       await confirmBoth(w.ids.direct);
@@ -166,14 +168,14 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
 
     it("records who received it when the server refuses an address, and does not send twice when it never answers", async () => {
       await w.query(`UPDATE app_records SET data = data || '{"contacts":[{"email":"lead@own.test"},{"email":"gone@own.test"}]}' WHERE id = $1`, [w.ids.ownPcn]);
-      await w.shift();
+      await shift();
       await confirmBoth();
       sendMail.mockResolvedValueOnce({ messageId: "1", rejected: ["gone@own.test"] } as any);
       expect((await send()).body).toMatchObject({ message: expect.stringContaining("but not to gone@own.test"), data: { recipient_emails: ["lead@own.test"], rejected_emails: ["gone@own.test"] } });
       expect((await history())[0].notes).toContain("to lead@own.test. Not delivered to gone@own.test");
       expect(await w.events("rota_not_sent")).toHaveLength(2);
 
-      await w.shift({ practice_id: w.ids.other });
+      await shift({ practice_id: w.ids.other });
       await confirmBoth(w.ids.otherPcn);
       await setSendDay(20);
       sendMail.mockRejectedValueOnce(Object.assign(new Error("Timeout"), { code: "ETIMEDOUT" }));
@@ -183,7 +185,7 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     });
 
     it("without a send day nothing is sent, and one that had passed when it was set starts the month after", async () => {
-      await w.shift();
+      await shift();
       await confirmBoth();
       expect(await sendDueRotas(SEND_DAY)).toMatchObject({ send_date: null, sent: 0 });
       expect(sendDateOf(2, 2027, { send_day: 20, changed_on: "2027-01-21" })).toBeNull();
@@ -202,8 +204,8 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
 
   describe("sending by hand", () => {
     it("a change after the send is shown but not sent; sending again marks the rota as updated", async () => {
-      const { id } = await w.shift();
-      await w.shift({ date: "2027-02-08" });
+      const { id } = await shift();
+      await shift({ date: "2027-02-08" });
       await confirmBoth();
       expect((await send()).body.data).toMatchObject({ is_update: false, recipient_emails: ["lead@own.test"] });
       expect((await status()).own).toMatchObject({ changed_since_send: false, is_confirmed: true, shifts: 2 });
@@ -226,7 +228,7 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     });
 
     it("two first sends at one moment are one email; an emptied month can be sent again; the record of a change can not be deleted", async () => {
-      const { id } = await w.shift();
+      const { id } = await shift();
       await confirmBoth();
       expect((await Promise.all([send(), send()])).map((r) => r.status).sort()).toEqual([200, 409]);
       expect(sendMail).toHaveBeenCalledTimes(1);
@@ -244,7 +246,7 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
     });
 
     it("is refused until both confirmed, and for a client without contacts; a failed email records nothing", async () => {
-      await w.shift();
+      await shift();
       expect((await send()).status).toBe(409);
       await confirmBoth();
       sendMail.mockRejectedValueOnce(new Error("refused"));
@@ -254,7 +256,7 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
       expect(await history()).toHaveLength(0);
       expect((await status()).own.sends).toEqual([]);
 
-      await w.shift({ practice_id: w.ids.direct });
+      await shift({ practice_id: w.ids.direct });
       await confirmBoth(w.ids.direct);
       expect((await w.as("super_admin").post(`/rota/send/${w.ids.direct}`, FEB)).status).toBe(409);
       delete process.env.EMAIL_HOST;
@@ -265,9 +267,9 @@ describe("Module 05 / Step 5 — confirmation and sending", () => {
 
   describe("month status and settings", () => {
     it("shows the addresses only to who may send this client's rota", async () => {
-      await w.shift();
-      await w.shift({ practice_id: w.ids.other });
-      await w.shift({ practice_id: w.ids.direct });
+      await shift();
+      await shift({ practice_id: w.ids.other });
+      await shift({ practice_id: w.ids.direct });
       const own = await status("ops_manager");
       expect(own.clients.map((c: any) => [c.client_name, c.can_edit, c.has_contacts, c.contact_emails])).toEqual([
         ["Direct Surgery", false, false, undefined], ["Other PCN", false, true, undefined], ["Own PCN", true, true, ["lead@own.test"]],

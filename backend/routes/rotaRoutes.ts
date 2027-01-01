@@ -17,7 +17,7 @@ import {
   rotaMonthQuerySchema, myRotaQuerySchema, rotaGapsQuerySchema, coverRequestsQuerySchema, rotaRecordsQuerySchema,
   dailyBreakdownQuerySchema, generateRotaSchema, bulkRotaSchema, createShiftSchema, updateShiftSchema, bookCoverSchema,
   gapIdParamSchema, gapCliniciansQuerySchema, coverDashboardQuerySchema, rotaSettingsSchema, confirmedShiftsQuerySchema,
-  confirmRotaSchema, sendRotaSchema, sendRotaToClientSchema, updateTimesheetEntrySchema, rejectTimesheetSchema,
+  confirmRotaSchema, confirmShiftsSchema, sendRotaSchema, sendRotaToClientSchema, updateTimesheetEntrySchema, rejectTimesheetSchema,
   checkRestrictedQuerySchema, checkComplianceQuerySchema,
 } from "../lib/validation.js";
 import { ROTA_ROLES } from "../config/rotaConfig.js";
@@ -55,7 +55,7 @@ import {
   seedShiftsFromJson,
 } from "../controllers/rotaController.js";
 import {
-  confirmRota, getConfirmedShifts, getDailyBreakdown, getMonthStatus, getRotaClinicians, getRotaConfirmations, getRotaPractices, getRotaSends,
+  confirmClientShifts, confirmRota, getConfirmedShifts, getDailyBreakdown, getMonthStatus, getRotaClinicians, getRotaConfirmations, getRotaPractices, getRotaSends,
   getRotaSettings, monthlySendCron, saveRotaSettings, sendRotaToClient, sendRotaToClients,
 } from "../controllers/rotaMonthController.js";
 import { gapDetectionCron, getCoverDashboard, getCoverTracker, getGapClinicians, getGapTracker } from "../controllers/rotaGapController.js";
@@ -605,7 +605,7 @@ router.get("/sends", ...viewer, validateQuery(rotaRecordsQuerySchema), getRotaSe
  */
 router.get(
   "/checks/restricted",
-  ...viewer,
+  ...editor, // the reply has the reason of the restriction: only for who makes bookings
   validateQuery(checkRestrictedQuerySchema),
   checkRestrictedClinicianEntry
 );
@@ -1082,6 +1082,40 @@ router.post("/cover", ...editor, validateBody(bookCoverSchema), assignCover);
  *         description: Client not found
  */
 router.post("/confirmations", ...confirmer, validateBody(confirmRotaSchema), confirmRota);
+
+/**
+ * @swagger
+ * /api/v1/rota/confirm-shifts:
+ *   post:
+ *     tags:
+ *       - Rota
+ *     summary: Confirm the provisional shifts of a client's month
+ *     description: Each shift goes through the checks of a single confirmation. The ones that fail stay provisional.
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [client_id, month, year]
+ *             properties:
+ *               client_id:
+ *                 type: string
+ *               month:
+ *                 type: integer
+ *               year:
+ *                 type: integer
+ *     responses:
+ *       200:
+ *         description: How many were confirmed, and not_confirmed with the reason of each other shift
+ *       403:
+ *         description: Insufficient permissions or not an own client
+ *       404:
+ *         description: Client not found
+ */
+router.post("/confirm-shifts", ...confirmer, validateBody(confirmShiftsSchema), confirmClientShifts);
 
 /**
  * @swagger

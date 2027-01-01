@@ -16,7 +16,8 @@ import { cronHandler } from "../lib/cronHandler.js";
 import { addMonths, londonToday } from "../lib/dateOnly.js";
 import { dailyBreakdown } from "../lib/dailyBreakdown.js";
 import { editableClients, editablePractices, findRotaClient, refuseClient, rotaClientsById, userIdOf, userNames } from "../lib/rotaAccess.js";
-import { bookingsOf, confirmationState, contentOf, rotaClientsOfMonth, sendClientRota, sendDateOf, sendDueRotas, sendMonth } from "../lib/rotaSending.js";
+import { confirmBookings } from "../lib/confirmBookings.js";
+import { bookingsOf, confirmationState, confirmedOnly, contentOf, rotaClientsOfMonth, sendClientRota, sendDateOf, sendDueRotas, sendMonth } from "../lib/rotaSending.js";
 import { logAudit } from "../middleware/auditLogger.js";
 import Clinician from "../models/Clinician.js";
 import Practice from "../models/Practice.js";
@@ -26,7 +27,8 @@ import RotaSettings from "../models/RotaSettings.js";
 
 /**
  * POST /api/v1/rota/confirmations — §10 pt13. An ops manager confirms as "ops" and the Workforce VA as
- * "workforce". A super_admin can do everything (pt12), so they say which of the two they confirm for.
+ * "workforce". A super_admin can do everything (pt12), so they say which of the two they confirm for; the other one
+ * has to come from somebody else. What is confirmed is what the client is sent: the confirmed bookings.
  */
 export const confirmRota = replyHandler(async (req: Request, res: Response) => {
   const { client_id, month, year, by } = req.body;
@@ -39,8 +41,9 @@ export const confirmRota = replyHandler(async (req: Request, res: Response) => {
   if (!client) return fail(res, 404, "Client not found");
   if (await refuseClient(req, res, client)) return;
 
-  const shifts = await bookingsOf(client.id, month, year);
-  if (shifts.length === 0) return fail(res, 409, "There are no shifts in this month to confirm");
+  const bookings = await bookingsOf(client.id, month, year), shifts = confirmedOnly(bookings);
+  if (bookings.length === 0) return fail(res, 409, "There are no shifts in this month to confirm");
+  if (shifts.length === 0) return fail(res, 409, "All shifts of this month are still provisional. Confirm the shifts first: the client is only sent confirmed ones");
   const content = contentOf(shifts);
   const before = await RotaConfirmation.findOne(client.id, month, year);
   const saved: any = await RotaConfirmation.confirm({
@@ -52,7 +55,23 @@ export const confirmRota = replyHandler(async (req: Request, res: Response) => {
     detail: `Rota of ${client.name} for ${month}/${year} confirmed (${side})`,
     before, after,
   });
-  return ok(res, after, after.is_confirmed ? "Rota confirmed" : "Confirmation saved: the other confirmation is still needed");
+  const left = bookings.length - shifts.length;
+  return ok(res, { ...after, provisional_shifts: left }, (after.is_confirmed ? "Rota confirmed" : "Confirmation saved: the other confirmation is still needed")
+    + (left ? `. ${left} provisional shift${left === 1 ? " is" : "s are"} not part of it` : ""));
+});
+
+/**
+ * POST /api/v1/rota/confirm-shifts — ROT 03 / ROT 06: confirms every provisional booking of a client's month that
+ * passes the checks of a single one, and says which did not and why.
+ */
+export const confirmClientShifts = replyHandler(async (req: Request, res: Response) => {
+  const { client_id, month, year } = req.body;
+  const client = await findRotaClient(client_id);
+  if (!client) return fail(res, 404, "Client not found");
+  if (await refuseClient(req, res, client)) return;
+  const result = await confirmBookings(req, client, month, year);
+  const left = result.not_confirmed.length;
+  return ok(res, result, `${result.confirmed} shift${result.confirmed === 1 ? "" : "s"} confirmed${left ? `, ${left} could not be confirmed` : ""}`);
 });
 
 /**
@@ -88,7 +107,7 @@ export const getMonthStatus = replyHandler(async (req: Request, res: Response) =
   const clients = ids.map((id) => {
     const shifts = booked.get(id) || [], c = confirmations.get(id), record = records.get(id), sent = sends.get(id) || [];
     const showsAddresses = maySend && own.has(id);
-    const was = sent[0] && contentBySend.get(sent[0].id), is = contentOf(shifts);
+    const was = sent[0] && contentBySend.get(sent[0].id), is = contentOf(confirmedOnly(shifts));
     return {
       client_id: id, client_type: types.get(id), client_name: record?.name || c?.client_name || sent[0]?.client_name || "Client",
       shifts: shifts.length, provisional_shifts: shifts.filter((s) => s.booking_status !== "confirmed").length,
@@ -99,7 +118,7 @@ export const getMonthStatus = replyHandler(async (req: Request, res: Response) =
       has_contacts: Boolean(record?.contactEmails.length),
       ...(showsAddresses && { contact_emails: record?.contactEmails || [] }),
       sends: sent.map((s) => ({
-        id: s.id, sent_at: s.sent_at, sent_by_name: s.sent_by_name ?? null, sent_by_type: s.sent_by_type, is_update: s.is_update,
+        id: s.id, sent_at: s.sent_at, sent_by_name: s.sent_by_name ?? null, sent_by_type: s.sent_by_type, is_update: s.is_update, delivery_status: s.delivery_status,
         ...(showsAddresses && { recipient_emails: s.recipient_emails }),
       })),
       changed_since_send: sent.length > 0 && !was ? null : Boolean(was) && was !== is, // null: not known

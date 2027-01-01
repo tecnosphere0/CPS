@@ -23,6 +23,8 @@ const NOTIFICATION_LABELS: Record<string, string> = {
   hubspot_sync_failure:       "HubSpot sync failure",
   rota_gap:                   "Rota gap",
   cover_unfilled:             "Cover unfilled",
+  cover_email_not_set_up:     "Cover emails not set up",
+  leave_cover_stands:         "Leave withdrawn, cover still booked",
   restricted_booking_attempt: "Restricted booking attempt",
   rota_not_confirmed:         "Rota not confirmed",
   rota_not_sent:              "Rota not sent",

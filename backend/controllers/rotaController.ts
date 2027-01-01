@@ -17,7 +17,7 @@ import {
 } from "../lib/clinicianLink.js";
 import { coverCoding } from "../lib/rotaPracticeEnrich.js";
 import { inTransaction, query } from "../config/db.js";
-import { isBooking, lockBookings, refuseConfirming, refuseRestricted, savedMessage, saveWhenFree } from "../lib/bookingRules.js";
+import { isBooking, lockBookings, preStartProblem, refuseConfirming, refuseRestricted, savedMessage, saveWhenFree } from "../lib/bookingRules.js";
 import { preStartComplete } from "../lib/clinicianCompliance.js";
 import { restrictionAtPractice } from "../lib/clinicianRestriction.js";
 import { bankHolidaysOf } from "../lib/bankHolidays.js";
@@ -139,8 +139,9 @@ export const checkRestrictedClinicianEntry = async (req: Request, res: Response,
 /** GET /api/v1/rota/checks/compliance — the pre-start checklist of the catalogue, which a confirmed booking needs. */
 export const checkMandatoryComplianceEntry = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { complete, required, missing } = await preStartComplete(String(req.query.clinicianId));
-    return ok(res, { passed: complete, required, missing }, "Pre-start checklist");
+    const checklist = await preStartComplete(String(req.query.clinicianId));
+    const { complete, required, missing } = checklist;
+    return ok(res, { passed: complete, required, missing, problem: complete ? null : preStartProblem(checklist) }, "Pre-start checklist");
   } catch (err: any) {
     next(err);
   }
@@ -988,10 +989,8 @@ const ensureTimesheetEntries = async (timesheet: any, month: any, year: any) => 
 
   const clinicianId = normalizeClinicianId(timesheet.clinician_id) as string;
   const shifts = await fetchRotaShifts({ month, year, clinicianId });
-  const working = shifts.filter((s: any) => {
-    const st = String(s.shift_type || s.status || "").toLowerCase();
-    return st === "working" || st === "cover";
-  });
+  // ROT 16 — filled in from confirmed shifts only, the same ones as GET /rota/confirmed-shifts gives.
+  const working = shifts.filter((s: any) => isBooking(String(s.shift_type || s.status || "").toLowerCase()) && s.booking_status === "confirmed");
 
   for (const day of sumShiftsPerDay(working)) {
     await query(
@@ -1217,7 +1216,7 @@ export const upsertTimesheetEntryForShift = async (req: Request, res: Response, 
 
     // Timesheet entries are per practice and day until Module 09, so two shifts there share one.
     const sameDay = (await Shift.find({ clinician_id: s.clinician_id, practice_id: s.practice_id, date: dateStr }))
-      .filter((other: any) => ["working", "cover"].includes(other.status) || other.id === s.id);
+      .filter((other: any) => (isBooking(other.status) && other.booking_status === "confirmed") || other.id === s.id);
     const [day] = sumShiftsPerDay(sameDay);
 
     const existingEntry = await query(

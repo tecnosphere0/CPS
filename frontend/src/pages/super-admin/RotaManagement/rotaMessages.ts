@@ -1,5 +1,5 @@
 /** Words for the replies of the rota API and for the state of a client's month. */
-import type { MonthClient, MonthStatus } from "../../../hooks/useRota";
+import type { ConfirmShiftsResult, MonthClient, MonthStatus } from "../../../hooks/useRota";
 import { formatDate } from "./rotaDates";
 
 /** The server says why it refused something. */
@@ -18,7 +18,7 @@ export interface SendAllResult {
 const SKIP_REASONS: Record<string, string> = {
   not_confirmed: "not confirmed by both people yet, or changed after that",
   no_contacts: "no contact with an email address",
-  no_shifts: "no shifts in this month",
+  no_shifts: "no confirmed shifts in this month",
   failed: "the email could not be sent",
   unconfirmed: "the mail server did not confirm the email: ask the client before you send it again",
 };
@@ -58,6 +58,18 @@ export function sendDateText({ send_date, send_day }: Pick<MonthStatus, "send_da
 }
 
 /* ── Confirming ──────────────────────────────────────────────────────── */
+
+/** The shifts that stay provisional, as one line for each clinician and reason. */
+export function describeNotConfirmed(list: ConfirmShiftsResult["not_confirmed"]): string[] {
+  const groups = new Map<string, { who: string; reason: string; dates: string[] }>();
+  for (const { clinician_id, clinician_name, date, reason } of list) {
+    const key = `${clinician_id}|${reason}`;
+    const group = groups.get(key) ?? { who: clinician_name || "A clinician", reason, dates: [] };
+    group.dates.push(formatDate(date));
+    groups.set(key, group);
+  }
+  return [...groups.values()].map(({ who, reason, dates }) => `${who} (${dates.length > 3 ? plural(dates.length, "shift") : dates.join(", ")}): ${reason}`);
+}
 
 export type ConfirmSide = "ops" | "workforce";
 

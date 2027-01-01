@@ -178,7 +178,7 @@ describe("Module 05 / Step 3 — booking rules and generation", () => {
       expect((await rota()).map((s) => s.status)).toEqual(["annual_leave"]);
     });
 
-    it("makes no shifts on bank holidays, and refuses a year that is not in the calendar", async () => {
+    it("makes no shifts on bank holidays, also in a year after the published list", async () => {
       await pattern();
       await pattern({ day: 5, clinician: bob });
       const r = await generate(3); // Good Friday 26 March, Easter Monday 29 March
@@ -187,7 +187,9 @@ describe("Module 05 / Step 3 — booking rules and generation", () => {
       expect(dates).toHaveLength(7);
       expect(dates).not.toEqual(expect.arrayContaining(["2027-03-26"]));
       expect(dates).not.toEqual(expect.arrayContaining(["2027-03-29"]));
-      expect((await generate(1, 2035)).status).toBe(409);
+      await query(`TRUNCATE shifts CASCADE`);
+      expect((await generate(1, 2029)).body.data.skipped_by_reason.bank_holiday).toBe(1); // Monday 1 January 2029
+      expect((await rota()).filter((s) => s.clinician_id === ann).map((s) => s.date)).toEqual(["2029-01-08", "2029-01-15", "2029-01-22", "2029-01-29"]);
       expect([...bankHolidaysOf(2026).keys()]).toContain("2026-12-28");
     });
 
@@ -343,7 +345,8 @@ describe("Module 05 / Step 3 — booking rules and generation", () => {
 
     it("reads the catalogue: the clinician's type, documents that expired or wait for approval", async () => {
       await document({ applicableTo: ["Technician"] });
-      expect((await create({ booking_status: "confirmed" })).status).toBe(201); // Ann is a pharmacist
+      const other = await create({ booking_status: "confirmed" }); // Ann is a pharmacist: nothing is required of her
+      expect([other.status, other.body.message]).toEqual([409, expect.stringContaining("marks no document as required")]);
       const doc = await document({ name: `${DOC} 2`, applicableTo: ["Pharmacist"] });
       const check = async () => (await as("super_admin").get(`/api/v1/rota/checks/compliance?clinicianId=${ann}`)).body.data;
       expect(await check()).toMatchObject({ passed: false, missing: [`${DOC} 2`] });
@@ -362,8 +365,21 @@ describe("Module 05 / Step 3 — booking rules and generation", () => {
       expect((await patch(id, { clinician_id: bob })).body.data.booking_status).toBe("provisional");
     });
 
-    it("while the catalogue marks nothing, a booking can be confirmed", async () => {
-      expect((await create({ booking_status: "confirmed" })).body.data.booking_status).toBe("confirmed");
+    it("while the catalogue marks nothing, no booking can be confirmed, in any way, and the reason is said", async () => {
+      // A document as the catalogue screen makes it: in use, but not marked as required before the start.
+      await as("super_admin").post("/api/compliance-docs", { name: DOC, mandatory: true, active: true });
+      await approve("x");
+      const why = expect.stringContaining("marks no document as required");
+      const confirmed = { booking_status: "confirmed" };
+      const saved = await create();
+      expect([saved.status, saved.body.message]).toEqual([201, why]);
+      const open = await gap({ date: "2027-02-02" });
+      for (const r of [await patch(saved.body.data.id, confirmed), await create({ ...confirmed, date: "2027-02-03" }), await bulk({ ...confirmed, date_from: "2027-02-08", date_to: "2027-02-08" }), await cover(open.id, confirmed)]) {
+        expect([r.status, r.body.message]).toEqual([409, why]);
+      }
+      const check = (await as("super_admin").get(`/api/v1/rota/checks/compliance?clinicianId=${ann}`)).body.data;
+      expect(check).toMatchObject({ passed: false, missing: [], problem: why });
+      expect((await query(`SELECT COUNT(*)::int AS n FROM shifts WHERE booking_status = 'confirmed'`)).rows[0].n).toBe(0);
     });
   });
 

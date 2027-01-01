@@ -138,10 +138,13 @@ describe("Module 05 / Step 2 — rota API", () => {
       for (const path of [
         "/rota?month=2&year=2027", `/rota/shift/${id}`, "/rota/confirmations", "/rota/sends", "/rota/practices", "/rota/clinicians",
         "/rota/month-status?month=2&year=2027", "/rota/settings",
-        `/rota/checks/restricted?clinicianId=${clinicianId}&practiceId=${own}`, `/rota/checks/compliance?clinicianId=${clinicianId}`,
+        `/rota/checks/compliance?clinicianId=${clinicianId}`,
       ]) {
         expect([path, await allowed((r) => as(r).get(path))]).toEqual([path, viewers]);
       }
+      // Who is restricted where, and why, is for the people who book.
+      const restricted = `/rota/checks/restricted?clinicianId=${clinicianId}&practiceId=${own}`;
+      expect(await allowed((r) => as(r).get(restricted))).toEqual(editors);
       // ROT 08 to ROT 10: the gap and cover screens are not for finance.
       for (const path of ["/rota/gaps", "/rota/cover-requests", "/rota/cover-dashboard", "/cover/open"]) {
         expect([path, await allowed((r) => as(r).get(path))]).toEqual([path, viewers.filter((r) => r !== "finance")]);
@@ -319,7 +322,7 @@ describe("Module 05 / Step 2 — rota API", () => {
     });
 
     it("a rota goes to the client's contacts, once both people have confirmed it", async () => {
-      await shift();
+      await shift({ booking_status: "confirmed" });
       await shift({ date: "2027-02-02", status: "sick" });
       await shift({ practice_id: other });
       const send = (body: any = {}, r: Role = "ops_manager") =>
@@ -352,10 +355,12 @@ describe("Module 05 / Step 2 — rota API", () => {
     beforeAll(() => { body.client_id = ownPcn; });
 
     it("each role confirms its own side; a super_admin says which", async () => {
-      await shift();
+      await shift({ booking_status: "confirmed" });
       expect((await as("workforce").post("/rota/confirmations", { ...body, by: "ops" })).status).toBe(403);
       expect((await as("super_admin").post("/rota/confirmations", body)).status).toBe(400);
       expect((await as("super_admin").post("/rota/confirmations", { ...body, by: "ops" })).body.data.ops_confirmed_by).toBe(userId.super_admin);
+      const both = await as("super_admin").post("/rota/confirmations", { ...body, by: "workforce" });
+      expect([both.status, both.body.message]).toEqual([403, "You gave the other confirmation of this rota. Somebody else has to give this one"]);
       await as("workforce").post("/rota/confirmations", body);
       const [entry] = await audit("CONFIRM_ROTA");
       expect(entry.before.is_confirmed).toBe(false);
@@ -365,7 +370,7 @@ describe("Module 05 / Step 2 — rota API", () => {
     });
 
     it("a practice in a PCN has no rota of its own, and an unknown client is not found", async () => {
-      await shift({ practice_id: unassigned });
+      await shift({ practice_id: unassigned, booking_status: "confirmed" });
       expect((await as("workforce").post("/rota/confirmations", { ...body, client_id: own })).body)
         .toEqual({ success: false, data: null, message: "This practice is in a PCN: use the PCN's rota" });
       expect((await as("workforce").post("/rota/confirmations", { ...body, client_id: own })).status).toBe(400);
@@ -374,11 +379,11 @@ describe("Module 05 / Step 2 — rota API", () => {
     });
 
     it("sending the month reaches only confirmed clients with contacts, once, and for an ops manager their own", async () => {
-      await shift();
-      await shift({ practice_id: other });
+      await shift({ booking_status: "confirmed" });
+      await shift({ practice_id: other, booking_status: "confirmed" });
       const sendAll = async (r: Role) => (await as(r).post("/rota/send-to-clients", { month: 2, year: 2027 })).body.data;
       expect(await sendAll("super_admin")).toMatchObject({ sent: [], skipped: [{ reason: "not_confirmed" }, { reason: "not_confirmed" }] });
-      for (const client_id of [ownPcn, otherPcn]) for (const by of ["ops", "workforce"]) await as("super_admin").post("/rota/confirmations", { ...body, client_id, by });
+      for (const client_id of [ownPcn, otherPcn]) for (const [r, by] of [["super_admin", "ops"], ["workforce", "workforce"]] as const) await as(r).post("/rota/confirmations", { ...body, client_id, by });
       expect(await sendAll("ops_manager")).toMatchObject({ sent: [{ client_name: "Own PCN", recipients: 1 }], skipped: [] });
       expect(await sendAll("super_admin")).toMatchObject({ sent: [], skipped: [{ client_name: "Other PCN", reason: "no_contacts" }] });
       expect(sendMail).toHaveBeenCalledTimes(1);
@@ -389,7 +394,7 @@ describe("Module 05 / Step 2 — rota API", () => {
         title: "C", clientType: "Practice", client: own, contractType: "Direct", status: "active", startDate: "2026-06-01",
         responsibleOpsManager: userId.super_admin, isActive: true,
       });
-      const id = (await shift()).id;
+      const id = (await shift({ booking_status: "confirmed" })).id;
       const ops = as("ops_manager");
       const edit = await ops.patch(`/rota/shift/${id}`, { hourly_rate: 1 });
       await as("workforce").post("/rota/confirmations", body);

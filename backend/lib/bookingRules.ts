@@ -35,19 +35,25 @@ export async function refuseRestricted(req: Request, slot: Slot): Promise<Refusa
   return { status: 403, message: `This clinician cannot be booked here. ${reason}`, data: { reason, level } };
 }
 
+/** What is wrong with a pre-start checklist that is not complete. */
+export const preStartProblem = ({ required, missing }: { required: string[]; missing: string[] }): string => required.length
+  ? `Missing pre-start documents: ${missing.join(", ")}`
+  : "The compliance catalogue marks no document as required before the start for this clinician, so the pre-start checklist cannot be checked";
+
 /** ROT 06 — a booking is only confirmed with a complete pre-start checklist. It can be saved as provisional. */
 export async function refuseConfirming(req: Request, slot: Slot): Promise<Refusal | null> {
-  const { complete, missing } = await preStartComplete(slot.clinician_id);
-  if (complete) return null;
-  await logBlockedBooking(req, "COMPLIANCE", `Missing pre-start documents: ${missing.join(", ")}`, { ...slotOf(slot), missing });
-  return { status: 409, message: `This booking cannot be confirmed. Missing pre-start documents: ${missing.join(", ")}`, data: { missing } };
+  const checklist = await preStartComplete(slot.clinician_id);
+  if (checklist.complete) return null;
+  const problem = preStartProblem(checklist), { missing } = checklist;
+  await logBlockedBooking(req, "COMPLIANCE", problem, { ...slotOf(slot), missing });
+  return { status: 409, message: `This booking cannot be confirmed. ${problem}`, data: { missing } };
 }
 
 /** What the reply to a saved booking says: provisional, and why it could not be confirmed yet. */
 export async function savedMessage(saved: string, shift: { clinician_id?: string | null; status: string; booking_status: string }) {
   if (!shift.clinician_id || !isBooking(shift.status) || shift.booking_status === "confirmed") return saved;
-  const { missing } = await preStartComplete(shift.clinician_id);
-  return missing.length ? `${saved} as provisional. Missing pre-start documents: ${missing.join(", ")}` : saved;
+  const checklist = await preStartComplete(shift.clinician_id);
+  return checklist.complete ? saved : `${saved} as provisional. ${preStartProblem(checklist)}`;
 }
 
 const minutes = (t: string | null | undefined, otherwise: string) => String(t || otherwise).slice(0, 5);

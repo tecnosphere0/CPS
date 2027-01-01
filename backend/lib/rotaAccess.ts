@@ -92,9 +92,9 @@ export async function findRotaClient(id: string): Promise<RotaClient | null> {
   return { id, type: pcn ? "PCN" : "Practice", name: record.name || "", contactEmails: contactEmailsOf(record) };
 }
 
-/** Each address once: a person can be a contact and a decision maker. */
+/** §10 pt14 — the rota goes to the client's contacts: not to its decision makers or finance contacts. Each address once. */
 const contactEmailsOf = (record: any): string[] => {
-  const contacts = ["contacts", "decisionMakers", "financeContacts"].flatMap((list) => (Array.isArray(record[list]) ? record[list] : []));
+  const contacts: any[] = Array.isArray(record.contacts) ? record.contacts : [];
   return [...new Set(contacts.map((c: any) => String(c?.email || "").trim().toLowerCase()).filter(Boolean))];
 };
 

@@ -4,13 +4,13 @@ import { toast } from "sonner";
 import { useAuth } from "../../../context/AuthContext";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { canConfirmRota, canSendRota, canSetSendDate } from "../../../config/rotaRoleVisibility";
-import { MonthClient, MonthStatus, useConfirmRota, useMonthStatus, useRotaSettings, useSaveRotaSettings } from "../../../hooks/useRota";
+import { MonthClient, MonthStatus, useConfirmClientShifts, useConfirmRota, useMonthStatus, useRotaSettings, useSaveRotaSettings } from "../../../hooks/useRota";
 import { Badge } from "../../../components/ui/Badge";
 import { Button } from "../../../components/ui/Button";
 import { NativeSelect } from "../../../components/ui/select";
 import SendRotaModal from "./SendRotaModal";
 import { formatMoment, formatMonth, ukToday } from "./rotaDates";
-import { ConfirmSide, MonthState, confirmSides, confirmationOf, monthState, plural, sendDateText, serverMessage } from "./rotaMessages";
+import { ConfirmSide, MonthState, confirmSides, confirmationOf, describeNotConfirmed, monthState, plural, sendDateText, serverMessage } from "./rotaMessages";
 import { FOCUS_RING, RotaEmpty, RotaError, RotaLoading } from "./rotaStates";
 
 const STATE_BADGE: Record<MonthState, string> = {
@@ -80,6 +80,8 @@ function SendHistory({ client }: { client: MonthClient }) {
           <li key={send.id} className="text-sm text-slate-800">
             <span className="font-semibold">{formatMoment(send.sent_at)}</span>, {send.sent_by_type === "job" ? "Automatic" : `by ${send.sent_by_name || "a former user"}`}
             {send.is_update && <Badge variant="outline" className="ml-2 border-slate-400 text-slate-800">Updated</Badge>}
+            {send.delivery_status === "pending" && <span className="block text-slate-700">Being sent at this moment</span>}
+            {send.delivery_status === "unconfirmed" && <span className="block font-semibold text-amber-900">It is not known whether the client received it. Ask them before you send it again</span>}
             {send.recipient_emails && <span className="block break-words text-slate-600">To {plural(send.recipient_emails.length, "contact")}: {send.recipient_emails.join(", ")}</span>}
           </li>
         ))}
@@ -95,12 +97,18 @@ interface ClientCardProps {
   /** The side that is being saved for this client. */
   saving: ConfirmSide | null;
   disabled: boolean;
+  /** The provisional shifts of this client are being confirmed. */
+  confirmingShifts: boolean;
+  /** Why shifts stayed provisional the last time. */
+  notConfirmed: string[];
+  onConfirmShifts: () => void;
   onConfirm: (side: ConfirmSide) => void;
   onSend: () => void;
 }
 
-function ClientCard({ client, sides, canSend, saving, disabled, onConfirm, onSend }: ClientCardProps) {
+function ClientCard({ client, sides, canSend, saving, disabled, confirmingShifts, notConfirmed, onConfirmShifts, onConfirm, onSend }: ClientCardProps) {
   const state = monthState(client);
+  const canConfirmShifts = client.can_edit && sides.length > 0 && client.provisional_shifts > 0;
   const open = client.can_edit ? sides.filter((side) => { const { at, changed } = confirmationOf(client, side); return !at || changed; }) : [];
   return (
     <li className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
@@ -113,8 +121,14 @@ function ClientCard({ client, sides, canSend, saving, disabled, onConfirm, onSen
       </div>
 
       <p className="text-sm text-slate-800">
-        {plural(client.shifts, "shift")}{client.provisional_shifts > 0 ? `, of which ${client.provisional_shifts} provisional` : ", none provisional"}
+        {plural(client.shifts, "shift")}{client.provisional_shifts > 0 ? `, of which ${client.provisional_shifts} provisional. The client is only sent confirmed shifts` : ", none provisional"}
       </p>
+      {notConfirmed.length > 0 && (
+        <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <p className="font-semibold">These shifts could not be confirmed:</p>
+          <ul className="mt-1 list-disc pl-5">{notConfirmed.map((line) => <li key={line} className="break-words">{line}</li>)}</ul>
+        </div>
+      )}
 
       <dl className="grid gap-3 sm:grid-cols-2">
         {(["workforce", "ops"] as const).map((side) => {
@@ -135,8 +149,13 @@ function ClientCard({ client, sides, canSend, saving, disabled, onConfirm, onSen
 
       {!client.has_contacts && <p className="text-sm font-semibold text-amber-900">This client has no contact with an email address, so its rota cannot be sent.</p>}
 
-      {(open.length > 0 || canSend) && (
+      {(open.length > 0 || canSend || canConfirmShifts) && (
         <div className="flex flex-wrap gap-2">
+          {canConfirmShifts && (
+            <Button variant="outline" className="h-auto min-h-10" disabled={disabled} isLoading={confirmingShifts} aria-label={`Confirm ${plural(client.provisional_shifts, "provisional shift")}: ${client.client_name}`} onClick={onConfirmShifts}>
+              {!confirmingShifts && <Check size={14} aria-hidden="true" />} Confirm {plural(client.provisional_shifts, "provisional shift")}
+            </Button>
+          )}
           {open.map((side) => (
             <Button key={side} className="h-auto min-h-10 sm:!min-h-10" disabled={disabled} isLoading={saving === side} aria-label={`Confirm${sides.length > 1 ? ` as ${SIDE_LABELS[side]}` : ""}: ${client.client_name}`} onClick={() => onConfirm(side)}>
               {saving !== side && <Check size={14} aria-hidden="true" />} Confirm{sides.length > 1 && ` as ${SIDE_LABELS[side]}`}
@@ -168,6 +187,20 @@ export default function RotaConfirmView({ month, year }: { month: number; year: 
   });
   const [saving, setSaving] = useState<{ clientId: string; side: ConfirmSide } | null>(null);
 
+  const confirmShifts = useConfirmClientShifts({ onError: (err: unknown) => toast.error(serverMessage(err)) });
+  const [notConfirmed, setNotConfirmed] = useState<{ key: string; lines: string[] } | null>(null);
+  const keyOf = (client: MonthClient) => `${client.client_id}|${year}-${month}`;
+  const confirmClientShifts = (client: MonthClient) => {
+    setNotConfirmed(null);
+    confirmShifts.mutate({ client_id: client.client_id, month, year }, {
+      onSuccess: (reply) => {
+        const lines = describeNotConfirmed(reply.data.not_confirmed);
+        setNotConfirmed(lines.length ? { key: keyOf(client), lines } : null);
+        toast[lines.length ? "warning" : "success"](reply.message || "Shifts confirmed");
+      },
+    });
+  };
+
   const title = formatMonth(month, year);
   const sides = canConfirmRota(role) ? confirmSides(role) : [];
   const clientToSend = data?.clients.find((c) => c.client_id === sendingTo);
@@ -175,7 +208,7 @@ export default function RotaConfirmView({ month, year }: { month: number; year: 
   const confirm = async (client: MonthClient, side: ConfirmSide) => {
     if (client.provisional_shifts > 0 && !(await ask({
       title: `Confirm the rota of ${client.client_name}?`,
-      description: `${client.provisional_shifts} of the ${plural(client.shifts, "shift")} in ${title} ${client.provisional_shifts === 1 ? "is" : "are"} still provisional.`,
+      description: `${client.provisional_shifts} of the ${plural(client.shifts, "shift")} in ${title} ${client.provisional_shifts === 1 ? "is" : "are"} still provisional and will not be in what the client is sent.`,
       destructive: false,
     }))) return;
     setSaving({ clientId: client.client_id, side });
@@ -205,7 +238,10 @@ export default function RotaConfirmView({ month, year }: { month: number; year: 
               sides={sides}
               canSend={canSendRota(role) && client.can_edit && (client.is_confirmed || client.sends.length > 0) && client.has_contacts}
               saving={saving?.clientId === client.client_id ? saving.side : null}
-              disabled={saving !== null}
+              disabled={saving !== null || confirmShifts.isPending}
+              confirmingShifts={confirmShifts.isPending && confirmShifts.variables?.client_id === client.client_id}
+              notConfirmed={notConfirmed?.key === keyOf(client) ? notConfirmed.lines : []}
+              onConfirmShifts={() => confirmClientShifts(client)}
               onConfirm={(side) => confirm(client, side)}
               onSend={() => setSendingTo(client.client_id)}
             />

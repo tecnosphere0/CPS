@@ -22,6 +22,11 @@ function MissingDocuments({ clinicianId }: { clinicianId: string }) {
   const missing: string[] = data?.data?.missing ?? [];
   if (isLoading) return <p role="status" className="text-sm text-slate-600">Checking the pre-start documents…</p>;
   if (isError) return <p className="text-sm text-slate-600">The pre-start documents could not be checked. They are checked again when you confirm.</p>;
+  if (!missing.length && data?.data?.passed === false) return (
+    <p className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+      <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" /> This booking cannot be confirmed yet. {data.data.problem}
+    </p>
+  );
   if (!missing.length) return (
     <p className="flex items-center gap-2 text-sm text-emerald-800"><CheckCircle2 size={16} aria-hidden="true" className="shrink-0" /> The pre-start checklist is complete.</p>
   );
