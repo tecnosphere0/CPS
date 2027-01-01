@@ -175,10 +175,21 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       await expect(query(`UPDATE supervisions SET auto_confirmed_at = now() WHERE id = $1`, [id])).rejects.toThrow("supervisions_auto_confirmed_check");
     });
 
-    it("the daily job does it", async () => {
-      const id = await book(await makeClinician(), null, -1);
-      expect((await ok(cron("daily"))).autoConfirmed).toBeGreaterThanOrEqual(1);
-      expect((await stored(id)).auto).toBe(true);
+    it("REGRESSION: the job after midnight does it, and the daily job for a night on which that did not run", async () => {
+      for (const name of ["past-sessions", "daily"]) {
+        const c = await makeClinician();
+        const [id, today] = [await book(c, null, -1), await book(c, null, 0)];
+        expect((await ok(cron(name))).autoConfirmed).toBeGreaterThanOrEqual(1);
+        expect([(await stored(id)).auto, (await stored(today)).status]).toEqual([true, "booked"]);
+      }
+      // In summer midnight in the UK is 23:00 UTC: the day is the UK's.
+      const c = await makeClinician();
+      const id = (await query(`INSERT INTO supervisions (clinician_id, supervisor_id, scheduled_date, type, status, rag_status) SELECT clinician_id, supervisor_id, '2027-07-14', type, 'booked', 'amber' FROM supervisions WHERE id = $1 RETURNING id`, [await book(c, null, 0)])).rows[0].id;
+      await confirm("2027-07-14");
+      expect((await stored(id)).status).toBe("booked");
+      clock(Date.parse("2027-07-14T23:05:00Z"));
+      await ok(cron("past-sessions"));
+      expect((await stored(id)).status).toBe("attended");
     });
   });
 
@@ -272,13 +283,13 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       expect((await stored(past)).auto).toBe(true);
     });
 
-    it("REGRESSION: the job gives no colour: a past booking stays amber, also with its meeting in the calendar, until the daily job", async () => {
+    it("REGRESSION: the job gives no colour: a past booking stays amber, also with its meeting in the calendar, until the job after midnight", async () => {
       const [boss, c] = [await makeUser(), await makeClinician()];
       const [inCalendar, notInIt] = [await book(c, boss, -1), await book(c, boss, -2)];
       await sync([boss, [meeting(-1, [boss, c])]]);
       await ok(cron("calendar-sync"));
       for (const id of [inCalendar, notInIt]) expect(await stored(id)).toEqual({ status: "booked", rag_status: "amber", auto: false });
-      await ok(cron("daily"));
+      await ok(cron("past-sessions"));
       for (const id of [inCalendar, notInIt]) expect(await stored(id)).toEqual({ status: "attended", rag_status: "green", auto: true });
     });
 
@@ -302,7 +313,7 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       const env = process.env.NODE_ENV;
       process.env.NODE_ENV = "production";
       try { expect(calendarClient()).toBeNull(); } finally { process.env.NODE_ENV = env; }
-      for (const name of ["daily", "absence-notices", "calendar-sync"]) expect((await request(app).post(`${V1}/cron/${name}`)).status).toBe(401);
+      for (const name of ["past-sessions", "daily", "absence-notices", "calendar-sync"]) expect((await request(app).post(`${V1}/cron/${name}`)).status).toBe(401);
     });
   });
 

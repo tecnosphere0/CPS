@@ -16,7 +16,7 @@ import {
 } from "../lib/validation.js";
 import { only, CONTENT_ROLES, LIBRARY_ROLES, MANAGERS, MISSED_LOG_ROLES, RAG_CHANGE_ROLES, STATUS_ROLES } from "../lib/trainingAccess.js";
 import {
-  absenceNoticeJob, calendarSyncJob, createSession, dailyTrainingJob, deleteSession, getMissedLog, getSession, getTracker, listAllSessions, listClinicianSessions, listSupervisors,
+  absenceNoticeJob, calendarSyncJob, createSession, dailyTrainingJob, deleteSession, getMissedLog, getSession, getTracker, listAllSessions, listClinicianSessions, listSupervisors, pastSessionsJob,
   saveReflection, setRebooking, setSessionRag, setSessionStatus, updateSession,
 } from "../controllers/supervisionController.js";
 import { addDocument, archiveDocument, createForm, getForm, refuseDocumentDelete, updateForm } from "../controllers/supervisionDocumentController.js";
@@ -73,6 +73,16 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *     responses:
  *       200: { description: "{ success, autoConfirmed, emptyMonths: { month, marked, leaveChecked }, reflectionsOverdue, alertsToStarters, notices: { leaveChecked, sent: { <kind>: { sent, failed, noRecipient, postponed } } } }, or { success, skipped }" }
  *       401: { description: The secret is missing or wrong }
+ * /api/v1/training/cron/past-sessions:
+ *   post:
+ *     summary: Just after midnight in the UK (CRON_SECRET), also as GET for the scheduler
+ *     description: >
+ *       A booking whose day went by and that was not cancelled becomes attended and green, marked as confirmed by the
+ *       system. The daily job does the same, for a night on which this one did not run.
+ *     tags: [Training]
+ *     responses:
+ *       200: { description: "{ success, autoConfirmed }" }
+ *       401: { description: The secret is missing or wrong }
  * /api/v1/training/cron/absence-notices:
  *   post:
  *     summary: Rule 20 (CRON_SECRET), also as GET for the scheduler, which does nothing before 07:00 UK time
@@ -90,7 +100,7 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *       To be called every 30 minutes; until the calendars are connected it answers `connected: false`. A meeting to come of
  *       a clinician with their own supervisor books a session (amber), and the booking moves or is cancelled with its
  *       meeting. It never sets green or red, and never changes what a person set; past bookings are left to
- *       the daily job. When a calendar cannot be read, Compliance and Training is told once. From 07:00 UK time it also sends the
+ *       the job after midnight. When a calendar cannot be read, Compliance and Training is told once. From 07:00 UK time it also sends the
  *       notices of rule 20 that were not finished.
  *     tags: [Training]
  *     responses:
@@ -98,7 +108,7 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *       401: { description: The secret is missing or wrong }
  */
 router.get("/supervision-tracker", ...status, getTracker);
-for (const [path, job] of [["/cron/daily", dailyTrainingJob], ["/cron/absence-notices", absenceNoticeJob], ["/cron/calendar-sync", calendarSyncJob]] as const) {
+for (const [path, job] of [["/cron/past-sessions", pastSessionsJob], ["/cron/daily", dailyTrainingJob], ["/cron/absence-notices", absenceNoticeJob], ["/cron/calendar-sync", calendarSyncJob]] as const) {
   router.get(path, job);
   router.post(path, job);
 }

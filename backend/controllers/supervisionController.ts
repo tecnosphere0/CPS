@@ -73,6 +73,12 @@ const job = (fromHour: number, run: (req: Request, now: number) => Promise<objec
 });
 
 /**
+ * Just after midnight in the UK: the bookings of the day that ended are marked (TRN 01, section 10 pt3), so they are not
+ * amber until the daily job. That job does it again, for a night on which this one did not run.
+ */
+export const pastSessionsJob = job(0, async (req, now) => ({ autoConfirmed: await confirmPastSessions(req, ukDay(now)) }));
+
+/**
  * At 06:00 UK time: a past booking that was not cancelled is attended (TRN 01, section 10 pt3), the month that ended last
  * is red for a clinician who had no session in it (TRN 01), a reflection is overdue on day 7 (TRN 05), and the reminders
  * and alerts go out (TRN 14). Running it again on the same day changes and sends nothing.
@@ -96,8 +102,8 @@ export const absenceNoticeJob = job(ABSENCE_NOTICE_HOUR, async (_req, now) => ({
 }));
 
 /**
- * Every 30 minutes (TRN 02): the calendars are read. It gives no session green or red: a past booking waits for the daily
- * job. When a calendar cannot be read, Compliance and Training is told at once, one time for each failure. From 07:00 on
+ * Every 30 minutes (TRN 02): the calendars are read. It gives no session green or red: that is for the job after
+ * midnight. When a calendar cannot be read, Compliance and Training is told at once, one time for each failure. From 07:00 on
  * it also sends what rule 20 still owes: an email that was not finished, or a meeting that is new.
  */
 export const calendarSyncJob = job(0, async (req, now) => {

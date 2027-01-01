@@ -83,7 +83,7 @@ export async function supervisionTracker(user: any, today: string = ukDay()): Pr
 }
 
 /**
- * Section 10 pt3 (decided): a past booking that was not cancelled is green by itself. The daily job marks it attended,
+ * Section 10 pt3 (decided): a past booking that was not cancelled is green by itself. A job just after midnight marks it attended,
  * with `auto_confirmed_at`, so everyone sees that no person has confirmed it and a missed session is not green unseen.
  * It goes by the booking recorded here, not by a calendar. Marking the session, as attended too, takes the marker away.
  *
