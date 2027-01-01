@@ -77,15 +77,20 @@ export const setClinicianCompetency = handle(async (req, res) => {
   if (!competency) throw refusal(404, "Competency not found");
   if (sessionId && !(await readOne("supervisions", "t.id = $1 AND t.clinician_id = $2 AND t.empty_month IS NULL", [sessionId, id])))
     throw refusal(400, "The session is not one of this clinician");
+  const reached = status !== "not_yet";
+  // Without a session it is that of the day it was shown on, when there is exactly one. Rule 10 needs to know which.
+  const { rows: thatDay } = reached && !sessionId
+    ? await query(`SELECT id FROM supervisions WHERE clinician_id = $1 AND scheduled_date = $2`, [id, dateDemonstrated]) : { rows: [] };
+  const earlier = await readOne("clinician_competencies", "t.clinician_id = $1 AND t.competency_id = $2", [id, competencyId]);
+  const session = sessionId ?? (thatDay.length === 1 ? thatDay[0].id : earlier && earlier.date_demonstrated === dateDemonstrated && sessionId === undefined ? earlier.supervision_id : null);
   await ensureClinicianRow(id);
   await query(`INSERT INTO clinician_competencies (clinician_id, competency_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [id, competencyId]);
-  const reached = status !== "not_yet";
   const changed = (await changeOne({
     table: "clinician_competencies", key: ["clinician_id", "competency_id"], where: "t.clinician_id = $1 AND t.competency_id = $2", params: [id, competencyId],
     set: {
       status, date_demonstrated: reached ? dateDemonstrated : null,
       assessed_by: userIdOf((req as any).user), assessed_at: now(),
-      ...(reached ? sessionId !== undefined && { supervision_id: sessionId } : { supervision_id: null }), updated_at: now(),
+      supervision_id: reached ? session : null, updated_at: now(),
     },
   }))!;
   await auditChange(req, "SET_CLINICIAN_COMPETENCY", "ClinicianCompetency", {

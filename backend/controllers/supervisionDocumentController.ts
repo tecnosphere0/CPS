@@ -66,12 +66,10 @@ const formReply = ({ supervision_id, content, clinical_cases, completed_by, comp
     completedBy: completed_by, completedAt: completed_at, createdAt: created_at, updatedAt: updated_at,
   });
 
-/** The audit log is kept for good and is part of a personal data export, so the clinical cases themselves stay out of it. */
-const auditedForm = (row: any) => ({ ...row, clinical_cases: `(${row.clinical_cases.length} characters)` });
-
 /**
  * POST /supervisions/:sessionId/form: a new form with the clinician's details and no clinical cases. In the same
- * statement every competency that was "achieved this session" in an earlier one becomes "reviewed previously" (rule 10).
+ * statement every competency that was "achieved this session" in an EARLIER one becomes "reviewed previously" (rule 10). One
+ * achieved in this session, or later, stays: also when it was recorded without its session, and then its date decides.
  */
 export const createForm = handle(async (req, res) => {
   const session = await sessionFor(req, String(req.params.sessionId));
@@ -90,13 +88,14 @@ export const createForm = handle(async (req, res) => {
      moved AS (
        UPDATE clinician_competencies c SET status = 'reviewed_previously', updated_at = now()
          FROM form WHERE c.clinician_id = $4::uuid AND c.status = 'achieved_this_session' AND c.supervision_id IS DISTINCT FROM form.supervision_id
+          AND COALESCE((SELECT s.scheduled_date FROM supervisions s WHERE s.id = c.supervision_id), c.date_demonstrated) < $5::date
        RETURNING c.competency_id)
      SELECT to_jsonb(form) AS row, (SELECT COALESCE(jsonb_agg(competency_id), '[]') FROM moved) AS moved FROM form`,
-    [session.id, JSON.stringify({ clinician: details, answers: {} }), userIdOf((req as any).user), session.clinician_id]);
+    [session.id, JSON.stringify({ clinician: details, answers: {} }), userIdOf((req as any).user), session.clinician_id, session.scheduled_date]);
   if (!rows[0]) throw refusal(409, "This session already has a form");
   const { row, moved } = rows[0];
   await auditChange(req, "CREATE_SUPERVISION_FORM", "SupervisionForm", {
-    id: session.id, clinicianId: session.clinician_id, after: { ...auditedForm(row), reviewed_previously: moved },
+    id: session.id, clinicianId: session.clinician_id, after: { ...row, reviewed_previously: moved },
     detail: `Supervision form created; ${moved.length} competencies moved to "reviewed previously"`,
   });
   res.status(201).json({ form: formReply(row) });
@@ -144,7 +143,7 @@ export const updateForm = handle(async (req, res) => {
   const casesChanged = changed.before.clinical_cases !== changed.after.clinical_cases;
   await auditChange(req, complete ? "COMPLETE_SUPERVISION_FORM" : "UPDATE_SUPERVISION_FORM", "SupervisionForm", {
     id: session.id, clinicianId: session.clinician_id, detail: `Supervision form ${complete ? "completed" : "saved"}${casesChanged ? "; the clinical cases were changed" : ""}`,
-    before: auditedForm(changed.before), after: auditedForm(changed.after),
+    ...changed,
   });
   res.json({ form: formReply(changed.after) });
 });

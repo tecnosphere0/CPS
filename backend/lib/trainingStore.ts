@@ -6,6 +6,7 @@ import { NextFunction, Request, RequestHandler, Response } from "express";
 import { query } from "../config/db.js";
 import { asyncHandler } from "./asyncHandler.js";
 import { logAudit } from "../middleware/auditLogger.js";
+import { auditedContent } from "./auditedContent.js";
 
 export const refusal = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 
@@ -81,12 +82,12 @@ export const unless = async <T>(code: string, statusCode: number, message: strin
 export const DUPLICATE = "23505";
 export const REFERRED_TO = "23503";
 
-/** The audit entry of a change, with the values before and after (AUTH 09, TRN 16). */
+/** The audit entry of a change, with the values before and after (AUTH 09, TRN 16). Of a text with clinical or personal content it has the length and a hash: lib/auditedContent.ts. */
 export const auditChange = (
   req: Request, action: string, entity: string,
   { id, clinicianId, detail, before, after }: { id: string; clinicianId?: string; detail: string; before?: any; after?: any },
 ): Promise<void> =>
   logAudit(req as any, action, entity, {
     resourceId: id, clinician_id: clinicianId, detail,
-    before: before && toApi(before), after: after && toApi(after),
+    before: before && auditedContent(toApi(before)), after: after && auditedContent(toApi(after)),
   });
