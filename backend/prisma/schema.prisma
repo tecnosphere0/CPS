@@ -205,6 +205,8 @@ model cover_requests {
   raised_at          DateTime  @default(now()) @db.Timestamptz(6)
   raised_by          String?   @db.Uuid
   email_sent_at      DateTime? @db.Timestamptz(6)
+  /// Somebody is sending the email at this moment.
+  email_claimed_at   DateTime? @db.Timestamptz(6)
   status             String    @default("open") @db.VarChar(20)
   filled_by          String?
   filled_at          DateTime? @db.Timestamptz(6)
@@ -379,9 +381,31 @@ model rota_sends {
   sent_at          DateTime @default(now()) @db.Timestamptz(6)
   recipient_emails String[] @default([])
   is_update        Boolean  @default(false)
+  /// pending until the mail server has answered, then sent or unconfirmed (CHECK constraint in the migration).
+  delivery_status  String   @default("sent") @db.VarChar(12)
   sent_by_user     User?    @relation("rota_sends_sent_by", fields: [sent_by], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([client_id, year, month], map: "idx_rota_sends_client_month")
+}
+
+/// Module 05 ROT 14: the requests of each API key in its current window.
+model external_rate_limits {
+  key_sha256   String   @id @db.VarChar(64)
+  count        Int
+  window_start DateTime @db.Timestamptz(6)
+}
+
+/// A copy of every deleted shift, gap and cover request, written by triggers and kept for 7 years after its day (in the migration).
+model rota_deleted_records {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kind       String   @db.VarChar(20)
+  record_id  String   @db.Uuid
+  record     Json
+  deleted_at DateTime @default(now()) @db.Timestamptz(6)
+  keep_until DateTime @db.Date
+
+  @@index([record_id], map: "idx_rota_deleted_records_record")
+  @@index([keep_until], map: "idx_rota_deleted_records_keep_until")
 }
 
 /// The one shift table (Module 05, section 10 pt2). status is working, annual_leave, sick, cppe_training, gap,
@@ -425,6 +449,13 @@ model shifts {
   gap_id                     String?          @db.Uuid
   base_pattern_id            String?          @db.Uuid
   sent_to_client             Boolean          @default(false)
+  /// From rota_shifts, before Module 05. Not written any more.
+  cover_for                  String?          @db.Uuid
+  is_filled                  Boolean?
+  rota_month                 Int?
+  rota_year                  Int?
+  /// What the shift was before approved leave was written on it; null when it is not on leave.
+  before_leave               Json?
   own_gap                    gaps?            @relation("gaps_shift")
   gap                        gaps?            @relation("shifts_gap", fields: [gap_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   base_pattern               base_patterns?   @relation(fields: [base_pattern_id], references: [id], onDelete: SetNull, onUpdate: NoAction)

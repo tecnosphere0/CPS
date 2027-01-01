@@ -264,25 +264,52 @@ async function ensureProjectMappingsTable() {
 }
 
 // ─── Module 05 rota tables ────────────────────────────────────────────────────
-// The Prisma migration is the one definition of shifts (as extended), gaps, cover_requests,
-// rota_confirmations and rota_sends. A database that has not had it runs the same file here.
-const ROTA_MIGRATION = path.join("prisma", "migrations", "20261224000000_module05_rota_data_model", "migration.sql");
+// The Prisma migrations are the one definition of shifts (as extended), gaps, cover_requests,
+// rota_confirmations and rota_sends. A database that has not had them runs the same files here.
+const ROTA_MIGRATIONS: { name: string; isApplied: () => Promise<boolean> }[] = [
+  {
+    name: "20261224000000_module05_rota_data_model",
+    isApplied: async () => (await tableExists("rota_confirmations")) && !(await tableExists("rota_shifts")) && (await columnExists("cover_requests", "gap_id")),
+  },
+  { name: "20261230000000_module05_rota_follow_up", isApplied: () => tableExists("rota_deleted_records") },
+];
+/** The advisory lock that `prisma migrate` holds while it works: with the same one, a deploy and a server that starts never apply a migration side by side. */
+const PRISMA_MIGRATE_LOCK = 72707369;
 
-async function ensureRotaDataModel() {
-  if (
-    (await tableExists("rota_confirmations")) &&
-    !(await tableExists("rota_shifts")) &&
-    (await columnExists("cover_requests", "gap_id"))
-  ) return;
-
+const migrationFile = (name: string): string => {
+  const relative = path.join("prisma", "migrations", name, "migration.sql");
   // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
-    .map((dir) => path.join(dir, ROTA_MIGRATION))
-    .find((p) => fs.existsSync(p));
-  if (!file) throw new Error(`Rota migration file not found: ${ROTA_MIGRATION}`);
-  await rawQuery(fs.readFileSync(file, "utf8"));
-  console.log("[DB MIGRATE] Module 05 rota data model applied");
+  const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")].map((dir) => path.join(dir, relative)).find((p) => fs.existsSync(p));
+  if (!file) throw new Error(`Rota migration file not found: ${relative}`);
+  return fs.readFileSync(file, "utf8");
+};
+
+/** Applies what is missing, in one transaction. Servers that start together wait for each other; the later ones find it done. */
+export async function ensureRotaDataModel(): Promise<string[]> {
+  const isDone = async () => (await Promise.all(ROTA_MIGRATIONS.map((m) => m.isApplied()))).every(Boolean);
+  if (await isDone()) return [];
+  const applied: string[] = [];
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [PRISMA_MIGRATE_LOCK]);
+    for (const { name, isApplied } of ROTA_MIGRATIONS) {
+      // Looked up again under the lock, on another connection: what the others did is committed by now.
+      if (await isApplied()) continue;
+      await client.query(migrationFile(name));
+      applied.push(name);
+    }
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK").catch((e: Error) => { broken = e; });
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+  if (applied.length) console.log(`[DB MIGRATE] Applied ${applied.join(", ")}`);
+  return applied;
 }
 
 // ─── Main schema setup ────────────────────────────────────────────────────────
