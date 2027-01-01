@@ -209,6 +209,8 @@ model supervisions {
   rag_manual                              Boolean                  @default(false)
   /// Set while the system, and no person, marked a booking that went by as attended (TRN 01).
   auto_confirmed_at                       DateTime?                @db.Timestamptz(6)
+  /// "calendar" while the sync made this booking and no person has changed it (TRN 02).
+  source                                  String                   @default("person")
   status_changed_at                       DateTime?                @db.Timestamptz(6)
   notes                                   String                   @default("")
   reflection_status                       String?
@@ -430,6 +432,10 @@ model calendar_meetings {
   day            DateTime      @db.Date
   supervision_id String?       @db.Uuid
   removed_at     DateTime?     @db.Timestamptz(6)
+  /// The day the session had when it last agreed with this meeting.
+  session_day    DateTime?     @db.Date
+  /// A person deleted the session of this meeting.
+  dismissed_at   DateTime?     @db.Timestamptz(6)
   clinicians     clinicians    @relation(fields: [clinician_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
   supervisions   supervisions? @relation(fields: [supervision_id], references: [id], onUpdate: NoAction)
   users          User          @relation(fields: [supervisor_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
@@ -465,8 +471,16 @@ model training_notices_sent {
   recipient_id String   @db.Uuid
   due_on       DateTime @db.Date
   sent_at      DateTime @default(now()) @db.Timestamptz(6)
+  /// NULL = it was started and is not finished.
+  done_at      DateTime? @db.Timestamptz(6)
 
   @@id([event, subject_id, recipient_id, due_on])
+}
+
+/// Module 07 (TRN 01): the months that were checked for clinicians without a session.
+model supervision_months_checked {
+  month      DateTime @id @db.Date
+  checked_at DateTime @default(now()) @db.Timestamptz(6)
 }
 
 /// Module 07: the app_records rows as they were before the move. Not read by any code. Holds clinical notes.

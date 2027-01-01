@@ -275,6 +275,12 @@ async function seedTraining(clinicianIds: string[]) {
   const [first] = clinicianIds;
   const today = daysAgo(0).slice(0, 10);
 
+  // CPS has not given the competency list yet (section 10 pt5), so these names exist in a development database only.
+  await query(
+    `INSERT INTO competencies (name, group_name)
+     SELECT v, 'Provisional, to be confirmed by CPS' FROM unnest($1::text[]) v WHERE NOT EXISTS (SELECT 1 FROM competencies)`,
+    [["Structured Medication Reviews", "EHCH", "Enhanced Access", "QOF Reviews", "Care Homes", "Long-Term Conditions", "Frailty", "Medicines Reconciliation", "Anticoagulation"]]);
+
   await query(
     `INSERT INTO supervisions (clinician_id, scheduled_date, type, status, status_reason, rag_status) VALUES
        ($1, $2::date + 7,  'monthly', 'booked',    NULL,                    'amber'),

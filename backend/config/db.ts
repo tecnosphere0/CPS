@@ -69,6 +69,22 @@ export async function query(text: string, params: any[] = []) {
   }
 }
 
+/** Runs `work` on one connection, as one transaction: all of it is stored, or nothing. */
+export async function transaction<T>(work: (run: typeof query) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await work((text, params = []) => client.query(text, params));
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 // ─── Check if a column exists ─────────────────────────────────────────────────
 async function columnExists(table: string, column: string) {
   const res = await rawQuery(
@@ -248,20 +264,45 @@ async function ensureProjectMappingsTable() {
 
 // ─── Module data models ───────────────────────────────────────────────────────
 // The Prisma migration is the one definition of these tables, and of the move of the old records into
-// them. A database that does not have the table (or, where one is named, its column) yet runs the same
-// file here, in this order.
+// them. In production and on Vercel `npm run db:deploy` applies it before the new version starts, and a
+// server that starts without it stops: a move of clinical records is never a side effect of a restart
+// (DEPLOYMENT.md). A local or test database that does not have the table (or, where one is named, its
+// column) yet runs the same file here, in this order.
 const DATA_MODELS: { module: string; table: string; column?: string; migration: string }[] = [
   { module: "Module 06 compliance", table: "compliance_file_access_log", migration: "20261226000000_module06_compliance_data_model" },
   { module: "Module 07 training",   table: "supervisions",               migration: "20261227000000_module07_training_data_model" },
   { module: "Module 07 supervision rules", table: "supervisions", column: "empty_month", migration: "20261228000000_module07_supervision_rules" },
   { module: "Module 07 calendar and automatic confirmation", table: "calendar_meetings", migration: "20261229000000_module07_calendar_and_auto_confirm" },
+  { module: "Module 07 calendar bookings and locks", table: "supervisions", column: "source", migration: "20261230000000_module07_calendar_bookings_and_locks" },
 ];
+const isApplied = ({ table, column }: { table: string; column?: string }) => (column ? columnExists(table, column) : tableExists(table));
 
-async function ensureDataModels() {
+/** The lock `prisma migrate deploy` takes, so that only one of them changes the tables at a time. */
+const MIGRATION_LOCK = 72707369;
+
+export async function ensureDataModels() {
+  const missing: string[] = [];
+  for (const model of DATA_MODELS) if (!(await isApplied(model))) missing.push(model.module);
+  if (!missing.length) return;
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL) {
+    throw new Error(`The database does not have this data model yet: ${missing.join(", ")}. Run "npm run db:deploy" before this version starts (DEPLOYMENT.md)`);
+  }
+  const lock = await pool.connect();
+  try {
+    await lock.query("SELECT pg_advisory_lock($1)", [MIGRATION_LOCK]);
+    await applyDataModels();
+  } finally {
+    await lock.query("SELECT pg_advisory_unlock($1)", [MIGRATION_LOCK]).catch(() => {});
+    lock.release();
+  }
+}
+
+async function applyDataModels() {
   // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
   const here = path.dirname(fileURLToPath(import.meta.url));
-  for (const { module, table, column, migration } of DATA_MODELS) {
-    if (column ? await columnExists(table, column) : await tableExists(table)) continue;
+  for (const model of DATA_MODELS) {
+    if (await isApplied(model)) continue; // also when another server did it while this one waited for the lock
+    const { module, migration } = model;
     const relative = path.join("prisma", "migrations", migration, "migration.sql");
     const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
       .map((dir) => path.join(dir, relative))

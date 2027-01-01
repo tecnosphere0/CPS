@@ -3,7 +3,7 @@ import request from "supertest";
 import pkg from "pg";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
-import { query } from "../config/db.js";
+import { ensureDataModels, query } from "../config/db.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 import { leaveModule } from "../lib/leaveModule.js";
 import { coverSearch } from "../lib/clinicianCover.js";
@@ -15,6 +15,9 @@ import ClinicianSupervisionLog from "../models/ClinicianSupervisionLog.js";
  * supervision logs and CPPE out of app_records (spec section 6.3). Test data only.
  */
 const MIGRATION = "prisma/migrations/20261227000000_module07_training_data_model/migration.sql";
+const RESTORE = "prisma/rollback/module07_restore.sql";
+const LATER = ["20261228000000_module07_supervision_rules", "20261229000000_module07_calendar_and_auto_confirm", "20261230000000_module07_calendar_bookings_and_locks"]
+  .map((name) => `prisma/migrations/${name}/migration.sql`);
 const TABLES = [
   "supervisions", "supervision_documents", "supervision_forms", "supervision_missed_log", "competencies",
   "clinician_competencies", "competency_framework_requests", "cppe_settings", "cppe_records", "mhra_alerts",
@@ -175,6 +178,88 @@ describe("Module 07 / Step 1 — training data model", () => {
       expect((await snapshot()).slice(0, 2)).toEqual(before.slice(0, 2));
       expect(await rows(`SELECT data->>'notes' AS notes FROM app_records WHERE id = $1`, [id(21)])).toEqual([{ notes: "Written later" }]);
       expect(await rows(`SELECT data->'cppeStatus'->>'notes' AS notes FROM app_records WHERE id = $1`, [id(14)])).toEqual([{ notes: "Written later" }]);
+    });
+  });
+
+  // Rolled back as well: what is moved away here is back afterwards.
+  describe("the way back (prisma/rollback)", () => {
+    it("REGRESSION: puts every old record back as it was, keeps the new tables with their data, and lets the release be applied again", async () => {
+      const client = new pkg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+      const warnings: string[] = [];
+      const rows = async (text: string, params: any[] = []) => (await client.query(text, params)).rows;
+      const old = async () => [
+        await rows(`SELECT model, id, data FROM app_records WHERE model IN ('Clinician','ClinicianSupervisionLog') ORDER BY model, id`),
+        await rows(`SELECT * FROM clinician_supervision_logs ORDER BY id`), await rows(`SELECT id, cppe_status FROM clinicians ORDER BY id`),
+      ];
+      client.on("notice", (n: any) => { if (n.severity === "WARNING") warnings.push(n.message); });
+      await client.connect();
+      try {
+        await client.query(`BEGIN; DROP TABLE ${[...TABLES, "calendar_meetings", "supervision_months_checked"].join(", ")} CASCADE; DELETE FROM app_records; DELETE FROM clinician_supervision_logs;
+          CREATE TABLE IF NOT EXISTS _prisma_migrations (id TEXT PRIMARY KEY, checksum TEXT NOT NULL, migration_name TEXT NOT NULL);`);
+        const put = (model: string, key: string, data: any) => client.query(`INSERT INTO app_records (model, id, data) VALUES ($1, $2, $3)`, [model, key, JSON.stringify(data)]);
+        await put("Clinician", id(40), { fullName: "Goes back", cppeStatus: { enrolled: true, startDate: "2026-06-30T23:30:00.000Z", mentorEmail: "mentor@test.local" } });
+        await put("Clinician", id(41), { fullName: "No CPPE" });
+        await put("ClinicianSupervisionLog", id(42), { clinician: id(40), sessionDate: "2026-03-28T23:30:00.000Z", ragStatus: "red", notes: "  Concerns ", actionItems: [{ text: "T" }] });
+        await put("ClinicianSupervisionLog", "not-a-uuid", { clinician: id(40), notes: "Could not be moved" });
+        await client.query(`INSERT INTO clinicians (id, full_name, cppe_status) VALUES ($1, 'In the column', '{"exempt":true}')`, [id(43)]);
+        await client.query(`INSERT INTO clinician_supervision_logs (id, clinician_id, session_date, rag_status, notes, action_items) VALUES ($1, $2, '2026-02-01', 'amber', 'Table', '[]')`, [id(44), id(43)]);
+        const before = await old();
+
+        for (const file of [MIGRATION, ...LATER]) await client.query(fs.readFileSync(file, "utf8"));
+        expect(await rows(`SELECT count(*)::int AS n FROM supervisions`)).toEqual([{ n: 2 }]);
+        expect(await old()).not.toEqual(before);
+        // Work after the release: a new session with its form, and a status for a moved one.
+        await client.query(`INSERT INTO supervisions (id, clinician_id, scheduled_date, type, status, rag_status) VALUES ('${id(45)}', '${id(40)}', '2026-12-29', 'monthly', 'attended', 'green');
+          INSERT INTO supervision_forms (supervision_id, clinical_cases) VALUES ('${id(45)}', 'Case');
+          UPDATE supervisions SET type = 'monthly', status = 'attended', rag_status = 'green' WHERE id = '${id(42)}';`);
+
+        const moved = await rows(`SELECT * FROM supervisions ORDER BY id`);
+        warnings.length = 0;
+        await client.query(fs.readFileSync(RESTORE, "utf8"));
+        // Apart from the clinicians rows the first migration added for those who were only in app_records.
+        const after = await old();
+        expect([after[0], after[1]]).toEqual([before[0], before[1]]);
+        expect(after[2].filter((c: any) => ![id(40), id(41)].includes(c.id))).toEqual(before[2]);
+        expect(warnings).toEqual([expect.stringContaining("1 sessions were entered after the release"), expect.stringContaining("1 moved sessions got a status after the release")]);
+        expect(await rows(`SELECT * FROM module07_removed.supervisions ORDER BY id`)).toEqual(moved);
+        expect(await rows(`SELECT clinical_cases FROM module07_removed.supervision_forms`)).toEqual([{ clinical_cases: "Case" }]);
+        expect(await rows(`SELECT to_regclass('public.supervisions') AS t, (SELECT count(*)::int FROM _prisma_migrations WHERE migration_name LIKE '%module07%') AS n`)).toEqual([{ t: null, n: 0 }]);
+
+        await client.query(fs.readFileSync(RESTORE, "utf8")); // again: nothing to do
+        for (const file of [MIGRATION, ...LATER]) await client.query(fs.readFileSync(file, "utf8")); // and the release once more
+        expect(await rows(`SELECT count(*)::int AS n FROM supervisions`)).toEqual([{ n: 2 }]);
+      } finally {
+        await client.query("ROLLBACK");
+        await client.end();
+      }
+    });
+  });
+
+  describe("a server on a database without the data model", () => {
+    const has = async () => (await query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'supervisions' AND column_name = 'source'`)).rows.length === 1;
+    const saved = { NODE_ENV: process.env.NODE_ENV, VERCEL: process.env.VERCEL };
+    const restore = () => { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; };
+    afterEach(async () => { restore(); await ensureDataModels(); });
+
+    it.each([["in production", { NODE_ENV: "production" }], ["on Vercel", { VERCEL: "1" }]])("REGRESSION: %s it stops and says what to run, and changes nothing", async (_where, env) => {
+      await query(`ALTER TABLE supervisions DROP COLUMN source CASCADE`);
+      Object.assign(process.env, env);
+      await expect(ensureDataModels()).rejects.toThrow(/Module 07 calendar bookings and locks.*npm run db:deploy/);
+      restore();
+      expect(await has()).toBe(false);
+    });
+
+    it("REGRESSION: in development several servers that start together apply it once", async () => {
+      const { rows } = await query(`INSERT INTO competencies (name, group_name) VALUES ('Kept by CPS', 'Clinical') RETURNING id`);
+      await query(`ALTER TABLE supervisions DROP COLUMN source CASCADE`);
+      await Promise.all(Array.from({ length: 4 }, () => ensureDataModels()));
+      expect(await has()).toBe(true);
+      expect((await query(`SELECT 1 FROM competencies WHERE id = $1`, [rows[0].id])).rows).toHaveLength(1);
+      expect((await query(`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND granted`)).rows).toEqual([{ n: 0 }]);
+    });
+
+    it("REGRESSION: no competency names that CPS has not given are in the list", async () => {
+      expect((await query(`SELECT name FROM competencies WHERE group_name LIKE 'Provisional%'`)).rows).toEqual([]);
     });
   });
 
