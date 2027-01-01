@@ -27,10 +27,10 @@ export interface GphcExpiryAlert {
 /**
  * CLN 02 — GPhC renewal date triggers expiry alerts. Fires for active clinicians whose
  * gphc_expiry is already past, or whose whole-days-until-expiry equals one of the agreed
- * reminder points (§10 pt1 flagged schedule). Reuses the CRON_SECRET expiry pattern.
+ * reminder points (Module 06 §10 pt4). Reuses the CRON_SECRET expiry pattern.
  */
 export async function gphcExpiryAlerts(now = Date.now()): Promise<GphcExpiryAlert[]> {
-  const points = new Set<number>(COMPLIANCE_REMINDER_DAYS as readonly number[]);
+  const points = new Set<number>(COMPLIANCE_REMINDER_DAYS.document);
   const clinicians: any[] = await (Clinician as any).find({}).lean();
   const out: GphcExpiryAlert[] = [];
   for (const c of clinicians || []) {

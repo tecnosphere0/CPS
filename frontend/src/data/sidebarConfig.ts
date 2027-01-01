@@ -65,6 +65,7 @@ export const sidebarConfig: SidebarConfigType = {
         },
         { icon: "FileText", label: "Compliance Documents", path: "/dashboard/super-admin/compliance/documents" },
         { icon: "Layers",   label: "Compliance Groups",    path: "/dashboard/super-admin/compliance/groups"    },
+        { icon: "Upload",   label: "Compliance Bulk Upload", path: "/dashboard/super-admin/compliance/bulk-upload" },
         
       ],
     },
@@ -170,6 +171,7 @@ export const sidebarConfig: SidebarConfigType = {
         { icon: "FileSignature", label: "Contracts",            path: "/dashboard/contracts"     },
         { icon: "AlertTriangle", label: "Complaints",           path: "/dashboard/complaints"    },
         { icon: "UserCheck",     label: "Clinician Management", path: "/dashboard/clinicians"    },
+        { icon: "ClipboardCheck", label: "Compliance",          path: "/dashboard/compliance"    },
         { icon: "PieChart",      label: "Monthly Reports",      path: "/dashboard/reports"       },
         { icon: "Bell",          label: "Notifications",        path: "/dashboard/notifications" },
       ],
@@ -411,7 +413,7 @@ export const sidebarConfig: SidebarConfigType = {
       section: "HR & COMPLIANCE",
       items: [
         { icon: "Key",            label: "System Access",      path: "/dashboard/access"        },
-        { icon: "ClipboardCheck", label: "Compliance Chasing", path: "/dashboard/compliance"    },
+        { icon: "ClipboardCheck", label: "Compliance",         path: "/dashboard/compliance"    },
         { icon: "CalendarOff",    label: "Leave Requests",     path: "/dashboard/leave"         },
         { icon: "UserPlus",       label: "Onboarding",         path: "/dashboard/onboarding"    },
         { icon: "Bell",           label: "Notifications",      path: "/dashboard/notifications" },
@@ -460,6 +462,7 @@ export const sidebarConfig: SidebarConfigType = {
     {
       section: "MY COMPLIANCE",
       items: [
+        { icon: "ShieldCheck",    label: "My Compliance",       path: "/portal/clinician/compliance"    },
         { icon: "ClipboardCheck", label: "Mandatory Training",  path: "/portal/clinician/mandatory"     },
         { icon: "Upload",         label: "Upload Certificates", path: "/portal/clinician/certificates"  },
         { icon: "FolderOpen",     label: "Resources",           path: "/portal/clinician/resources"     },
@@ -485,4 +488,17 @@ export const sidebarConfig: SidebarConfigType = {
 
 // Map canonical database roles to their respective sidebar navigation sections
 sidebarConfig.training = sidebarConfig.training_manager;
+// Compliance & Training edits the document catalogue (Module 06, section 4).
+sidebarConfig.compliance_training = [
+  ...sidebarConfig.training_manager,
+  {
+    section: "COMPLIANCE",
+    items: [
+      { icon: "ClipboardCheck", label: "Compliance", path: "/dashboard/compliance" },
+      { icon: "FileText", label: "Compliance Documents", path: "/dashboard/super-admin/compliance/documents" },
+      { icon: "Layers",   label: "Compliance Groups",    path: "/dashboard/super-admin/compliance/groups"    },
+      { icon: "Upload",   label: "Compliance Bulk Upload", path: "/dashboard/super-admin/compliance/bulk-upload" },
+    ],
+  },
+];
 sidebarConfig.workforce = sidebarConfig.workforce_manager;

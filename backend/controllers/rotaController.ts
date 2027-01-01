@@ -35,7 +35,7 @@ import Shift from "../models/Shift.js";
 import RotaDistribution from "../models/RotaDistribution.js";
 import { prisma } from "../lib/prisma.js";
 import Clinician from "../models/Clinician.js";
-import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
+import { preStartComplete } from "../lib/clinicianCompliance.js";
 import ContactHistory from "../models/ContactHistory.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -86,20 +86,6 @@ const computeHours = (startTime, endTime) => {
   return Math.round(diff * 100) / 100;
 };
 
-const isExpired = (doc: any) => {
-  if (!doc?.expiryDate) return false;
-  return new Date(doc.expiryDate).getTime() < Date.now();
-};
-
-const REQUIRED_COMPLIANCE = [
-  { label: "DPA", match: /data\s*protection|dpa/i },
-  { label: "NDA", match: /non[-\s]*disclosure|nda/i },
-  { label: "Indemnity", match: /indemnity/i },
-  { label: "DBS", match: /dbs/i },
-  { label: "GPhC", match: /gphc/i },
-  { label: "Mandatory Training", match: /mandatory\s*training/i },
-];
-
 export async function checkRestrictedClinician(clinicianId: any, practiceId: any) {
   const clinician = toUUID(clinicianId);
   const practice = toUUID(practiceId);
@@ -128,6 +114,7 @@ export async function checkRestrictedClinician(clinicianId: any, practiceId: any
   return { blocked: false, reason: "" };
 }
 
+/** The pre-start checklist of the catalogue for the clinician's type (CMP 06). */
 export async function checkMandatoryCompliance(clinicianId: any) {
   const id = toMongoId(clinicianId);
   if (!id) {
@@ -135,22 +122,29 @@ export async function checkMandatoryCompliance(clinicianId: any) {
     err.statusCode = 400;
     throw err;
   }
-
-  const docs = await ClinicianComplianceDoc.find({ clinician: id }).lean();
-  const approved = docs.filter((d: any) => d.status === "approved" && !isExpired(d));
-
-  const missing: string[] = [];
-  for (const req of REQUIRED_COMPLIANCE) {
-    const found = approved.some((d: any) => {
-      const key = String(d.docKey || "");
-      const name = String(d.docName || "");
-      return req.match.test(key) || req.match.test(name);
-    });
-    if (!found) missing.push(req.label);
-  }
-
-  return { passed: missing.length === 0, missing };
+  const { complete, required, missing } = await preStartComplete(id);
+  return { passed: complete, required, missing };
 }
+
+/**
+ * CMP 06: nobody is booked with a pre-start document missing or expired, whatever the role of who books them. Here a
+ * booking is confirmed when it is saved; provisional bookings come with Module 05. The refusal is audited. Returns
+ * false when it has answered the request.
+ */
+async function mayBeBooked(req: Request, res: Response, clinicianId: any): Promise<boolean> {
+  const { passed, required, missing } = await checkMandatoryCompliance(clinicianId);
+  if (passed) return true;
+  const why = required.length ? `Missing pre-start documents: ${missing.join(", ")}` : "No pre-start documents are set in the catalogue";
+  await logAudit(req as any, "ROTA_BOOKING_BLOCKED_COMPLIANCE", "Shift", {
+    detail: `Blocked: ${why}`, after: { clinicianId, missing }, status: "blocked",
+  });
+  // @ts-ignore
+  fail(res, 409, `This clinician cannot be booked. ${why}`, { missing });
+  return false;
+}
+
+/** A shift with one of these statuses books its clinician; leave, a gap and a cancelled shift do not. */
+const isBooking = (status: any): boolean => ["working", "cover"].includes(String(status || "working").toLowerCase());
 
 export function validateCoverEntry(entry: any = {}) {
   const isCover = entry.is_cover === true || entry.is_cover === "true";
@@ -326,6 +320,8 @@ export const createBulkShifts = async (req: Request, res: Response, next: NextFu
     if (!total_hours) {
       return fail(res, 400, "shift_end must be after shift_start");
     }
+
+    if (clinician_id && isBooking(finalStatus) && !(await mayBeBooked(req, res, clinician_id))) return;
 
     const rate =
       hourly_rate !== undefined && hourly_rate !== null && hourly_rate !== ""
@@ -727,20 +723,10 @@ export const createShift = async (req: Request, res: Response, next: NextFunctio
         return fail(res, 403, restriction.reason);
       }
 
-      const compliance = await checkMandatoryCompliance(payload.clinician_id);
-      if (!compliance.passed) {
-        const canOverride = ["super_admin", "ops_manager"].includes(String((req as any).user?.role || ""));
-        if (!canOverride) {
-          await logAudit(req, "ROTA_BOOKING_BLOCKED_COMPLIANCE", "Shift", {
-            detail: `Blocked: missing compliance (${compliance.missing.join(", ")})`,
-            after:  { clinicianId: payload.clinician_id, missing: compliance.missing },
-            status: "blocked",
-          });
-          // @ts-ignore
-          return fail(res, 409, "Clinician missing mandatory compliance", { missing: compliance.missing });
-        }
+      if (isBooking(payload.status)) {
+        if (!(await mayBeBooked(req, res, payload.clinician_id))) return;
+        payload.compliance_checked = true;
       }
-      payload.compliance_checked = true;
     }
 
     const shift = await Shift.create(payload);
@@ -821,6 +807,10 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
         }
       }
 
+      const books = { clinician: updates.clinician_id === undefined ? before.clinician_id : updates.clinician_id, status: updates.shift_type ?? before.shift_type };
+      if (books.clinician && isBooking(books.status) && (books.clinician !== before.clinician_id || !isBooking(before.shift_type) || updates.shift_date !== undefined)
+        && !(await mayBeBooked(req, res, books.clinician))) return;
+
       const updateKeys = Object.keys(updates);
       if (updateKeys.length > 0) {
         let sql = `UPDATE rota_shifts SET updated_at = NOW()`;
@@ -880,6 +870,10 @@ export const updateShift = async (req: Request, res: Response, next: NextFunctio
         return fail(res, 403, restriction.reason);
       }
     }
+
+    const books = { clinician: patch.clinician_id === undefined ? before.clinician_id : patch.clinician_id, status: patch.status ?? before.status };
+    if (books.clinician && isBooking(books.status) && (books.clinician !== before.clinician_id || !isBooking(before.status) || patch.date !== undefined)
+      && !(await mayBeBooked(req, res, books.clinician))) return;
 
     const updated = await Shift.findByIdAndUpdate(shiftId, patch);
 
@@ -989,14 +983,7 @@ export const assignCover = async (req: Request, res: Response, next: NextFunctio
       return fail(res, 403, restriction.reason);
     }
 
-    const compliance = await checkMandatoryCompliance(clinicianId);
-    if (!compliance.passed) {
-      const canOverride = ["super_admin", "ops_manager"].includes(String((req as any).user?.role || ""));
-      if (!canOverride) {
-        // @ts-ignore
-        return fail(res, 409, "Clinician missing mandatory compliance", { missing: compliance.missing });
-      }
-    }
+    if (!(await mayBeBooked(req, res, clinicianId))) return;
 
     const coverPayload: any = {
       clinician_id:  clinicianId,
@@ -1677,6 +1664,12 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
     );
     let created = 0;
     let skipped = 0;
+    // CMP 06: shifts are not made for somebody who cannot be booked yet; the answer says for whom and why.
+    const notCompliant = new Map<string, string[]>();
+    for (const id of new Set<string>(patterns.rows.map((p: any) => String(p.clinician_id)))) {
+      const { passed, missing } = await checkMandatoryCompliance(id);
+      if (!passed) notCompliant.set(id, missing);
+    }
     const userId = toUUID((req as any).user?._id || (req as any).user?.id);
     for (const pattern of patterns.rows) {
       const cursor = new Date(`${range.startDate}T00:00:00Z`);
@@ -1692,7 +1685,7 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
             [pattern.clinician_id, date]
           );
           const restriction = await checkRestrictedClinician(pattern.clinician_id, pattern.surgery_id);
-          if (leave.rows[0] || restriction.blocked) {
+          if (leave.rows[0] || restriction.blocked || notCompliant.has(String(pattern.clinician_id))) {
             skipped++;
           } else {
             const inserted = await query(
@@ -1713,7 +1706,12 @@ export const generateMonthlyRotaFromPatterns = async (req: Request, res: Respons
         cursor.setUTCDate(cursor.getUTCDate() + 1);
       }
     }
-    return ok(res, { created, skipped }, "Monthly rota generated", 201);
+    if (notCompliant.size) {
+      await logAudit(req as any, "ROTA_BOOKING_BLOCKED_COMPLIANCE", "Shift", {
+        detail: `No shifts generated for ${notCompliant.size} clinicians without their pre-start documents`, after: { month, year, clinicians: [...notCompliant.keys()] }, status: "blocked",
+      });
+    }
+    return ok(res, { created, skipped, notCompliant: [...notCompliant].map(([clinicianId, missing]) => ({ clinicianId, missing })) }, "Monthly rota generated", 201);
   } catch (err: any) {
     if (err.statusCode) return fail(res, err.statusCode, err.message);
     next(err);

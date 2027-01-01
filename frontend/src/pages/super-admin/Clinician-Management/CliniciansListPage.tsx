@@ -499,25 +499,11 @@ export default function CliniciansListPage() {
     {
       header: "Compliance Data",
       render: (c: any) => {
-        const summary = c.complianceSummary ?? c.compliance ?? null;
-        const groups   = summary?.groups   ?? 0;
-        const uploaded = summary?.uploaded ?? 0;
-        const total    = summary?.total    ?? 0;
-        const missing  = summary?.missing  ?? Math.max(0, total - uploaded);
-
-        // Blank/No assignment state (Minimal & Clean)
-        if (total === 0 && uploaded === 0) {
-          return (
-            <div className="w-[180px]">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-dashed border-slate-300 text-[10px] uppercase font-bold text-slate-400 bg-slate-50/50">
-                 Not Assigned
-              </span>
-            </div>
-          );
-        }
-
-        const pct = total > 0 ? Math.min(100, Math.round((uploaded / total) * 100)) : 0;
-        const isDone = missing === 0 && total > 0;
+        // The percentage of the compliance report; without it, this user may not see this clinician's compliance.
+        const summary = c.complianceSummary;
+        if (!summary) return <div className="w-[180px] text-slate-400">—</div>;
+        const { percentage: pct, required: total, valid, missing } = summary;
+        const isDone = missing === 0;
 
         // Micro Themes for clean, focused UX
         let theme = { 
@@ -554,7 +540,7 @@ export default function CliniciansListPage() {
                     {theme.titleText}
                   </span>
                   <span className="text-[10px] text-slate-400 font-semibold mt-0.5">
-                    {pct}% &bull; {groups} Group{groups !== 1 ? 's' : ''}
+                    {pct}%
                   </span>
                 </div>
 
@@ -580,7 +566,7 @@ export default function CliniciansListPage() {
 
              {/* Total Overview Details - Extremely discreet text below bar */}
              <div className="w-full flex items-center text-[9px] font-semibold tracking-wide text-slate-400 pl-1 uppercase">
-                 {uploaded} of {total} Docs Uploaded
+                 {valid} of {total} Docs Approved
              </div>
              
           </div>

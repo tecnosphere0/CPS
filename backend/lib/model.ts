@@ -295,6 +295,23 @@ async function deleteModelRecord(modelName: string, id: string): Promise<void> {
   await query("DELETE FROM app_records WHERE model = $1 AND id = $2", [modelName, id]);
 }
 
+/** Where a model keeps its records. Without a store of its own, a model lives in app_records. */
+export interface ModelStore {
+  rows(filter?: any): Promise<any[]>;
+  record(id: string): Promise<any | null>;
+  persist(record: any): Promise<any>;
+  remove(id: string): Promise<void>;
+}
+
+function appRecordsStore(modelName: string): ModelStore {
+  return {
+    rows: () => fetchModelRows(modelName),
+    record: (id) => fetchModelRecord(modelName, id),
+    persist: (record) => persistModelRecord(modelName, record),
+    remove: (id) => deleteModelRecord(modelName, id),
+  };
+}
+
 export interface PopulateSpec {
   path: string;
   select?: string;
@@ -315,7 +332,7 @@ class BaseDocument {
     if (typeof this.__model.beforeSave === "function") {
       await this.__model.beforeSave(this);
     }
-    const saved = await persistModelRecord(this.__model.tableModel, this);
+    const saved = await this.__model.store.persist(this);
     Object.assign(this, saved);
     return this;
   }
@@ -444,6 +461,8 @@ class QueryBuilder {
 export interface ModelConfig {
   modelName: string;
   tableModel?: string;
+  /** A real table (lib/tableStore.ts) instead of app_records. */
+  store?: ModelStore;
   fixedData?: Record<string, any>;
   hiddenFields?: string[];
   defaults?: Record<string, any>;
@@ -458,6 +477,7 @@ export function createModel(config: ModelConfig): any {
   class Model {
     static modelName = config.modelName;
     static tableModel = config.tableModel || config.modelName;
+    static store = config.store || appRecordsStore(config.tableModel || config.modelName);
     static fixedData = config.fixedData || {};
     static hiddenFields = config.hiddenFields || [];
     static defaults = config.defaults || {};
@@ -486,7 +506,7 @@ export function createModel(config: ModelConfig): any {
 
     static find(filter: any = {}): QueryBuilder {
       return new QueryBuilder(this, async () => {
-        const rows = await fetchModelRows(this.tableModel);
+        const rows = await this.store.rows(filter);
         return rows.filter((row) => matchesFilter(row, { ...this.fixedData, ...filter }));
       });
     }
@@ -495,7 +515,7 @@ export function createModel(config: ModelConfig): any {
       return new QueryBuilder(
         this,
         async () => {
-          const rows = await fetchModelRows(this.tableModel);
+          const rows = await this.store.rows(filter);
           return rows.find((row) => matchesFilter(row, { ...this.fixedData, ...filter })) || null;
         },
         { single: true }
@@ -508,7 +528,7 @@ export function createModel(config: ModelConfig): any {
         async () => {
           const normalizedId = normalizeId(id);
           if (!normalizedId) return null;
-          const record = await fetchModelRecord(this.tableModel, normalizedId);
+          const record = await this.store.record(normalizedId);
           if (record && !matchesFilter(record, this.fixedData)) return null;
           return record;
         },
@@ -517,14 +537,14 @@ export function createModel(config: ModelConfig): any {
     }
 
     static async countDocuments(filter: any = {}): Promise<number> {
-      const rows = await fetchModelRows(this.tableModel);
+      const rows = await this.store.rows();
       return rows.filter((row) => matchesFilter(row, { ...this.fixedData, ...filter })).length;
     }
 
     static async findByIdAndDelete(id: string): Promise<BaseDocument | null> {
-      const existing = await fetchModelRecord(this.tableModel, normalizeId(id) as string);
+      const existing = await this.store.record(normalizeId(id) as string);
       if (!existing || !matchesFilter(existing, this.fixedData)) return null;
-      await deleteModelRecord(this.tableModel, existing._id);
+      await this.store.remove(existing._id);
       return new this.DocumentClass(this, applySelect(existing, null, this.hiddenFields));
     }
 
@@ -532,7 +552,7 @@ export function createModel(config: ModelConfig): any {
       return new QueryBuilder(
         this,
         async () => {
-          const existing = await fetchModelRecord(this.tableModel, normalizeId(id) as string);
+          const existing = await this.store.record(normalizeId(id) as string);
           if (!existing || !matchesFilter(existing, this.fixedData)) return null;
           const next = applyUpdateOperators(existing, update);
           next._id = existing._id;
@@ -543,7 +563,7 @@ export function createModel(config: ModelConfig): any {
             await this.beforeSave(draft);
             Object.assign(next, clone(draft));
           }
-          const saved = await persistModelRecord(this.tableModel, next);
+          const saved = await this.store.persist(next);
           return options.new === false ? existing : saved;
         },
         { single: true }
@@ -551,7 +571,7 @@ export function createModel(config: ModelConfig): any {
     }
 
     static async findOneAndUpdate(filter: any = {}, update: any = {}, options: any = {}): Promise<BaseDocument | null> {
-      const rows = await fetchModelRows(this.tableModel);
+      const rows = await this.store.rows();
       const existing = rows.find((row) => matchesFilter(row, { ...this.fixedData, ...filter }));
 
       if (!existing) {
@@ -567,12 +587,12 @@ export function createModel(config: ModelConfig): any {
       const next = applyUpdateOperators(existing, update);
       next._id = existing._id;
       next.createdAt = existing.createdAt || next.createdAt;
-      const saved = await persistModelRecord(this.tableModel, next);
+      const saved = await this.store.persist(next);
       return new this.DocumentClass(this, options.new === false ? existing : saved);
     }
 
     static async updateMany(filter: any = {}, update: any = {}): Promise<{ modifiedCount: number }> {
-      const rows = await fetchModelRows(this.tableModel);
+      const rows = await this.store.rows();
       let count = 0;
       for (const row of rows) {
         if (!matchesFilter(row, { ...this.fixedData, ...filter })) continue;
@@ -580,24 +600,24 @@ export function createModel(config: ModelConfig): any {
         const next = applyUpdateOperators(row, update);
         next._id = row._id;
         next.createdAt = row.createdAt || next.createdAt;
-        await persistModelRecord(this.tableModel, next);
+        await this.store.persist(next);
       }
       return { modifiedCount: count };
     }
 
     static async deleteMany(filter: any = {}): Promise<{ deletedCount: number }> {
-      const rows = await fetchModelRows(this.tableModel);
+      const rows = await this.store.rows();
       let count = 0;
       for (const row of rows) {
         if (!matchesFilter(row, { ...this.fixedData, ...filter })) continue;
         count += 1;
-        await deleteModelRecord(this.tableModel, row._id);
+        await this.store.remove(row._id);
       }
       return { deletedCount: count };
     }
 
     static async aggregate(pipeline: any[] = []): Promise<any[]> {
-      let rows = await fetchModelRows(this.tableModel);
+      let rows = await this.store.rows();
       rows = rows.filter((row) => matchesFilter(row, this.fixedData));
       
       for (const stage of pipeline) {

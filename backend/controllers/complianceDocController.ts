@@ -12,32 +12,53 @@
  * duplicateDocumentGroup — copies applicableContractTypes + colour, does NOT copy notes
  *
  * Routes:
- *   GET    /api/compliance/documents
- *   GET    /api/compliance/documents/stats
- *   GET    /api/compliance/documents/:id
- *   POST   /api/compliance/documents
- *   PUT    /api/compliance/documents/:id
- *   DELETE /api/compliance/documents/:id
+ *   GET    /api/v1/compliance/catalogue
+ *   GET    /api/v1/compliance/catalogue/stats
+ *   GET    /api/v1/compliance/catalogue/:id
+ *   POST   /api/v1/compliance/catalogue
+ *   PUT    /api/v1/compliance/catalogue/:id
+ *   DELETE /api/v1/compliance/catalogue/:id
  *
- *   GET    /api/compliance/groups
- *   GET    /api/compliance/groups/:id
- *   POST   /api/compliance/groups
- *   PUT    /api/compliance/groups/:id
- *   DELETE /api/compliance/groups/:id
- *   GET    /api/compliance/groups/for-entity/:entityType
- *   POST   /api/compliance/groups/:id/duplicate
+ *   GET    /api/v1/compliance/groups
+ *   GET    /api/v1/compliance/groups/:id
+ *   POST   /api/v1/compliance/groups
+ *   PUT    /api/v1/compliance/groups/:id
+ *   DELETE /api/v1/compliance/groups/:id
+ *   GET    /api/v1/compliance/groups/for-entity/:entityType
+ *   POST   /api/v1/compliance/groups/:id/duplicate
  */
 
 import { Request, Response, NextFunction } from "express";
 import ComplianceDocument from "../models/ComplianceDocument.js";
+import { COMPLIANCE_REMINDER_DAYS } from "../config/clinicianConfig.js";
+import { requiredForFrom } from "../config/complianceCatalogue.js";
+import { recalcAllCompliancePercentages } from "../lib/clinicianCompliance.js";
 import DocumentGroup      from "../models/DocumentGroup.js";
+import { logAudit }       from "../middleware/auditLogger.js";
+
+/** The audit entry of a change to the catalogue or a group, with the values before and after (AUTH 09). */
+const audit = (req: Request, action: string, resource: string, before: any, after: any, detail = "") => {
+  const plain = (record: any) => (record ? JSON.parse(JSON.stringify(record)) : null);
+  const { _id, name } = (after ?? before) as any;
+  return logAudit(req as any, action, resource, {
+    resourceId: String(_id), detail: detail || `${action}: "${name}"`, before: plain(before), after: plain(after),
+  });
+};
 
 /* ══════════════════════════════════════════════
    COMPLIANCE DOCUMENTS
 ══════════════════════════════════════════════ */
 
+/** Answers a request the catalogue refuses: a bad value (400) or a name already in use (409). */
+function sendCatalogueError(err: any, res: Response): boolean {
+  if (err?.code === "23505") res.status(409).json({ message: "A document with this name already exists" });
+  else if (err?.statusCode === 400) res.status(400).json({ message: err.message });
+  else return false;
+  return true;
+}
+
 /**
- * GET /api/compliance/documents
+ * GET /api/v1/compliance/catalogue
  * Query params:
  *   active, category, applicableTo, mandatory,
  *   expirable, autoSendOnBooking, preStartRequired, search
@@ -77,7 +98,7 @@ export const getComplianceDocs = async (req: Request, res: Response, next: NextF
 };
 
 /**
- * GET /api/compliance/documents/stats
+ * GET /api/v1/compliance/catalogue/stats
  */
 export const getComplianceDocStats = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -107,7 +128,7 @@ export const getComplianceDocStats = async (req: Request, res: Response, next: N
 };
 
 /**
- * GET /api/compliance/documents/:id
+ * GET /api/v1/compliance/catalogue/:id
  */
 export const getComplianceDocById = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -126,7 +147,7 @@ export const getComplianceDocById = async (req: Request, res: Response, next: Ne
 };
 
 /**
- * POST /api/compliance/documents
+ * POST /api/v1/compliance/catalogue
  *
  * UPDATED: +clinicianCanUpload (bool, default true)
  *          +visibleToClinician  (bool, default true)
@@ -136,7 +157,7 @@ export const getComplianceDocById = async (req: Request, res: Response, next: Ne
 export const createComplianceDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
-      name, description, category, applicableTo, displayOrder,
+      name, description, category, requiredFor, applicableTo, displayOrder,
       mandatory, expirable, active,
       defaultExpiryDays, reminderDays,
       autoSendOnBooking, preStartRequired,
@@ -157,13 +178,12 @@ export const createComplianceDoc = async (req: Request, res: Response, next: Nex
       name:              name.trim(),
       description:       description?.trim() || "",
       category:          category          ?? "other",
-      applicableTo:      applicableTo      ?? ["Clinician"],
+      requiredFor:       requiredForFrom({ requiredFor, applicableTo, mandatory }),
       displayOrder:      displayOrder      ?? 0,
-      mandatory:         mandatory         ?? true,
-      expirable:         expirable         ?? false,
+      expirable:         expirable         ?? null,
       active:            active            ?? true,
-      defaultExpiryDays: defaultExpiryDays ?? 365,
-      reminderDays:      Array.isArray(reminderDays) ? reminderDays : [30, 14, 7, 0],
+      defaultExpiryDays: defaultExpiryDays ?? null,
+      reminderDays:      reminderDays ?? (category === "training" ? COMPLIANCE_REMINDER_DAYS.training : COMPLIANCE_REMINDER_DAYS.document),
       autoSendOnBooking: autoSendOnBooking ?? false,
       preStartRequired:  preStartRequired  ?? false,
       templateFileUrl:   templateFileUrl   || "",
@@ -176,22 +196,25 @@ export const createComplianceDoc = async (req: Request, res: Response, next: Nex
       createdBy: (req as any).user._id,
     });
 
+    await audit(req, "CREATE_COMPLIANCE_DOCUMENT", "ComplianceDocument", null, doc);
+    await recalcAllCompliancePercentages(); // what is required has changed (CMP 05)
     res.status(201).json({ doc, message: "Compliance document created" });
   } catch (err: any) {
+    if (sendCatalogueError(err, res)) return;
     console.error("createComplianceDoc ERROR:", err.message);
     res.status(500).json({ message: "Failed to create document" });
   }
 };
 
 /**
- * PUT /api/compliance/documents/:id
+ * PUT /api/v1/compliance/catalogue/:id
  *
  * UPDATED: +clinicianCanUpload, +visibleToClinician, +defaultReminderDays, +notes
  */
 export const updateComplianceDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
-      name, description, category, applicableTo, displayOrder,
+      name, description, category, requiredFor, applicableTo, displayOrder,
       mandatory, expirable, active,
       defaultExpiryDays, reminderDays,
       autoSendOnBooking, preStartRequired,
@@ -203,13 +226,18 @@ export const updateComplianceDoc = async (req: Request, res: Response, next: Nex
       notes,
     } = req.body;
 
+    const existing: any = await ComplianceDocument.findById(req.params.id).lean();
+    if (!existing) return res.status(404).json({ message: "Document not found" });
+
+    const renamed = name !== undefined && name.trim() !== existing.name;
     const updateFields = {
       ...(name                !== undefined && { name: name.trim() }),
+      // Documents and imports that use the earlier name still find this entry.
+      ...(renamed && { aliases: [...new Set([...existing.aliases, existing.name])] }),
       ...(description         !== undefined && { description: description.trim() }),
       ...(category            !== undefined && { category }),
-      ...(applicableTo        !== undefined && { applicableTo }),
+      requiredFor: requiredForFrom({ requiredFor, applicableTo, mandatory }, existing.requiredFor),
       ...(displayOrder        !== undefined && { displayOrder }),
-      ...(mandatory           !== undefined && { mandatory }),
       ...(expirable           !== undefined && { expirable }),
       ...(active              !== undefined && { active }),
       ...(defaultExpiryDays   !== undefined && { defaultExpiryDays }),
@@ -232,24 +260,31 @@ export const updateComplianceDoc = async (req: Request, res: Response, next: Nex
     );
     if (!doc) return res.status(404).json({ message: "Document not found" });
 
+    await audit(req, "UPDATE_COMPLIANCE_DOCUMENT", "ComplianceDocument", existing, doc);
+    await recalcAllCompliancePercentages();
     res.json({ doc, message: "Document updated" });
   } catch (err: any) {
+    if (sendCatalogueError(err, res)) return;
     console.error("updateComplianceDoc ERROR:", err.message);
     res.status(500).json({ message: "Failed to update document" });
   }
 };
 
 /**
- * DELETE /api/compliance/documents/:id
+ * DELETE /api/v1/compliance/catalogue/:id
  */
 export const deleteComplianceDoc = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const doc = await ComplianceDocument.findByIdAndDelete(req.params.id);
+    if (!doc) return res.status(404).json({ message: "Document not found" });
+    const groups = await DocumentGroup.find({ documents: req.params.id }).select("name").lean();
     await DocumentGroup.updateMany(
       { documents: req.params.id },
       { $pull: { documents: req.params.id } }
     );
-    const doc = await ComplianceDocument.findByIdAndDelete(req.params.id);
-    if (!doc) return res.status(404).json({ message: "Document not found" });
+    await audit(req, "DELETE_COMPLIANCE_DOCUMENT", "ComplianceDocument", doc, null,
+      `Deleted "${(doc as any).name}" from the catalogue and from ${groups.length} group(s)${groups.length ? `: ${groups.map((g: any) => g.name).join(", ")}` : ""}`);
+    await recalcAllCompliancePercentages();
 
     res.json({ message: "Document deleted and removed from all groups" });
   } catch (err: any) {
@@ -263,12 +298,12 @@ export const deleteComplianceDoc = async (req: Request, res: Response, next: Nex
 ══════════════════════════════════════════════ */
 
 /**
- * GET /api/compliance/groups
+ * GET /api/v1/compliance/groups
  * Query params: active, applicableEntityTypes, autoAssignOnBooking,
  *               isPreStartChecklist, applicableContractTypes (NEW)
  *
  * UPDATED: +?applicableContractTypes= filter (spec §5)
- *   e.g. /api/compliance/groups?applicableContractTypes=ARRS
+ *   e.g. /api/v1/compliance/groups?applicableContractTypes=ARRS
  *        returns only groups where applicableContractTypes includes "ARRS"
  */
 export const getDocumentGroups = async (req: Request, res: Response, next: NextFunction) => {
@@ -312,7 +347,7 @@ export const getDocumentGroups = async (req: Request, res: Response, next: NextF
 };
 
 /**
- * GET /api/compliance/groups/for-entity/:entityType
+ * GET /api/v1/compliance/groups/for-entity/:entityType
  */
 export const getGroupsForEntity = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -333,7 +368,7 @@ export const getGroupsForEntity = async (req: Request, res: Response, next: Next
 };
 
 /**
- * GET /api/compliance/groups/:id
+ * GET /api/v1/compliance/groups/:id
  */
 export const getDocumentGroupById = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -354,7 +389,7 @@ export const getDocumentGroupById = async (req: Request, res: Response, next: Ne
 };
 
 /**
- * POST /api/compliance/groups
+ * POST /api/v1/compliance/groups
  *
  * UPDATED: +applicableContractTypes (array, e.g. ['ARRS','EA'])
  *          +colour                  (string, UI badge hex/name)
@@ -397,6 +432,7 @@ export const createDocumentGroup = async (req: Request, res: Response, next: Nex
       .populate("documents", "name displayOrder mandatory expirable active category")
       .lean();
 
+    await audit(req, "CREATE_DOCUMENT_GROUP", "DocumentGroup", null, group);
     res.status(201).json({ group: populated, message: "Document group created" });
   } catch (err: any) {
     console.error("createDocumentGroup ERROR:", err.message);
@@ -405,7 +441,7 @@ export const createDocumentGroup = async (req: Request, res: Response, next: Nex
 };
 
 /**
- * PUT /api/compliance/groups/:id
+ * PUT /api/v1/compliance/groups/:id
  *
  * UPDATED: +applicableContractTypes, +colour, +notes
  */
@@ -437,6 +473,7 @@ export const updateDocumentGroup = async (req: Request, res: Response, next: Nex
       updatedBy: (req as any).user._id,
     };
 
+    const existing = await DocumentGroup.findById(req.params.id).lean();
     const group = await DocumentGroup.findByIdAndUpdate(
       req.params.id, updateFields,
       { new: true, runValidators: true }
@@ -444,6 +481,7 @@ export const updateDocumentGroup = async (req: Request, res: Response, next: Nex
 
     if (!group) return res.status(404).json({ message: "Document group not found" });
 
+    await audit(req, "UPDATE_DOCUMENT_GROUP", "DocumentGroup", existing, await DocumentGroup.findById(req.params.id).lean());
     res.json({ group, message: "Document group updated" });
   } catch (err: any) {
     console.error("updateDocumentGroup ERROR:", err.message);
@@ -452,12 +490,13 @@ export const updateDocumentGroup = async (req: Request, res: Response, next: Nex
 };
 
 /**
- * DELETE /api/compliance/groups/:id
+ * DELETE /api/v1/compliance/groups/:id
  */
 export const deleteDocumentGroup = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const group = await DocumentGroup.findByIdAndDelete(req.params.id);
     if (!group) return res.status(404).json({ message: "Document group not found" });
+    await audit(req, "DELETE_DOCUMENT_GROUP", "DocumentGroup", group, null);
     res.json({ message: "Document group deleted" });
   } catch (err: any) {
     console.error("deleteDocumentGroup ERROR:", err.message);
@@ -466,7 +505,7 @@ export const deleteDocumentGroup = async (req: Request, res: Response, next: Nex
 };
 
 /**
- * POST /api/compliance/groups/:id/duplicate
+ * POST /api/v1/compliance/groups/:id/duplicate
  *
  * UPDATED: copies applicableContractTypes + colour from source
  *          does NOT copy notes (spec §6 — admin adds fresh notes to clone)
@@ -502,6 +541,7 @@ export const duplicateDocumentGroup = async (req: Request, res: Response, next: 
       .populate("documents", "name displayOrder mandatory expirable active category")
       .lean();
 
+    await audit(req, "CREATE_DOCUMENT_GROUP", "DocumentGroup", null, copy, `Copied "${source.name}" to "${name}"`);
     res.status(201).json({ group: populated, message: "Group duplicated successfully" });
   } catch (err: any) {
     console.error("duplicateDocumentGroup ERROR:", err.message);

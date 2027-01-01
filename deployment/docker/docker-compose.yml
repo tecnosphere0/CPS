@@ -26,7 +26,7 @@ services:
       dockerfile: deployment/docker/backend.Dockerfile
     container_name: cps-backend-dev
     restart: unless-stopped
-    environment:
+    environment: &backend_environment
       NODE_ENV: ${NODE_ENV:-production}
       PORT: 5000
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-cps-dev}?schema=public&sslmode=disable
@@ -60,6 +60,23 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  # The scheduled jobs (node-cron). It waits for the backend, which applies the migrations.
+  worker:
+    build:
+      context: ../..
+      dockerfile: deployment/docker/backend.Dockerfile
+    container_name: cps-worker-dev
+    restart: unless-stopped
+    entrypoint: ["node", "dist/worker.js"]
+    environment: *backend_environment
+    volumes:
+      - uploads_data:/app/uploads
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      disable: true
 
   frontend:
     build:

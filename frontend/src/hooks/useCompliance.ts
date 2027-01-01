@@ -76,7 +76,10 @@ export const useCreateComplianceDoc = (): UseMutationResult<any, Error, Record<s
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (data: Record<string, unknown>) => complianceDocsAPI.create(data).then((r: { data: any }) => r.data),
-    onSuccess: async () => await qc.invalidateQueries({ queryKey: QK.COMPLIANCE_DOCS }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: QK.COMPLIANCE_DOCS });
+      qc.invalidateQueries({ queryKey: QK.CLINICIANS }); // what is required changes the percentages
+    },
   });
 };
 
@@ -87,6 +90,7 @@ export const useUpdateComplianceDoc = (): UseMutationResult<any, Error, { id: st
     onSuccess: (_, { id }) => {
       qc.invalidateQueries({ queryKey: QK.COMPLIANCE_DOCS });
       qc.invalidateQueries({ queryKey: QK.COMPLIANCE_DOC(id) });
+      qc.invalidateQueries({ queryKey: QK.CLINICIANS });
     },
   });
 };

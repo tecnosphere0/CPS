@@ -62,33 +62,49 @@ export const CLINICAL_DATA_SOURCE: "clinician_record" | "external" = "clinician_
  * they are recorded here to confirm.
  * ASSUMPTION TO CONFIRM (§10 pt5/pt6).
  */
-/**
- * CLN 04 — compliance document tracking. Editable doc-type list + file rules + reminder
- * schedule. The §10 points below are FLAGGED DEFAULTS, NOT signed decisions.
- */
+/** The 10 documents of Appendix A Module 06, as the first migration puts them in the catalogue. The catalogue decides which are required. */
 export const COMPLIANCE_DOC_TYPES = [
   "DPA", "NDA", "Confidentiality", "Passport", "Indemnity", "DBS",
   "Mandatory Training", "GPhC", "CCG NMP", "Prescribing Policies",
 ] as const;
 
-// §10 pt15 — allowed file types + max size (ASSUMPTION TO CONFIRM).
+// Module 06 section 10 pt15: file types and size of compliance documents.
 export const COMPLIANCE_ALLOWED_FILE_TYPES = ["pdf", "jpg", "jpeg", "png", "doc", "docx"] as const;
-export const COMPLIANCE_MAX_FILE_MB = 25;
-// §10 pt15 — how long expired docs are kept, and who may delete (ASSUMPTION TO CONFIRM).
-export const COMPLIANCE_EXPIRED_RETENTION_DAYS = 365 * 7; // aligned to the 7-year policy
+export const COMPLIANCE_MAX_FILE_MB = Number(process.env.COMPLIANCE_MAX_FILE_MB) || 25;
+/** One bulk upload (CMP 03): "many files" in section 10 pt8, which gives no figure. */
+export const COMPLIANCE_BULK_MAX_FILES = 50;
+export const COMPLIANCE_BULK_MAX_MB = 250;
+/** How long a link to a compliance file works. Section 10 pt9 says "short-lived" and gives no figure. */
+export const COMPLIANCE_FILE_LINK_SECONDS = 120;
+// Section 10 pt15: how long expired documents are kept, and who may delete.
+export const COMPLIANCE_EXPIRED_RETENTION_DAYS = 365 * 7;
 export const COMPLIANCE_DELETE_ROLES = ["super_admin"] as const;
 
-// §10 pt1 — alert timing. The docs give conflicting schedules; ASSUMED reminder points
-// (days before expiry). ASSUMPTION TO CONFIRM (§10 pt1).
-export const COMPLIANCE_REMINDER_DAYS = [28, 14, 7, 0] as const;
+/** The bands of the expiry view, in days until expiry (section 10 pt11). A document is valid on its expiry date itself. */
+export const COMPLIANCE_EXPIRY_BANDS = [
+  { key: "expired", from: -Infinity, to: -1 },
+  { key: "upTo7", from: 0, to: 7 },
+  { key: "from8To14", from: 8, to: 14 },
+  { key: "from15To30", from: 15, to: 30 },
+] as const;
 
-// §10 pt4 — compliance-% formula. ASSUMED: % = approved mandatory / total mandatory, an
-// EXPIRED doc counts as MISSING, and a clinician with NO mandatory docs reads as 0%
-// ("pending" — an empty/new clinician is not compliant yet, since % reflects completeness).
-// Which docs are required per clinician type is ALSO unconfirmed here.
-// ASSUMPTION TO CONFIRM (§10 pt4).
-export const COMPLIANCE_EXPIRED_COUNTS_AS_MISSING = true;
-export const COMPLIANCE_EMPTY_IS_FULL = false;
+/**
+ * Module 06 section 10 pt4: the days before expiry at which a message is sent; once a document has expired, one
+ * every day until it is renewed. To the clinician (CMP 07): what a new catalogue entry starts with; the days of each
+ * entry are set in the catalogue. An approved document is shown as "expiring" from the first of them.
+ */
+export const COMPLIANCE_REMINDER_DAYS = { document: [30, 14, 7, 0], training: [60, 30, 7, 0] };
+/**
+ * To the ops manager (CMP 08). ASSUMPTION TO CONFIRM: "28 days, then weekly" is read as 28, 21, 14, 7 and 0 days;
+ * section 10 pt14 names the ops manager only for the day of expiry. The director gets no email.
+ */
+export const COMPLIANCE_MANAGEMENT_DAYS = { document: [28, 21, 14, 7, 0], training: [60, 30, 7, 0] };
+/** The day of the weekly summary for Compliance and Training: Monday. ASSUMPTION TO CONFIRM: section 10 pt14 names no day. */
+export const COMPLIANCE_SUMMARY_WEEKDAY = 1;
+/** The daily job does not start before this hour in the UK (section 10 pt13). */
+export const COMPLIANCE_JOB_HOUR = 6;
+/** Who gets reminders (section 10 pt13): not inactive clinicians, and not leavers. */
+export const CURRENT_CLINICIAN_STATUSES = ["active", "onboarding"];
 
 export const CLINICIAN_ROLE_VISIBILITY = {
   // pt6 — finance is NOT named for clinician profiles (assumed excluded). NOTE: the live

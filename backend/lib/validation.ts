@@ -9,6 +9,8 @@ import { z } from "zod";
 import { Request, Response, NextFunction } from "express";
 import { findUnknownPlaceholders } from "./mergeFields.js";
 import { validateDocumentFile } from "./documentPolicy.js";
+import { isUuid, toDateColumn } from "./tableStore.js";
+import { COMPLIANCE_BULK_MAX_FILES } from "../config/clinicianConfig.js";
 
 // ─── AUTH SCHEMAS ────────────────────────────────────────────────────────────
 export const loginSchema = z.object({
@@ -467,18 +469,6 @@ export const setAvailabilitySchema = z.object({
   }).passthrough().optional(),
 }).passthrough();
 
-export const bulkComplianceSchema = z.object({
-  documents: z.array(z.object({
-    clinicianId: z.string().trim().min(1, "clinicianId is required").max(100),
-    docName:     z.string().trim().min(1, "docName is required").max(255),
-    docKey:      z.string().trim().max(100).optional(),
-    fileUrl:     z.string().trim().max(1000).optional(),
-    fileName:    z.string().trim().max(255).optional(),
-    expiryDate:  z.string().trim().max(50).nullable().optional(),
-    mandatory:   z.boolean().optional(),
-  })).min(1, "documents[] must not be empty"),
-});
-
 export const createClinicianSchema = z.object({
   fullName: z.string().trim().min(1).max(255).optional(),
   name: z.string().trim().min(1).max(255).optional(),
@@ -579,12 +569,93 @@ export const updateClinicianComplianceDocSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
+/** Days before expiry, the first reminder first. */
+const reminderDays = z.array(z.coerce.number().int().min(0).max(365)).max(20).transform((days) => [...new Set(days)].sort((a, b) => b - a));
+
+/* ── Module 06: clinicians' compliance documents ─────────────────────────── */
+export const uuidParam = z.string().trim().refine(isUuid, "Not a valid id");
+
+/** A calendar day, kept as "YYYY-MM-DD"; empty means no date. */
+const calendarDay = z.string().trim().max(50).nullable().transform((value, ctx) => {
+  try {
+    return toDateColumn(value, "expiryDate");
+  } catch (err: any) {
+    ctx.addIssue({ code: "custom", message: err.message });
+    return z.NEVER;
+  }
+});
+
+/** A file already in the object store: its address and its name. */
+const storedFile = {
+  fileUrl:  z.string().trim().max(2048).optional(),
+  fileName: z.string().trim().max(400).optional(),
+};
+
+export const clinicianDocumentSchema = z.object({
+  docName:    z.string().trim().max(200).optional(),
+  docKey:     z.string().trim().max(200).optional(),
+  notes:      z.string().max(2000).optional(),
+  mandatory:  z.union([z.boolean(), z.enum(["true", "false"])]).optional(),
+  expiryDate: calendarDay.optional(),
+  ...storedFile,
+});
+
+export const addCertificateSchema = z.object({
+  name:       z.string().trim().min(1, "name is required").max(200),
+  expiryDate: calendarDay.optional(),
+  ...storedFile,
+});
+export const updateCertificateSchema = addCertificateSchema.partial();
+
+/** The version the reviewer looked at: a decision is about that file and that date only. */
+const reviewedVersion = z.string({ message: "version is required: open the document before you decide" }).trim().min(1).max(64);
+
+/** The reviewer confirms the expiry date, or corrects it (CMP 02). */
+export const approveComplianceDocSchema = z.object({ expiryDate: calendarDay.optional(), version: reviewedVersion });
+
+const fromJson = (value: unknown) => {
+  if (typeof value !== "string") return value;
+  try { return JSON.parse(value); } catch { return value; }
+};
+
+/** The rows of a bulk upload (CMP 03); next to files, a multipart request carries them as JSON text. */
+export const bulkComplianceSchema = z.object({
+  documents: z.preprocess(fromJson, z.array(z.object({
+    clinicianId:     uuidParam,
+    catalogueId:     uuidParam,
+    certificateName: z.string().trim().max(200).optional(),
+    expiryDate:      calendarDay.optional(),
+    fileName:        z.string().trim().min(1, "fileName is required").max(255),
+    size:            z.number().nonnegative().optional(),
+    fileUrl:         z.string().trim().max(1000).optional(),
+  })).min(1, "documents[] must not be empty").max(COMPLIANCE_BULK_MAX_FILES)),
+});
+
+/** What the browser is about to upload. */
+export const blobUploadTokenSchema = z.object({
+  contentType: z.string().trim().max(200).optional(),
+  size:        z.coerce.number().nonnegative().optional(),
+  fileName:    z.string().trim().max(400).optional(),
+});
+
+export const fileLinkSchema = z.object({ download: z.boolean().optional() }).default({});
+
+export const complianceListQuerySchema = z.object({
+  opsManager:    z.union([z.literal(""), uuidParam]).optional(),
+  client:        z.string().trim().max(100).optional(),
+  clinicianType: z.string().trim().max(50).optional(),
+  document:      z.union([z.literal(""), uuidParam]).optional(),
+  search:        z.string().trim().max(255).optional(),
+});
+export const complianceExportQuerySchema = complianceListQuerySchema.extend({ format: z.enum(["csv", "pdf"]) });
+
 export const rejectComplianceDocSchema = z.object({
   reason: z.string().trim().min(1, "reason is required").max(1000),
+  version: reviewedVersion,
 });
 
 export const assignComplianceGroupsSchema = z.object({
-  groupIds: z.array(z.union([z.string(), z.number()])),
+  groupIds: z.array(z.union([z.string().trim().max(100), z.number()])).max(100),
 });
 
 export const updateCPPEDocSchema = z.object({
@@ -937,24 +1008,39 @@ export const systemAccessRequestSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
 });
 
+const flagQuery = z.enum(["true", "false"]).optional();
+const wordQuery = z.string().trim().max(255).optional();
+export const catalogueQuerySchema = z.object({
+  active: flagQuery, mandatory: flagQuery, expirable: flagQuery, autoSendOnBooking: flagQuery, preStartRequired: flagQuery,
+  category: wordQuery, applicableTo: wordQuery, search: wordQuery,
+});
+export const documentGroupQuerySchema = z.object({
+  active: flagQuery, autoAssignOnBooking: flagQuery, isPreStartChecklist: flagQuery,
+  applicableEntityTypes: wordQuery, applicableContractTypes: wordQuery,
+});
+
+/** One word or a list of them. */
+const wordOrWords = z.union([z.string().trim().max(50), z.array(z.string().trim().max(50)).max(20)]);
+
 export const createComplianceDocSchema = z.object({
   name: z.string().trim().min(1, "Document name is required").max(255),
   description: z.string().trim().max(2000).optional(),
   category: z.string().trim().max(100).optional(),
-  applicableTo: z.any().optional(),
+  requiredFor: z.array(z.string().trim().max(50)).max(10).optional(),
+  applicableTo: wordOrWords.nullable().optional(),
   displayOrder: z.union([z.number(), z.string()]).optional(),
   mandatory: z.boolean().optional(),
-  expirable: z.boolean().optional(),
+  expirable: z.boolean().nullable().optional(),
   active: z.boolean().optional(),
-  defaultExpiryDays: z.union([z.number(), z.string()]).optional(),
-  reminderDays: z.any().optional(),
+  defaultExpiryDays: z.union([z.number(), z.string()]).nullable().optional(),
+  reminderDays: reminderDays.optional(),
   autoSendOnBooking: z.boolean().optional(),
   preStartRequired: z.boolean().optional(),
   templateFileUrl: z.string().trim().max(500).optional(),
   templateFileName: z.string().trim().max(255).optional(),
   clinicianCanUpload: z.boolean().optional(),
   visibleToClinician: z.boolean().optional(),
-  defaultReminderDays: z.union([z.number(), z.string()]).optional(),
+  defaultReminderDays: z.union([z.number(), z.string()]).nullable().optional(),
   notes: z.string().trim().max(2000).optional(),
 });
 
@@ -962,20 +1048,21 @@ export const updateComplianceDocSchema = z.object({
   name: z.string().trim().max(255).optional(),
   description: z.string().trim().max(2000).optional(),
   category: z.string().trim().max(100).optional(),
-  applicableTo: z.any().optional(),
+  requiredFor: z.array(z.string().trim().max(50)).max(10).optional(),
+  applicableTo: wordOrWords.nullable().optional(),
   displayOrder: z.union([z.number(), z.string()]).optional(),
   mandatory: z.boolean().optional(),
-  expirable: z.boolean().optional(),
+  expirable: z.boolean().nullable().optional(),
   active: z.boolean().optional(),
-  defaultExpiryDays: z.union([z.number(), z.string()]).optional(),
-  reminderDays: z.any().optional(),
+  defaultExpiryDays: z.union([z.number(), z.string()]).nullable().optional(),
+  reminderDays: reminderDays.optional(),
   autoSendOnBooking: z.boolean().optional(),
   preStartRequired: z.boolean().optional(),
   templateFileUrl: z.string().trim().max(500).optional(),
   templateFileName: z.string().trim().max(255).optional(),
   clinicianCanUpload: z.boolean().optional(),
   visibleToClinician: z.boolean().optional(),
-  defaultReminderDays: z.union([z.number(), z.string()]).optional(),
+  defaultReminderDays: z.union([z.number(), z.string()]).nullable().optional(),
   notes: z.string().trim().max(2000).optional(),
 });
 
@@ -984,8 +1071,8 @@ export const createDocumentGroupSchema = z.object({
   description: z.string().trim().max(2000).optional(),
   displayOrder: z.union([z.number(), z.string()]).optional(),
   active: z.boolean().optional(),
-  applicableEntityTypes: z.any().optional(),
-  documents: z.array(z.any()).optional(),
+  applicableEntityTypes: z.array(z.string().trim().max(50)).max(20).optional(),
+  documents: z.array(z.string().trim().max(100)).max(500).optional(),
   isPreStartChecklist: z.boolean().optional(),
   autoAssignOnBooking: z.boolean().optional(),
   applicableContractTypes: z.array(z.string()).optional(),
@@ -998,8 +1085,8 @@ export const updateDocumentGroupSchema = z.object({
   description: z.string().trim().max(2000).optional(),
   displayOrder: z.union([z.number(), z.string()]).optional(),
   active: z.boolean().optional(),
-  applicableEntityTypes: z.any().optional(),
-  documents: z.array(z.any()).optional(),
+  applicableEntityTypes: z.array(z.string().trim().max(50)).max(20).optional(),
+  documents: z.array(z.string().trim().max(100)).max(500).optional(),
   isPreStartChecklist: z.boolean().optional(),
   autoAssignOnBooking: z.boolean().optional(),
   applicableContractTypes: z.array(z.string()).optional(),
@@ -1094,7 +1181,7 @@ export const checkComplianceQuerySchema = z.object({
 });
 
 export const duplicateDocumentGroupSchema = z.object({
-  newName: z.string().trim().max(255).optional(),
+  name: z.string().trim().min(1, "New group name is required").max(255),
 });
 
 

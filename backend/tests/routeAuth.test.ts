@@ -172,7 +172,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
         "/api/auth/me",
         "/api/finance/dashboard",
         "/api/clients/hierarchy",
-        "/api/compliance/documents",
+        "/api/v1/compliance/catalogue",
         "/api/clinicians",
         "/api/leaves",
         "/api/rota",
@@ -332,7 +332,7 @@ describe("AUTH 06: Role Based Route Protection & IDOR Scoping", () => {
 
     it("[IDOR 04: compliance] clinician A cannot access clinician B's compliance records", async () => {
       const res = await request(app)
-        .get(`/api/clinicians/${clinicianB._id}/compliance`)
+        .get(`/api/v1/compliance/clinicians/${clinicianB._id}/documents`)
         .set("Authorization", `Bearer ${tokenClinicianA}`);
       expect([403, 404]).toContain(res.status);
       expect(res.status).not.toBe(200);

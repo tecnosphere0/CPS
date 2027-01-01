@@ -119,10 +119,13 @@ function prepareAudit(
         .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[REDACTED_EMAIL]")
     : "";
 
+  const recordAfter: any = opts.after ? sanitizeAuditPayload(opts.after) : {};
   const enrichedAfter = {
-    ...(opts.after ? sanitizeAuditPayload(opts.after) : {}),
+    ...recordAfter,
     correlationId,
-    status: opts.status ?? "success",
+    // The outcome of the action, unless the record has a status of its own ("approved"): that is the
+    // value after the change and must not be written over.
+    status: opts.status ?? recordAfter.status ?? "success",
     detail: sanitizedDetail || undefined,
     clinician_id: opts.clinician_id ? String(opts.clinician_id) : undefined,
   };
@@ -216,6 +219,21 @@ export const logAudit = async (
     );
   }
 };
+
+/**
+ * The same entry, written by query() and so inside the transaction of inTransaction(): it is kept or undone together
+ * with what it describes, and when it cannot be written nothing is.
+ */
+export async function logAuditInTransaction(req: CustomRequest, action: string, resource: string, opts: AuditLogOptions = {}): Promise<void> {
+  const { prismaData: p, legacyData } = prepareAudit(req, action, resource, opts);
+  await query(
+    `INSERT INTO audit_logs (id, user_id, action, entity, entity_id, ip_address, before, after, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9)`,
+    [p.id, p.user?.connect.id ?? null, p.action, p.entity, p.entityId, p.ipAddress, p.before === undefined ? null : JSON.stringify(p.before), JSON.stringify(p.after), p.createdAt.toISOString()]); // the column is in UTC
+  await query(
+    `INSERT INTO app_records (model, id, data, created_at, updated_at) VALUES ($1, $2, $3::jsonb, NOW(), NOW())`,
+    [AUDIT_MODEL, uuidv4(), JSON.stringify(legacyData)]);
+}
 
 /**
  * Transactional Audit Logger (AUTH 09)

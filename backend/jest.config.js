@@ -1,4 +1,7 @@
 process.env.CAPTCHA_PROVIDER = "mock";
+// Tests never send mail: nothing listens here, whatever backend/.env says.
+process.env.EMAIL_HOST = "127.0.0.1";
+process.env.EMAIL_PORT = "1";
 process.env.AUTH_RETURN_TOKEN_IN_BODY = "true";
 
 export default {

@@ -1,6 +1,7 @@
 import { lazy, Suspense, ReactNode } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import ProtectedRoute from "../components/ProtectedRoute";
+import { COMPLIANCE_VIEW_ROLES } from "../config/clinicianRoleVisibility";
 import { FINANCE_DASHBOARD_ROLES } from "../data/sidebarConfig";
 import DashboardLayout from "../layouts/DashboardLayout";
 
@@ -35,6 +36,8 @@ const NotificationsPage = lazy(() => import("../pages/super-admin/NotificationsP
 // ── Module 2 — Compliance
 const ComplianceDocumentsListPage = lazy(() => import("../pages/super-admin/client-managemnet/ComplianceDocumentsListPage"));
 const ComplianceDocumentDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/ComplianceDocumentDetailPage"));
+const ComplianceOverviewPage = lazy(() => import("../pages/super-admin/Clinician-Management/ComplianceOverviewPage"));
+const ComplianceBulkUploadPage = lazy(() => import("../pages/super-admin/Clinician-Management/ComplianceBulkUploadPage"));
 const ComplianceGroupsPage = lazy(() => import("../pages/super-admin/client-managemnet/CompliancePanel"));
 const DocumentGroupDetailPage = lazy(() => import("../pages/super-admin/client-managemnet/DocumentGroupDetailPage"));
 
@@ -163,14 +166,18 @@ const AppRouter = () => (
 
 
     {/* ── Compliance ────────────────────────────────────── */}
+    <Route path="/dashboard/compliance"
+      element={<P roles={COMPLIANCE_VIEW_ROLES}><ComplianceOverviewPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/documents"
-      element={<P roles={["super_admin", "ops_manager"]}><ComplianceDocumentsListPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training"]}><ComplianceDocumentsListPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/documents/:id"
-      element={<P roles={["super_admin", "ops_manager"]}><ComplianceDocumentDetailPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training"]}><ComplianceDocumentDetailPage /></P>} />
+    <Route path="/dashboard/super-admin/compliance/bulk-upload"
+      element={<P roles={["super_admin", "compliance_training"]}><ComplianceBulkUploadPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/groups"
-      element={<P roles={["super_admin", "ops_manager"]}><ComplianceGroupsPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training", "ops_manager"]}><ComplianceGroupsPage /></P>} />
     <Route path="/dashboard/super-admin/compliance/groups/:id"
-      element={<P roles={["super_admin", "ops_manager"]}><DocumentGroupDetailPage /></P>} />
+      element={<P roles={["super_admin", "compliance_training", "ops_manager"]}><DocumentGroupDetailPage /></P>} />
 
     {/* ── Module 3 — Clinician Management ──────────────── */}
     <Route path="/dashboard/clinicians"

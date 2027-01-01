@@ -1,100 +1,83 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-/**
- * CLN 04 — direct-to-Blob large-file upload orchestrator.
- * The multipart path must stay the default (local/dev + small files + any fallback);
- * the blob path is used only when the backend reports blob mode AND an uploader is wired.
- */
+/** How a compliance file leaves the browser: straight to the private store when the server allows it, else in the request. */
 
-const { post, patch } = vi.hoisted(() => ({ post: vi.fn(), patch: vi.fn() }));
-const { blobUpload } = vi.hoisted(() => ({ blobUpload: vi.fn() }));
+const { post, patch, put } = vi.hoisted(() => ({ post: vi.fn(), patch: vi.fn(), put: vi.fn() }));
 
 vi.mock("./client", () => ({
   default: { post, patch, defaults: { baseURL: "http://api.test/api" } },
 }));
-vi.mock("@vercel/blob/client", () => ({ upload: blobUpload }));
+vi.mock("@vercel/blob/client", () => ({ put }));
 
-import { clinicianService, setBlobUploader, bindDefaultBlobUploader } from "./clinicianService";
+import { clinicianService } from "./clinicianService";
 
 const makeFile = () => new File([new Uint8Array(10)], "dbs.pdf", { type: "application/pdf" });
 
-describe("uploadComplianceDocument — blob vs multipart branch", () => {
+describe("uploadComplianceDocument", () => {
+  const recorded = () => patch.mock.calls[0][1];
   beforeEach(() => {
     post.mockReset();
-    patch.mockReset();
-    blobUpload.mockReset();
-    patch.mockResolvedValue({ data: { doc: {} } });
-    setBlobUploader(null);
+    patch.mockReset().mockResolvedValue({ data: { doc: {} } });
+    put.mockReset();
   });
 
-  it("blob mode + wired uploader → uploads to Blob then records the URL as metadata (not FormData)", async () => {
-    post.mockResolvedValue({ data: { mode: "blob" } });
-    const upload = vi.fn().mockResolvedValue({ url: "https://x.public.blob.vercel-storage.com/dbs.pdf" });
-    setBlobUploader(upload);
-
+  it("sends the file to the path and with the token that the server gave, as a private file, and records that path", async () => {
+    post.mockResolvedValue({ data: { mode: "blob", pathname: "compliance/c1/1.pdf", clientToken: "token" } });
     await clinicianService.uploadComplianceDocument("c1", null, makeFile(), { docName: "DBS" });
-
-    expect(upload).toHaveBeenCalledOnce();
-    const body = patch.mock.calls[0][1];
-    expect(body instanceof FormData).toBe(false);
-    expect(body.fileUrl).toBe("https://x.public.blob.vercel-storage.com/dbs.pdf");
-    expect(body.fileName).toBe("dbs.pdf");
+    expect(post).toHaveBeenCalledWith("/v1/compliance/clinicians/c1/documents/blob-upload-token", { contentType: "application/pdf", size: 10, fileName: "dbs.pdf" });
+    expect(put).toHaveBeenCalledWith("compliance/c1/1.pdf", expect.any(File), { access: "private", token: "token", contentType: "application/pdf" });
+    expect(recorded()).toEqual({ docName: "DBS", fileUrl: "compliance/c1/1.pdf", fileName: "dbs.pdf" });
   });
 
-  it("precheck 409 (blob not enabled) → multipart FormData upload", async () => {
-    post.mockRejectedValue({ response: { status: 409 } });
-
+  it("sends the file in the request when the server says so (409), and when the store cannot be reached", async () => {
+    post.mockRejectedValueOnce({ response: { status: 409 } });
     await clinicianService.uploadComplianceDocument("c1", null, makeFile(), { docName: "DBS" });
+    expect(put).not.toHaveBeenCalled();
+    expect(recorded()).toBeInstanceOf(FormData);
 
-    const body = patch.mock.calls[0][1];
-    expect(body instanceof FormData).toBe(true);
-  });
-
-  it("blob mode but NO uploader wired → multipart FormData upload (local/dev unchanged)", async () => {
-    post.mockResolvedValue({ data: { mode: "blob" } });
-    setBlobUploader(null);
-
+    patch.mockClear();
+    post.mockResolvedValue({ data: { mode: "blob", pathname: "compliance/c1/1.pdf", clientToken: "token" } });
+    put.mockRejectedValue(new Error("store down"));
     await clinicianService.uploadComplianceDocument("c1", null, makeFile(), { docName: "DBS" });
+    expect((recorded() as FormData).get("file")).toBeInstanceOf(File);
+  });
+});
 
-    const body = patch.mock.calls[0][1];
-    expect(body instanceof FormData).toBe(true);
+describe("saveBulkUpload (CMP 03)", () => {
+  const draft = (name: string, clinicianId: string) =>
+    ({ key: name, file: new File([name], name, { type: "application/pdf" }), clinicianId, catalogueId: "dbs", certificateName: "", expiryDate: "" });
+  const saves = () => post.mock.calls.filter(([url]) => url === "/v1/compliance/bulk-upload").map(([, body]) => body);
+
+  beforeEach(() => { post.mockReset(); put.mockReset(); });
+  /** The server gives a path of its own for each file. */
+  const withStore = () => post.mockImplementation(async (url: string, body: any) => url.endsWith("blob-upload-token")
+    ? { data: { mode: "blob", pathname: `compliance/${url.split("/")[4]}/${body.fileName}`, clientToken: "token" } } : { data: {} });
+
+  it("sends the files in the order of the rows, in one request", async () => {
+    post.mockImplementation(async (url: string) => { if (url.endsWith("blob-upload-token")) throw new Error("409"); return { data: {} }; });
+    await clinicianService.saveBulkUpload([draft("a.pdf", "c1"), draft("b.pdf", "c2")]);
+    expect(saves()).toHaveLength(1);
+    const body = saves()[0] as FormData;
+    expect(body.getAll("files").map((f) => (f as File).name)).toEqual(["a.pdf", "b.pdf"]);
+    expect(JSON.parse(body.get("documents") as string)).toMatchObject([{ clinicianId: "c1", fileName: "a.pdf", expiryDate: null }, { clinicianId: "c2", fileName: "b.pdf" }]);
   });
 
-  it("the orchestrator passes handleUploadUrl = the backend token endpoint to the uploader", async () => {
-    post.mockResolvedValue({ data: { mode: "blob" } });
-    const upload = vi.fn().mockResolvedValue({ url: "https://x.public.blob.vercel-storage.com/dbs.pdf" });
-    setBlobUploader(upload);
-
-    await clinicianService.uploadComplianceDocument("c1", "doc9", makeFile(), { docName: "DBS" });
-
-    const [pathname, file, opts] = upload.mock.calls[0];
-    expect(pathname).toBe("dbs.pdf");
-    expect(file instanceof File).toBe(true);
-    expect(opts.handleUploadUrl).toBe("http://api.test/api/clinicians/c1/compliance/blob-upload-token");
+  it("with an object store sends addresses, and does not send a file again after a correction", async () => {
+    withStore();
+    const drafts = [draft("a.pdf", "c1"), draft("b.pdf", "c2")];
+    await clinicianService.saveBulkUpload(drafts);
+    await clinicianService.saveBulkUpload(drafts.map((d) => ({ ...d, expiryDate: "2027-01-01" })));
+    expect(put).toHaveBeenCalledTimes(2);
+    // A path is for one clinician: with another one, the file is sent again.
+    await clinicianService.saveBulkUpload([{ ...drafts[0], clinicianId: "c3" }, drafts[1]]);
+    expect(put).toHaveBeenCalledTimes(3);
+    expect((saves()[1] as any).documents.map((d: any) => [d.fileUrl, d.expiryDate])).toEqual([["compliance/c1/a.pdf", "2027-01-01"], ["compliance/c2/b.pdf", "2027-01-01"]]);
   });
 
-  it("FALLBACK: a blob-upload failure falls back to multipart without data loss", async () => {
-    post.mockResolvedValue({ data: { mode: "blob" } });
-    setBlobUploader(vi.fn().mockRejectedValue(new Error("blob down")));
-
-    await clinicianService.uploadComplianceDocument("c1", null, makeFile(), { docName: "DBS" });
-
-    const body = patch.mock.calls[0][1];
-    expect(body instanceof FormData).toBe(true); // recorded via the multipart path, not lost
-  });
-
-  it("REAL binding: bindDefaultBlobUploader uses @vercel/blob/client upload() then records metadata", async () => {
-    post.mockResolvedValue({ data: { mode: "blob" } });
-    blobUpload.mockResolvedValue({ url: "https://x.public.blob.vercel-storage.com/real.pdf" });
-    bindDefaultBlobUploader(); // restore the SDK-backed default (overrides the beforeEach null)
-
-    await clinicianService.uploadComplianceDocument("c1", null, makeFile(), { docName: "DBS" });
-
-    expect(blobUpload).toHaveBeenCalledOnce();
-    const [, , opts] = blobUpload.mock.calls[0];
-    expect(opts.access).toBe("public");
-    expect(opts.handleUploadUrl).toContain("/clinicians/c1/compliance/blob-upload-token");
-    const body = patch.mock.calls[0][1];
-    expect(body.fileUrl).toBe("https://x.public.blob.vercel-storage.com/real.pdf");
+  it("sends all files in the request when one does not reach the object store", async () => {
+    withStore();
+    put.mockResolvedValueOnce({}).mockRejectedValue(new Error("network"));
+    await clinicianService.saveBulkUpload([draft("a.pdf", "c1"), draft("b.pdf", "c2")]);
+    expect((saves()[0] as FormData).getAll("files")).toHaveLength(2);
   });
 });

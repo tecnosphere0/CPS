@@ -3,7 +3,7 @@
     "name": "Archive/Expired",
     "displayOrder": 0,
     "active": false,
-    "docNames": ["Right to Work", "Indemnity Insurance Certificate"],
+    "docNames": ["Right to Work", "Indemnity"],
     "applicableContractTypes": [],
     "colour": "#9ca3af",
     "notes": "Archived group - do not assign to new clinicians."
@@ -14,7 +14,7 @@
     "active": true,
     "docNames": [
       "CV",
-      "DBS Check/Update Service",
+      "DBS",
       "Declaration of Interests Form",
       "Enhanced Access - Key Contacts (Mon-Fri 6:30pm-8pm - Sat 8am-6:30pm)",
       "East Lancashire Alliance - Enhanced Access - Key Contacts",
@@ -23,9 +23,9 @@
       "Reference 1",
       "Reference 2",
       "Reference Contact Details",
-      "Signed Confidentiality Statement",
-      "Signed Data Protection Statement",
-      "Signed Non-Disclosure Agreement"
+      "Confidentiality",
+      "DPA",
+      "NDA"
     ],
     "applicableContractTypes": ["ARRS", "EA", "Direct"],
     "colour": "#3b82f6",
@@ -35,7 +35,7 @@
     "name": "DBS and Update",
     "displayOrder": 0,
     "active": true,
-    "docNames": ["DBS Check/Update Service", "Enhanced DBS Certificate (cert only)"],
+    "docNames": ["DBS", "Enhanced DBS Certificate (cert only)"],
     "applicableContractTypes": ["ARRS", "EA", "Direct"],
     "colour": "#f59e0b",
     "notes": "For clinicians using DBS Update Service."
@@ -67,8 +67,8 @@
     "active": true,
     "docNames": [
       "CV",
-      "Signed Confidentiality Statement",
-      "Signed Data Protection Statement",
+      "Confidentiality",
+      "DPA",
       "Reference 1",
       "Reference 2",
       "Proof of Address"

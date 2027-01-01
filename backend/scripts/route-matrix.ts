@@ -114,6 +114,8 @@ function traverseStack(stack: any[], basePath = "", inheritedMiddlewares: any[] 
             ? ["CRON_SECRET (system)"]
             : roles.length > 0
             ? roles
+            : routePath.startsWith("/api/v1/external/")
+            ? ["Service account (no user)"]
             : ["All Authenticated"],
           permissionCheck,
           clinicianScoped,

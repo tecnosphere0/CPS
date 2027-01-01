@@ -1,3 +1,7 @@
+import { AsyncLocalStorage } from "async_hooks";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import pkg from "pg";
 
@@ -57,9 +61,36 @@ async function rawQuery(text: string, params: any[] = []) {
   return pool.query(text, params);
 }
 
+const transaction = new AsyncLocalStorage<pkg.PoolClient>();
+
+/**
+ * Runs `work` in one database transaction: every query() inside it, however deep, is part of it. When `work`
+ * throws, nothing of it is kept. Prisma, and so the audit log, has its own connection and stays outside.
+ */
+export async function inTransaction<T>(work: () => Promise<T>): Promise<T> {
+  if (transaction.getStore()) return work();
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  // Without a listener, a connection that is lost during the transaction would end the whole process.
+  const onError = (err: Error) => { broken = err; };
+  client.on("error", onError);
+  try {
+    await client.query("BEGIN");
+    const result = await transaction.run(client, work);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch((e: Error) => { broken = e; });
+    throw err;
+  } finally {
+    client.release(broken);
+    client.removeListener("error", onError);
+  }
+}
+
 export async function query(text: string, params: any[] = []) {
   try {
-    return await pool.query(text, params);
+    return await (transaction.getStore() ?? pool).query(text, params);
   } catch (err: any) {
     console.error("[DB QUERY ERROR]", err.message);
     throw err;
@@ -241,6 +272,27 @@ async function ensureProjectMappingsTable() {
     "idx_project_mappings_clinician",
     `CREATE INDEX idx_project_mappings_clinician ON project_mappings(clinician_id);`
   );
+}
+
+// ─── Module 06 compliance tables ──────────────────────────────────────────────
+// The Prisma migration is the one definition of the catalogue, the clinicians' documents (as
+// extended), certificates, reminders sent and the file access log. A database that has not had it
+// runs the same file here.
+async function ensureComplianceDataModel() {
+  if (!(await tableExists("compliance_file_access_log"))) await runMigrationFile("20261226000000_module06_compliance_data_model");
+  if (!(await columnExists("compliance_reminders_sent", "status"))) await runMigrationFile("20270101000000_module06_review_fixes");
+}
+
+async function runMigrationFile(name: string) {
+  const migration = path.join("prisma", "migrations", name, "migration.sql");
+  // From backend/ (npm scripts), config/ (tsx) or dist/config/ (build).
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const file = [process.cwd(), path.join(here, ".."), path.join(here, "..", "..")]
+    .map((dir) => path.join(dir, migration))
+    .find((p) => fs.existsSync(p));
+  if (!file) throw new Error(`Migration file not found: ${migration}`);
+  await rawQuery(fs.readFileSync(file, "utf8"));
+  console.log(`[DB MIGRATE] ${name} applied`);
 }
 
 // ─── Main schema setup ────────────────────────────────────────────────────────
@@ -486,6 +538,7 @@ export async function ensureSchema() {
     await createIndexSafe("idx_revoked_tokens_expires_at", `CREATE INDEX idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);`);
 
     await ensureProjectMappingsTable();
+    await ensureComplianceDataModel();
 
     console.log("[DB] Schema ensured — all tables ready");
   } catch (err: any) {

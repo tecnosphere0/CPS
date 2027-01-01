@@ -1,11 +1,13 @@
 import dotenv from "dotenv";
 dotenv.config();
+import { jest } from "@jest/globals";
 import request from "supertest";
 import app from "../server.js";
 import { prisma } from "../lib/prisma.js";
 import { setupTestDb } from "../scripts/setup-test-db.js";
 import Clinician from "../models/Clinician.js";
 import ClinicianComplianceDoc from "../models/ClinicianComplianceDoc.js";
+import { emailServiceDelegate } from "../utils/sendEmail.js";
 import {
   computeCompliancePercentage,
   recalcCompliancePercentage,
@@ -13,7 +15,7 @@ import {
 
 /**
  * Module 03 / Step 4 — compliance tracking (CLN 04): %-formula (expired = missing,
- * empty = full), live recalc, bulk upload linkage, scheduled expiry + reminders, RBAC.
+ * empty = full), live recalc, scheduled expiry + reminders, RBAC.
  * cps_test only.
  */
 
@@ -88,30 +90,17 @@ describe("Module 03 / Step 4 — compliance", () => {
 
   it("review #1: a clinician cannot self-approve, flip mandatory, or set uploadedBy via upsert", async () => {
     const res = await request(app)
-      .patch(`/api/clinicians/${clinOwnId}/compliance/new`)
+      .patch(`/api/v1/compliance/clinicians/${clinOwnId}/documents/new`)
       .set("Authorization", bearer(clin))
       .send({ docName: "DBS", docKey: "dbs", status: "approved", mandatory: false, uploadedBy: "attacker", expiryDate: daysFromNow(365) });
     expect(res.status).toBe(200);
     expect(res.body.doc.status).not.toBe("approved");          // never approved via upsert
     expect(res.body.doc.mandatory).toBe(true);                 // clinician cannot flip mandatory
-    expect(String(res.body.doc.uploadedBy)).not.toBe("attacker"); // uploadedBy forced to self
+    const stored: any = await (ClinicianComplianceDoc as any).findById(idOf(res.body.doc)).lean();
+    expect(stored.uploadedBy).not.toBe("attacker");            // uploadedBy forced to self
+    expect(stored.expiryDate).toBe(daysFromNow(365).slice(0, 10)); // the clinician enters the date, the reviewer confirms it (CMP 02)
     const clinRec: any = await (Clinician as any).findById(clinOwnId).lean();
     expect(Number(clinRec.compliancePercentage)).toBeLessThan(100); // self-upload can't reach 100%
-  });
-
-  it("CLN 04: compliance_training bulk upload links each doc to the correct clinician", async () => {
-    const a = idOf(await (Clinician as any).create({ fullName: "Bulk A", clinicianType: "ip" }));
-    const b = idOf(await (Clinician as any).create({ fullName: "Bulk B", clinicianType: "pharmacist" }));
-    const res = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(comp)).send({
-      documents: [
-        { clinicianId: a, docName: "DBS", fileUrl: "http://localhost:5000/uploads/a-dbs.pdf", expiryDate: daysFromNow(365) },
-        { clinicianId: b, docName: "Indemnity", fileUrl: "http://localhost:5000/uploads/b-ind.pdf" },
-      ],
-    });
-    expect(res.status).toBe(201);
-    expect(res.body.saved).toBe(2);
-    expect((await (ClinicianComplianceDoc as any).find({ clinician: a }).lean())[0].docName).toBe("DBS");
-    expect((await (ClinicianComplianceDoc as any).find({ clinician: b }).lean())[0].docName).toBe("Indemnity");
   });
 
   it("review (F2): renaming an APPROVED doc resets its approval (re-review required)", async () => {
@@ -121,12 +110,12 @@ describe("Module 03 / Step 4 — compliance", () => {
       fileUrl: "http://localhost:5000/uploads/own-dbs.pdf", mandatory: true, expiryDate: daysFromNow(365),
     });
     const res = await request(app)
-      .patch(`/api/clinicians/${clinOwnId}/compliance/${idOf(doc)}`)
+      .patch(`/api/v1/compliance/clinicians/${clinOwnId}/documents/${idOf(doc)}`)
       .set("Authorization", bearer(clin))
       .send({ docName: "NDA", docKey: "nda" });   // rename into another required type
     expect(res.status).toBe(200);
     expect(res.body.doc.status).toBe("uploaded");            // approval reset, pending re-review
-    expect(res.body.doc.approvedBy ?? null).toBeNull();      // approver cleared
+    expect((await (ClinicianComplianceDoc as any).findById(idOf(doc)).lean()).approvedBy).toBeNull(); // approver cleared
   });
 
   it("review (F2 dedup): one physical doc cannot satisfy two required types", async () => {
@@ -141,32 +130,26 @@ describe("Module 03 / Step 4 — compliance", () => {
 
   it("review (F3): an arbitrary external fileUrl is rejected (400), not recorded as uploaded", async () => {
     const res = await request(app)
-      .patch(`/api/clinicians/${clinOwnId}/compliance/new`)
+      .patch(`/api/v1/compliance/clinicians/${clinOwnId}/documents/new`)
       .set("Authorization", bearer(clin))
       .send({ docName: "Passport", fileUrl: "https://evil.example.com/steal.pdf" });
     expect(res.status).toBe(400);
   });
 
-  it("review (F3): bulk upload skips an item whose fileUrl is external", async () => {
-    const c = idOf(await (Clinician as any).create({ fullName: "Ext Bulk", clinicianType: "ip" }));
-    const res = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(comp)).send({
-      documents: [{ clinicianId: c, docName: "DBS", fileUrl: "https://evil.example.com/x.pdf" }],
-    });
-    expect(res.status).toBe(201);
-    expect(res.body.saved).toBe(0);
-    expect(res.body.results[0].ok).toBe(false);
-  });
-
   it("CLN 04: scheduled expiry cron marks expired, recalcs %, and raises reminders at an agreed point", async () => {
-    const c = idOf(await (Clinician as any).create({ fullName: "Expiry Clin", clinicianType: "ip" }));
+    const c = idOf(await (Clinician as any).create({ fullName: "Expiry Clin", clinicianType: "ip", email: "expiry.clin@example.test" }));
     await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "DBS", mandatory: true, status: "approved", expiryDate: daysFromNow(-1) }); // expired
     await (ClinicianComplianceDoc as any).create({ clinician: c, docName: "Indemnity", mandatory: true, status: "approved", expiryDate: daysFromNow(7) }); // reminder point
 
+    const mail = jest.spyOn(emailServiceDelegate, "sendComplianceReminderEmail").mockImplementation(async () => {});
     const res = await request(app).post("/api/clinicians/cron/compliance-expiry").set("Authorization", `Bearer ${CRON}`);
+    const sent = mail.mock.calls.map(([m]) => m).filter((m) => m.clinicianId === c).map((m) => [m.document, m.daysLeft]);
+    mail.mockRestore();
     expect(res.status).toBe(200);
+    expect(sent.sort()).toEqual([["DBS", -1], ["Indemnity", 7]]);
     expect(res.body.success).toBe(true);
     expect(res.body.expired).toBeGreaterThanOrEqual(1);
-    expect(res.body.reminders).toBeGreaterThanOrEqual(1);
+    expect(res.body.reminders.sent).toBeGreaterThanOrEqual(2);
 
     const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
     const dbs = docs.find((d: any) => d.docName === "DBS");
@@ -193,79 +176,9 @@ describe("Module 03 / Step 4 — compliance", () => {
   });
 
   it("RBAC: a clinician cannot read another clinician's compliance (403); bulk upload is refused to a clinician (403)", async () => {
-    expect((await request(app).get(`/api/clinicians/${clinOtherId}/compliance`).set("Authorization", bearer(clin))).status).toBe(403);
-    const bulk = await request(app).post("/api/clinicians/compliance/bulk").set("Authorization", bearer(clin))
-      .send({ documents: [{ clinicianId: clinOtherId, docName: "DBS" }] });
+    expect((await request(app).get(`/api/v1/compliance/clinicians/${clinOtherId}/documents`).set("Authorization", bearer(clin))).status).toBe(403);
+    const bulk = await request(app).post("/api/v1/compliance/bulk-upload").set("Authorization", bearer(clin))
+      .send({ documents: [{ clinicianId: clinOtherId, catalogueId: clinOtherId, fileName: "dbs.pdf" }] });
     expect(bulk.status).toBe(403);
-  });
-
-  /* ── Large-file direct-to-Blob client-upload (serverless > ~4.5MB body limit) ── */
-  describe("CLN 04 — direct-to-Blob upload token + metadata-record path", () => {
-    const origDriver = process.env.STORAGE_DRIVER;
-    const origBlobBase = process.env.BLOB_PUBLIC_BASE_URL;
-    let c = "";
-    beforeAll(async () => {
-      c = idOf(await (Clinician as any).create({ fullName: "Blob Clin", clinicianType: "ip" }));
-      // F4: the object-store driver accepts ONLY the configured store base, so the deployment's
-      // store base must be set for a *.blob.vercel-storage.com URL to count as internal.
-      process.env.BLOB_PUBLIC_BASE_URL = "https://acme.public.blob.vercel-storage.com";
-    });
-    afterAll(() => {
-      if (origDriver === undefined) delete process.env.STORAGE_DRIVER; else process.env.STORAGE_DRIVER = origDriver;
-      if (origBlobBase === undefined) delete process.env.BLOB_PUBLIC_BASE_URL; else process.env.BLOB_PUBLIC_BASE_URL = origBlobBase;
-    });
-
-    it("blob-upload-token requires authentication (401 without a token)", async () => {
-      const res = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).send({ contentType: "application/pdf" });
-      expect(res.status).toBe(401);
-    });
-
-    it("blob-upload-token returns 409 (use multipart) when STORAGE_DRIVER is not blob", async () => {
-      delete process.env.STORAGE_DRIVER; // default = local disk
-      const res = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf" });
-      expect(res.status).toBe(409);
-      expect(res.body.mode).toBe("multipart");
-    });
-
-    it("blob-upload-token (STORAGE_DRIVER=blob) rejects a disallowed type (400) and accepts an allowed one (200)", async () => {
-      process.env.STORAGE_DRIVER = "blob";
-      const bad = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/x-msdownload", size: 1024 });
-      expect(bad.status).toBe(400);
-
-      const ok = await request(app).post(`/api/clinicians/${c}/compliance/blob-upload-token`).set("Authorization", bearer(sa)).send({ contentType: "application/pdf", size: 1024 });
-      expect(ok.status).toBe(200);
-      expect(ok.body.mode).toBe("blob");
-      expect(ok.body.allowedContentTypes).toContain("application/pdf");
-
-      delete process.env.STORAGE_DRIVER;
-    });
-
-    it("records a direct-to-blob URL via the metadata-record path (upsertDoc) + recalcs %", async () => {
-      // This exercises the blob-upload metadata path, which is only valid under the blob
-      // driver. Review F3 correctly rejects a *.blob.vercel-storage.com URL under the local
-      // driver (there it is an arbitrary external URL), so set the blob driver here to match
-      // the real direct-to-blob scenario this test covers.
-      process.env.STORAGE_DRIVER = "blob";
-      try {
-        const blobUrl = "https://acme.public.blob.vercel-storage.com/dbs-2b7f.pdf";
-        const res = await request(app)
-          .patch(`/api/clinicians/${c}/compliance/new`)
-          .set("Authorization", bearer(sa))
-          .send({ docName: "DBS", docKey: "dbs", mandatory: true, fileUrl: blobUrl, fileName: "dbs.pdf", expiryDate: daysFromNow(365) });
-        expect(res.status).toBe(200);
-        expect(res.body.doc.fileUrl).toBe(blobUrl);
-        expect(res.body.doc.status).toBe("uploaded");
-        expect(res.body.doc.bucket).toBe("blob");
-
-        const docs = await (ClinicianComplianceDoc as any).find({ clinician: c }).lean();
-        const saved = docs.find((d: any) => d.docName === "DBS");
-        expect(saved.fileUrl).toBe(blobUrl);
-        // the record went through upsertDoc, which recalcs the live % on the clinician
-        const clinRec: any = await (Clinician as any).findById(c).lean();
-        expect(typeof clinRec.compliancePercentage).toBe("number");
-      } finally {
-        delete process.env.STORAGE_DRIVER;
-      }
-    });
   });
 });

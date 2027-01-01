@@ -1525,18 +1525,18 @@ describe("Module 01: Authentication, Authorization & Security (Jest + Supertest)
       expect(res.body.code).toBe("VALIDATION_ERROR");
     });
 
-    it("should reject POST /api/compliance/documents with empty name (400)", async () => {
+    it("should reject POST /api/v1/compliance/catalogue with empty name (400)", async () => {
       const res = await request(app)
-        .post("/api/compliance/documents")
+        .post("/api/v1/compliance/catalogue")
         .set("Authorization", `Bearer ${tokens.super_admin}`)
         .send({ name: "" });
       expect(res.status).toBe(400);
       expect(res.body.code).toBe("VALIDATION_ERROR");
     });
 
-    it("should reject POST /api/compliance/groups with missing name (400)", async () => {
+    it("should reject POST /api/v1/compliance/groups with missing name (400)", async () => {
       const res = await request(app)
-        .post("/api/compliance/groups")
+        .post("/api/v1/compliance/groups")
         .set("Authorization", `Bearer ${tokens.super_admin}`)
         .send({ description: "Group without name" });
       expect(res.status).toBe(400);

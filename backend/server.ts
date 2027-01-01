@@ -18,6 +18,8 @@ import authRoutes from "./routes/authRoutes.js";
 import auditRoutes from "./routes/auditRoutes.js";
 import clientRoutes from "./routes/clientRoutes.js";
 import complianceDocRoutes from "./routes/complianceDocRoutes.js";
+import complianceRoutes from "./routes/complianceRoutes.js";
+import externalComplianceRoutes from "./routes/externalComplianceRoutes.js";
 import clinicianRoutes from "./routes/clinicianRoutes.js";
 import leaveRoutes from "./routes/leaveRoutes.js";
 import restrictedClinicianRoutes from "./routes/restrictedClinicianRoutes.js";    
@@ -37,7 +39,7 @@ import { verifyToken } from "./middleware/auth.js";
 import { checkPermission, allowRoles } from "./middleware/roleCheck.js";
 import { csrfProtection } from "./middleware/csrf.js";
 import { auditContextMiddleware } from "./middleware/auditContext.js";
-import { auditWritePathsMiddleware } from "./middleware/auditLogger.js";
+import { auditWritePathsMiddleware, logAudit } from "./middleware/auditLogger.js";
 import { startGapDetectionScheduler } from "./services/rotaGapService.js";
 
 import authConfig from "./config/authConfig.js";
@@ -45,6 +47,7 @@ import { leaveBalanceRedactionMiddleware } from "./lib/leaveSerializer.js";
 import { validateSecurityConfig } from "./lib/crypto.js";
 import { verifyEmailHashBootGuard } from "./lib/bootGuard.js";
 import { detectFileSignature } from "./middleware/upload.js";
+import { isComplianceFile } from "./lib/complianceFiles.js";
 
 dotenv.config();
 
@@ -147,7 +150,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const uploadsDir = path.resolve(__dirname, "uploads");
 
-app.get("/uploads/:filename(*)", verifyToken, async (req: Request, res: Response) => {
+app.get("/uploads/:filename(*)", verifyToken, asyncHandler(async (req: Request, res: Response) => {
   const rawParam = Array.isArray(req.params.filename) ? req.params.filename.join("/") : String(req.params.filename || "");
   let decodedParam = rawParam;
   try {
@@ -184,6 +187,16 @@ app.get("/uploads/:filename(*)", verifyToken, async (req: Request, res: Response
     return res.status(404).json({ success: false, message: "File not found" });
   }
 
+  // CMP 11: a compliance file is only opened through its own checked and logged link.
+  if (await isComplianceFile(fullPath)) {
+    await logAudit(req as any, "ACCESS_DENIED", "Compliance", {
+      detail: "Compliance file requested through /uploads",
+      status: "forbidden",
+      before: { role: (req as any).user?.role, file: path.basename(fullPath) },
+    });
+    return res.status(403).json({ success: false, message: "Compliance files are opened from the compliance screens" });
+  }
+
   // Asynchronously read only header bytes (up to 4096) for signature detection
   let headerBuffer: Buffer;
   let fileHandle: fs.promises.FileHandle | null = null;
@@ -215,7 +228,7 @@ app.get("/uploads/:filename(*)", verifyToken, async (req: Request, res: Response
     }
   });
   return stream.pipe(res);
-});
+}));
 
 /*   INVALID JSON HANDLER   */
 app.use((err: any, req: Request, res: Response, next: NextFunction) => {
@@ -276,7 +289,8 @@ app.use(
 app.use("/api/auth", authRoutes);
 app.use("/api/audit", auditRoutes);
 app.use("/api/clients", clientRoutes);
-app.use("/api/compliance", complianceDocRoutes);
+app.use("/api/v1/compliance", complianceDocRoutes, complianceRoutes);
+app.use("/api/v1/external/compliance", externalComplianceRoutes);
 app.use("/api/clinicians", clinicianRoutes);
 app.use("/api/leaves", leaveBalanceRedactionMiddleware, leaveRoutes);
 app.use("/api/restricted-clinicians", restrictedClinicianRoutes);
@@ -364,7 +378,7 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
   res.status(statusCode).json({
     status: "error",
     code: err.code || "INTERNAL_ERROR",
-    message: isDev ? err.message : "Something went wrong",
+    message: isDev || err.expose ? err.message : "Something went wrong",
     ...(isDev && { stack: err.stack }),
   });
 });

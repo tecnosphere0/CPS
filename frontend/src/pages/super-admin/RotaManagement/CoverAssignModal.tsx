@@ -2,7 +2,6 @@ import React, { useMemo, useState, useEffect } from "react";
 import { useAssignCover } from "../../../hooks/useRota";
 import { useClinicians } from "../../../hooks/useClinicians"; // ✅ Added hook for all clinicians
 import { rotaService } from "../../../services/api/rotaService";
-import { useAuth } from "../../../context/AuthContext";
 import { User, ChevronDown, X } from "lucide-react"; // ✅ Added icons
 import { toast } from "sonner";
 
@@ -16,7 +15,6 @@ interface CoverAssignModalProps {
 
 export default function CoverAssignModal({ open, onClose, gapShift }: CoverAssignModalProps) {
   const assign = useAssignCover();
-  const { user } = useAuth();
   
   // ✅ Fetch all clinicians from database
   const { data: cliniciansRes, isLoading: cliniciansLoading } = useClinicians({ active: true });
@@ -30,7 +28,6 @@ export default function CoverAssignModal({ open, onClose, gapShift }: CoverAssig
   const [clinicianDdOpen, setClinicianDdOpen] = useState(false);
   const [serviceCode, setServiceCode] = useState("PCN");
   const [reason, setReason] = useState("");
-  const [overrideReason, setOverrideReason] = useState("");
   const [complianceMissing, setComplianceMissing] = useState<string[]>([]);
   const [blockedMessage, setBlockedMessage] = useState("");
   const [checking, setChecking] = useState(false);
@@ -42,13 +39,11 @@ export default function CoverAssignModal({ open, onClose, gapShift }: CoverAssig
       setClinicianSearch("");
       setServiceCode("PCN");
       setReason("");
-      setOverrideReason("");
       setComplianceMissing([]);
       setBlockedMessage("");
     }
   }, [open]);
 
-  const canOverride = ["ops_manager", "super_admin"].includes(String(user?.role || ""));
   const canRender = open && !!gapShift;
 
   const title = useMemo(
@@ -79,23 +74,19 @@ export default function CoverAssignModal({ open, onClose, gapShift }: CoverAssig
     const complianceRes = await rotaService.checkMandatoryCompliance(clinicianId);
     const missing = (complianceRes as any)?.data?.data?.missing || [];
     setComplianceMissing(missing);
-    if (missing.length > 0 && !canOverride) {
+    if (missing.length > 0) {
       setBlockedMessage(`Missing/expired compliance: ${missing.join(", ")}`);
       setChecking(false);
       return { ok: false };
     }
     setChecking(false);
-    return { ok: true, missing };
+    return { ok: true };
   };
 
-  const onSubmit = async (override = false) => {
+  const onSubmit = async () => {
     setBlockedMessage("");
     const checked = await runChecks();
     if (!checked.ok) return;
-    if ((checked.missing || []).length > 0 && !override) {
-      setBlockedMessage("Compliance override required.");
-      return;
-    }
     try {
       await assign.mutateAsync({
         gapId: gapShift?.id,
@@ -104,8 +95,6 @@ export default function CoverAssignModal({ open, onClose, gapShift }: CoverAssig
         surgery_id: gapShift?.surgery_id || gapShift?.practice_id,
         service_code: serviceCode,
         cover_reason: reason,
-        compliance_override_by: override ? user?._id || user?.id : null,
-        compliance_override_reason: override ? overrideReason : null,
       });
       toast.success("Cover assigned successfully");
       onClose?.();
@@ -274,20 +263,6 @@ export default function CoverAssignModal({ open, onClose, gapShift }: CoverAssig
             </div>
           )}
 
-          {/* Override reason */}
-          {canOverride && complianceMissing.length > 0 && (
-            <div>
-              <label className="block text-xs font-semibold text-amber-700 mb-1.5">Override reason (ops_manager only)</label>
-              <textarea
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-                rows={2}
-                className="w-full rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-slate-900 placeholder-amber-300 transition-all focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-100 resize-none"
-                placeholder="Justify compliance override…"
-              />
-            </div>
-          )}
-
           {/* Error messages */}
           {blockedMessage && (
             <div className="flex items-center gap-2 rounded-lg bg-red-50 border border-red-200 px-3 py-2.5 text-xs text-red-700">
@@ -307,19 +282,9 @@ export default function CoverAssignModal({ open, onClose, gapShift }: CoverAssig
           <button type="button" onClick={onClose} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-600 transition-all hover:bg-slate-50 hover:border-slate-300 active:scale-95">
             Cancel
           </button>
-          {canOverride && complianceMissing.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onSubmit(true)}
-              disabled={assign.isPending || checking || !clinicianId || !overrideReason.trim()}
-              className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-amber-700 hover:shadow-md active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
-            >
-              Override &amp; assign
-            </button>
-          )}
           <button
             type="button"
-            onClick={() => onSubmit(false)}
+            onClick={onSubmit}
             disabled={assign.isPending || checking || !clinicianId}
             className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-blue-700 hover:shadow-md active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed"
           >

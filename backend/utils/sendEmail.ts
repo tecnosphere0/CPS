@@ -1,4 +1,7 @@
 import nodemailer from "nodemailer";
+import {
+  complianceAlertTemplate, complianceRejectedTemplate, complianceReminderTemplate, complianceSummaryTemplate, EmailResult,
+} from "../lib/emailTemplates.js";
 
 const transporter = nodemailer.createTransport({
   host: process.env.EMAIL_HOST,
@@ -8,6 +11,9 @@ const transporter = nodemailer.createTransport({
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
   },
+  // A request that waits for an email does not wait longer than this for the mail server.
+  connectionTimeout: 10_000,
+  greetingTimeout: 10_000,
 });
 
 export interface WelcomeEmailArgs {
@@ -17,12 +23,43 @@ export interface WelcomeEmailArgs {
   role: string;
 }
 
+export interface ComplianceRejectedEmailArgs {
+  name: string;
+  email: string;
+  document: string;
+  reason: string;
+}
+
+type Addressed<Template extends (ctx: any) => EmailResult, Link extends string> =
+  Omit<Parameters<Template>[0], "fullName" | Link> & { name: string; email: string };
+export type ComplianceReminderEmailArgs = Addressed<typeof complianceReminderTemplate, "portalUrl">;
+export type ComplianceAlertEmailArgs = Addressed<typeof complianceAlertTemplate, "clinicianUrl"> & { clinicianId: string };
+export type ComplianceSummaryEmailArgs = Addressed<typeof complianceSummaryTemplate, "listUrl">;
+
+/** The address of the site, for links in emails. */
+const siteUrl = () =>
+  (process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",")[0].trim() : "") || process.env.FRONTEND_URL || "http://localhost:5173";
+
+const CERTIFICATES_PAGE = "/portal/clinician/certificates";
+
+/** Sends it and records in the audit log that it was sent. */
+async function deliver(email: string, { subject, html, text }: EmailResult, templateName: string): Promise<void> {
+  await transporter.sendMail({ from: process.env.EMAIL_FROM, to: email, subject, html, text });
+  const { logCommunicationAudit } = await import("../middleware/auditLogger.js");
+  await logCommunicationAudit({ recipientEmail: email, subject, templateName, channel: "EMAIL" });
+}
+
 export const emailServiceDelegate = {
+  sendComplianceRejectedEmail: ({ name, email, document, reason }: ComplianceRejectedEmailArgs) =>
+    deliver(email, complianceRejectedTemplate({ fullName: name, document, reason, portalUrl: siteUrl() + CERTIFICATES_PAGE }), "COMPLIANCE_DOCUMENT_REJECTED"),
+  sendComplianceReminderEmail: ({ name, email, ...about }: ComplianceReminderEmailArgs) =>
+    deliver(email, complianceReminderTemplate({ ...about, fullName: name, portalUrl: siteUrl() + CERTIFICATES_PAGE }), "COMPLIANCE_REMINDER"),
+  sendComplianceAlertEmail: ({ name, email, clinicianId, ...about }: ComplianceAlertEmailArgs) =>
+    deliver(email, complianceAlertTemplate({ ...about, fullName: name, clinicianUrl: `${siteUrl()}/dashboard/clinicians/${clinicianId}?tab=compliance` }), "COMPLIANCE_ALERT"),
+  sendComplianceSummaryEmail: ({ name, email, ...summary }: ComplianceSummaryEmailArgs) =>
+    deliver(email, complianceSummaryTemplate({ ...summary, fullName: name, listUrl: `${siteUrl()}/dashboard/clinicians?tab=compliance` }), "COMPLIANCE_WEEKLY_SUMMARY"),
   sendWelcomeEmail: async ({ name, email, setPasswordToken, role }: WelcomeEmailArgs) => {
-    const baseUrl =
-      (process.env.CLIENT_URL ? process.env.CLIENT_URL.split(",")[0].trim() : "") ||
-      process.env.FRONTEND_URL ||
-      "http://localhost:5173";
+    const baseUrl = siteUrl();
 
     const setPasswordUrl = setPasswordToken
       ? `${baseUrl}/set-password?token=${encodeURIComponent(setPasswordToken)}`
@@ -232,3 +269,8 @@ export const emailServiceDelegate = {
 export const sendWelcomeEmail = async (args: WelcomeEmailArgs) => {
   return emailServiceDelegate.sendWelcomeEmail(args);
 };
+
+export const sendComplianceRejectedEmail = (args: ComplianceRejectedEmailArgs) => emailServiceDelegate.sendComplianceRejectedEmail(args);
+export const sendComplianceReminderEmail = (args: ComplianceReminderEmailArgs) => emailServiceDelegate.sendComplianceReminderEmail(args);
+export const sendComplianceAlertEmail = (args: ComplianceAlertEmailArgs) => emailServiceDelegate.sendComplianceAlertEmail(args);
+export const sendComplianceSummaryEmail = (args: ComplianceSummaryEmailArgs) => emailServiceDelegate.sendComplianceSummaryEmail(args);

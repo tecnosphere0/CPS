@@ -32,6 +32,8 @@ import { createRequire } from "module";
 import { initDB, query, disconnectDB } from "./config/db.js";
 import { createId } from "./lib/ids.js";
 import { prisma } from "./lib/prisma.js";
+import ComplianceDocument from "./models/ComplianceDocument.js";
+import ClinicianComplianceDoc from "./models/ClinicianComplianceDoc.js";
 
 const require = createRequire(import.meta.url);
 
@@ -275,12 +277,12 @@ export async function runSeed() {
       await deleteAllByModel("federation");
       await deleteAllByModel("icb");
       await deleteAllByModel("document_group");
-      await deleteAllByModel("compliance_document");
       await deleteAllByModel("user");
       await deleteAllByModel("ClinicianClientHistory");
       await deleteAllByModel("ClinicianSupervisionLog");
       await deleteAllByModel("ClinicianLeaveEntry");
-      await deleteAllByModel("ClinicianComplianceDoc");
+      await ClinicianComplianceDoc.deleteMany({});
+      await ComplianceDocument.deleteMany({});
       await deleteAllByModel("Clinician");
 
       // ── Also wipe native SQL tables (--fresh mode) ────────────────────
@@ -424,7 +426,13 @@ export async function runSeed() {
     log.info("\nSeeding Compliance Documents...");
     const docMap: any = {};
     for (const data of COMPLIANCE_DOCS) {
-      docMap[data.name] = await ensureRecord("compliance_document", { ...data, createdBy: admin.id }, "name", data.name, data.name);
+      let doc = await ComplianceDocument.findOne({ name: data.name }).lean();
+      if (doc) log.info(`${data.name} already exists - keeping existing record`);
+      else {
+        doc = await ComplianceDocument.create({ ...data, createdBy: admin.id });
+        log.ok(`${data.name} created`);
+      }
+      docMap[data.name] = { ...doc, id: doc._id };
     }
 
     /* ── Document Groups ──────────────────────────────────── */
@@ -545,25 +553,28 @@ export async function runSeed() {
 
     /* ── Clinician Compliance Docs ────────────────────────── */
     log.info("\nSeeding Clinician Compliance Docs...");
+    // Test data only: no real files, certificates or clinicians (Master SDA clause 16).
     const CLINICIAN_COMPLIANCE_SEED = [
-      { clinician: clin1?.id, docName: "DBS Check/Update Service",        status: "missing",  mandatory: true,  expiryDate: null,             uploadedBy: null,        uploadedAt: null,         approvedBy: null,     approvedAt: null,         notes: "Awaiting upload" },
-      { clinician: clin1?.id, docName: "Indemnity Insurance Certificate", status: "missing",  mandatory: true,  expiryDate: null,             uploadedBy: null,        uploadedAt: null,         approvedBy: null,     approvedAt: null,         notes: "Awaiting upload" },
-      { clinician: clin1?.id, docName: "CV",                              status: "uploaded", mandatory: true,  expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(2),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
-      { clinician: clin1?.id, docName: "Right to Work",                   status: "missing",  mandatory: true,  expiryDate: null,             uploadedBy: null,        uploadedAt: null,         approvedBy: null,     approvedAt: null,         notes: "Awaiting upload" },
-      { clinician: clin2?.id, docName: "DBS Check/Update Service",        status: "uploaded", mandatory: true,  expiryDate: daysFromNow(300), uploadedBy: "clinician", uploadedAt: daysAgo(3),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
-      { clinician: clin2?.id, docName: "CV",                              status: "uploaded", mandatory: true,  expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(5),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
-      { clinician: clin2?.id, docName: "Indemnity Insurance Certificate", status: "expired",  mandatory: true,  expiryDate: daysAgo(10),      uploadedBy: "clinician", uploadedAt: daysAgo(375), approvedBy: null,     approvedAt: null,         notes: "Renewal required urgently" },
-      { clinician: clin3?.id, docName: "CV",                              status: "approved", mandatory: true,  expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(80),  approvedBy: admin.id, approvedAt: daysAgo(75),  notes: "Approved via UI" },
-      { clinician: clin3?.id, docName: "Indemnity Insurance Certificate", status: "uploaded", mandatory: true,  expiryDate: daysFromNow(240), uploadedBy: "clinician", uploadedAt: daysAgo(4),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
-      { clinician: clin3?.id, docName: "Right to Work",                   status: "uploaded", mandatory: true,  expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(2),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
-      { clinician: clin3?.id, docName: "Signed Non-Disclosure Agreement", status: "missing",  mandatory: true,  expiryDate: null,             uploadedBy: null,        uploadedAt: null,         approvedBy: null,     approvedAt: null,         notes: "Awaiting upload" },
+      // The first clinician has one document in each status.
+      { clinician: clin1?.id, docName: "DPA",            status: "missing",  expiryDate: null,             uploadedBy: null,        notes: "Awaiting upload" },
+      { clinician: clin1?.id, docName: "Passport",       status: "uploaded", expiryDate: daysFromNow(900), uploadedBy: "clinician", uploadedAt: daysAgo(2),   notes: "Pending review" },
+      { clinician: clin1?.id, docName: "DBS",            status: "approved", expiryDate: daysFromNow(200), uploadedBy: "clinician", uploadedAt: daysAgo(80),  approvedBy: admin.id, approvedAt: daysAgo(75), noFileOnRecord: true, notes: "Approved" },
+      { clinician: clin1?.id, docName: "NDA",            status: "rejected", expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(6),   rejectedBy: admin.id, rejectedAt: daysAgo(5), rejectReason: "The signature page is missing", notes: "" },
+      { clinician: clin1?.id, docName: "Indemnity",      status: "expired",  expiryDate: daysAgo(10),      uploadedBy: "clinician", uploadedAt: daysAgo(375), approvedBy: admin.id, approvedAt: daysAgo(370), notes: "Renewal required" },
+      { clinician: clin2?.id, docName: "DBS",            status: "uploaded", mandatory: true,  expiryDate: daysFromNow(300), uploadedBy: "clinician", uploadedAt: daysAgo(3),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
+      { clinician: clin2?.id, docName: "CV",             status: "uploaded", mandatory: false, expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(5),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
+      { clinician: clin2?.id, docName: "Indemnity",      status: "expired",  mandatory: true,  expiryDate: daysAgo(10),      uploadedBy: "clinician", uploadedAt: daysAgo(375), approvedBy: null,     approvedAt: null,         notes: "Renewal required urgently" },
+      { clinician: clin3?.id, docName: "CV",             status: "approved", mandatory: false, expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(80),  approvedBy: admin.id, approvedAt: daysAgo(75), noFileOnRecord: true, notes: "Approved via UI" },
+      { clinician: clin3?.id, docName: "Indemnity",      status: "uploaded", mandatory: true,  expiryDate: daysFromNow(240), uploadedBy: "clinician", uploadedAt: daysAgo(4),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
+      { clinician: clin3?.id, docName: "Right to Work",  status: "uploaded", mandatory: false, expiryDate: null,             uploadedBy: "clinician", uploadedAt: daysAgo(2),   approvedBy: null,     approvedAt: null,         notes: "Pending review" },
+      { clinician: clin3?.id, docName: "NDA",            status: "missing",  mandatory: true,  expiryDate: null,             uploadedBy: null,        uploadedAt: null,         approvedBy: null,     approvedAt: null,         notes: "Awaiting upload" },
     ];
 
     for (const doc of CLINICIAN_COMPLIANCE_SEED) {
       if (!doc.clinician) { log.warn("Skipping compliance doc - clinician not found"); continue; }
-      const existing = await findRecordByFields("ClinicianComplianceDoc", { clinician: doc.clinician, docName: doc.docName });
+      const existing = await ClinicianComplianceDoc.findOne({ clinician: doc.clinician, docName: doc.docName }).lean();
       if (existing) { log.info(`Compliance doc "${doc.docName}" already exists - skipped`); continue; }
-      await insertRecord("ClinicianComplianceDoc", { ...doc, createdBy: admin.id });
+      await ClinicianComplianceDoc.create(doc);
       log.ok(`Compliance doc: ${doc.docName} [${doc.status}]`);
     }
 
