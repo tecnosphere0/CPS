@@ -89,12 +89,12 @@ const ids = (...names: string[]) => validateParams(z.object(Object.fromEntries(n
  *     description: >
  *       To be called every 30 minutes; until the calendars are connected it answers `connected: false`. A meeting to come of
  *       a clinician with their own supervisor books a session (amber), and the booking moves or is cancelled with its
- *       meeting. It never sets green or red, and never changes what a person set. Past bookings are marked as by the daily
- *       job. When a calendar cannot be read, Compliance and Training is told once. From 07:00 UK time it also sends the
+ *       meeting. It never sets green or red, and never changes what a person set; past bookings are left to
+ *       the daily job. When a calendar cannot be read, Compliance and Training is told once. From 07:00 UK time it also sends the
  *       notices of rule 20 that were not finished.
  *     tags: [Training]
  *     responses:
- *       200: { description: "{ success, connected, read, failed, unknown, booked, moved, cancelled, autoConfirmed, notices }" }
+ *       200: { description: "{ success, connected, read, failed, unknown, booked, moved, cancelled, notices }" }
  *       401: { description: The secret is missing or wrong }
  */
 router.get("/supervision-tracker", ...status, getTracker);

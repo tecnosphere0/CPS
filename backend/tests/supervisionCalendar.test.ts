@@ -272,6 +272,16 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
       expect((await stored(past)).auto).toBe(true);
     });
 
+    it("REGRESSION: the job gives no colour: a past booking stays amber, also with its meeting in the calendar, until the daily job", async () => {
+      const [boss, c] = [await makeUser(), await makeClinician()];
+      const [inCalendar, notInIt] = [await book(c, boss, -1), await book(c, boss, -2)];
+      await sync([boss, [meeting(-1, [boss, c])]]);
+      await ok(cron("calendar-sync"));
+      for (const id of [inCalendar, notInIt]) expect(await stored(id)).toEqual({ status: "booked", rag_status: "amber", auto: false });
+      await ok(cron("daily"));
+      for (const id of [inCalendar, notInIt]) expect(await stored(id)).toEqual({ status: "attended", rag_status: "green", auto: true });
+    });
+
     it("only the calendars on the list are read; one that comes off it is forgotten", async () => {
       const [a, b, c] = [await makeUser(), await makeUser(), await makeClinician()];
       await sync([a, [meeting(1, [a, c])]], [b, [meeting(2, [b, c])]]);
@@ -282,7 +292,7 @@ describe("Module 07 / Step 5: automatic confirmation, calendars and rule 20", ()
     });
 
     it("without a connection the job reads nothing and says so; every job needs the secret", async () => {
-      const nothing = { success: true, connected: false, read: 0, failed: 0, unknown: 0, booked: 0, moved: 0, cancelled: 0, autoConfirmed: 0 };
+      const nothing = { success: true, connected: false, read: 0, failed: 0, unknown: 0, booked: 0, moved: 0, cancelled: 0 };
       clock(Date.parse("2026-12-09T06:30:00Z"));
       expect(await ok(cron("calendar-sync"))).toEqual({ ...nothing, notices: null });
       clock(Date.parse("2026-12-09T07:00:00Z")); // from 07:00 on it also sends what rule 20 still owes

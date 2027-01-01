@@ -96,15 +96,14 @@ export const absenceNoticeJob = job(ABSENCE_NOTICE_HOUR, async (_req, now) => ({
 }));
 
 /**
- * Every 30 minutes (TRN 02): the calendars are read, and then the bookings whose day has gone by are marked, so they do not
- * wait for 06:00. When a calendar cannot be read, Compliance and Training is told at once, one time for each failure. From
- * 07:00 on it also sends what rule 20 still owes: an email that was not finished, or a meeting that is new.
+ * Every 30 minutes (TRN 02): the calendars are read. It gives no session green or red: a past booking waits for the daily
+ * job. When a calendar cannot be read, Compliance and Training is told at once, one time for each failure. From 07:00 on
+ * it also sends what rule 20 still owes: an email that was not finished, or a meeting that is new.
  */
 export const calendarSyncJob = job(0, async (req, now) => {
   const sync = await syncCalendars(now, undefined, req);
-  const autoConfirmed = await confirmPastSessions(req, ukDay(now));
   const due: TrainingEvent[] = [...(sync.failed ? ["calendar_sync_failed" as const] : []), ...(ukHour(now) >= ABSENCE_NOTICE_HOUR ? ["absence_meeting" as const] : [])];
-  return { ...sync, autoConfirmed, notices: due.length ? (await sendTrainingNotices(now, due)).sent : null };
+  return { ...sync, notices: due.length ? (await sendTrainingNotices(now, due)).sent : null };
 });
 
 /** GET /supervisions */
