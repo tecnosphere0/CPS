@@ -66,9 +66,12 @@ const CUT_OFF_AFTER_MINUTES = 10;
 export async function sendClientRota(
   req: Request | null, client: RotaClient, month: number, year: number, recipients: string[], { again = false } = {}
 ): Promise<any | null> {
-  const shifts = confirmedOnly(await bookingsOf(client.id, month, year));
+  const bookings = await bookingsOf(client.id, month, year), shifts = confirmedOnly(bookings);
   if (!again) {
-    if (shifts.length === 0) throw refuse(409, "There are no confirmed shifts to send for this month", "no_shifts");
+    if (shifts.length === 0) {
+      throw bookings.length ? refuse(409, "All shifts of this month are provisional. Confirm them, and then the rota, before it is sent", "not_confirmed")
+        : refuse(409, "There are no shifts to send for this month", "no_shifts");
+    }
     const state = confirmationState(await RotaConfirmation.findOne(client.id, month, year), contentOf(shifts));
     if (state.workforce_changed_since || state.ops_changed_since) {
       throw refuse(409, "The rota was changed after it was confirmed. It has to be confirmed again before it is sent", "not_confirmed");

@@ -18,7 +18,7 @@ export interface SendAllResult {
 const SKIP_REASONS: Record<string, string> = {
   not_confirmed: "not confirmed by both people yet, or changed after that",
   no_contacts: "no contact with an email address",
-  no_shifts: "no confirmed shifts in this month",
+  no_shifts: "no shifts in this month",
   failed: "the email could not be sent",
   unconfirmed: "the mail server did not confirm the email: ask the client before you send it again",
 };

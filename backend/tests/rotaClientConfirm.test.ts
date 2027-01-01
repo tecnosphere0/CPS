@@ -119,6 +119,18 @@ describe("Module 05 — confirming a client's month and sending it", () => {
       expect((await send({ resend: true })).body.data.is_update).toBe(true);
     });
 
+    it("when every shift is provisional again on the send day, nothing is sent and both people are told", async () => {
+      await w.shift({ date: day(1), booking_status: "confirmed" });
+      await both();
+      await w.query(`UPDATE rota_confirmations SET ops_confirmed_at = $1, workforce_confirmed_at = $1`, [`${year}-01-10T10:00:00Z`]);
+      await w.query(`UPDATE shifts SET booking_status = 'provisional'`);
+      await RotaSettings.save({ send_day: 20, changed_on: `${year - 1}-12-01` });
+      expect(await sendDueRotas(new Date(`${year}-01-20T10:00:00Z`))).toMatchObject({ sent: 0, not_confirmed: 1 });
+      expect(await w.events("rota_not_confirmed")).toHaveLength(2);
+      expect((await send()).status).toBe(409);
+      expect(sendMail).not.toHaveBeenCalled();
+    });
+
     it("the two confirmations are of two people", async () => {
       await w.shift({ date: day(1), booking_status: "confirmed" });
       expect((await confirm("super_admin", { by: "ops" })).status).toBe(200);
